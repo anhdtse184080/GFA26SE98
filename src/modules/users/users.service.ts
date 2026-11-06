@@ -119,6 +119,45 @@ export class UsersService {
     return this.orNotFound(await this.users.findByIdWithProfiles(id));
   }
 
+  /** Designer đang hoạt động cho Staff/Admin chọn khi giao dự án; `available` lọc theo `isAvailable`. */
+  listDesigners(
+    input: PageRequest & { available?: boolean; keyword?: string },
+  ): Promise<Paginated<User>> {
+    return this.users.searchActiveDesigners(
+      { isAvailable: input.available, keyword: input.keyword || undefined },
+      { page: input.page, limit: input.limit },
+    );
+  }
+
+  /**
+   * Designer giao được cho dự án (DB_CONTEXT §6 quy tắc 3): role DESIGNER, ACTIVE, `is_available = true`.
+   * @throws NotFoundError `DESIGNER_NOT_FOUND`
+   * @throws BusinessRuleError `USER_NOT_ACTIVE` | `DESIGNER_NOT_AVAILABLE`
+   */
+  async getAssignableDesigner(id: string): Promise<User> {
+    const user = await this.users.findByIdWithProfiles(id);
+    if (!user || user.roleId !== ROLE_IDS.DESIGNER || !user.designerProfile) {
+      throw new NotFoundError('DESIGNER_NOT_FOUND', 'Không tìm thấy designer', {
+        designerId: id,
+      });
+    }
+    if (user.status !== 'ACTIVE') {
+      throw new BusinessRuleError(
+        'USER_NOT_ACTIVE',
+        'Tài khoản designer chưa hoạt động hoặc đã bị khóa',
+        { status: user.status },
+      );
+    }
+    if (!user.designerProfile.isAvailable) {
+      throw new BusinessRuleError(
+        'DESIGNER_NOT_AVAILABLE',
+        'Designer đang không nhận dự án mới',
+        { designerId: id },
+      );
+    }
+    return user;
+  }
+
   list(input: ListUsersInput): Promise<Paginated<User>> {
     return this.users.search(
       {

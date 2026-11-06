@@ -1,9 +1,10 @@
-import { Transform, Type } from 'class-transformer';
+import { plainToInstance, Transform, Type } from 'class-transformer';
 import {
   ArrayMaxSize,
   IsArray,
   IsBoolean,
   IsIn,
+  IsInt,
   IsNotEmpty,
   IsNumber,
   IsObject,
@@ -34,7 +35,53 @@ const toNumber = ({ value }: { value: unknown }) =>
     ? Number(value)
     : value;
 
-/** Field text đi kèm file DXF (multipart/form-data, field file: `file`). */
+/**
+ * Chuỗi JSON từ multipart → giá trị đã parse; JSON hỏng thì giữ nguyên chuỗi để @IsArray báo 400
+ * (không ném lỗi trong transform, tránh 500).
+ */
+const parseJson = ({ value }: { value: unknown }) => {
+  if (typeof value !== 'string') return value;
+  if (value.trim() === '') return undefined;
+  try {
+    return JSON.parse(value) as unknown;
+  } catch {
+    return value;
+  }
+};
+
+/** Tầng của một file DXF: tầng có sẵn (`floorId`) hoặc tầng mới (`level` + `name`, `floorHeightMm` mặc định 3000). */
+export class UploadFloorDto {
+  @IsOptional()
+  @IsUUID()
+  floorId?: string;
+
+  /** Tầng mới: 1 = tầng trệt, âm = tầng hầm @example 2 */
+  @IsOptional()
+  @IsInt()
+  @Min(-5)
+  @Max(200)
+  level?: number;
+
+  /** Tầng mới @example Tầng 2 */
+  @IsOptional()
+  @Transform(trim)
+  @IsString()
+  @IsNotEmpty()
+  @MaxLength(100)
+  name?: string;
+
+  /** Tầng mới: chiều cao tầng (sàn đến sàn), mm @example 3300 */
+  @IsOptional()
+  @IsInt()
+  @Min(2000)
+  @Max(10000)
+  floorHeightMm?: number;
+}
+
+/**
+ * Field text đi kèm file DXF (multipart/form-data). Nhiều tầng: các file ở field `files` + `floors` (JSON, cùng thứ tự).
+ * Kiểu cũ (một tầng): một file ở field `file`, không gửi `floors` → tầng thấp nhất.
+ */
 export class UploadDesignVersionDto {
   /** @example Mặt bằng bố trí nội thất */
   @Transform(trim)
@@ -67,6 +114,39 @@ export class UploadDesignVersionDto {
   @Min(2.2)
   @Max(4.5)
   wallHeight?: number;
+
+  /**
+   * JSON, cùng thứ tự với field `files`: mỗi phần tử `{ "floorId" }` (tầng có sẵn) hoặc
+   * `{ "level", "name", "floorHeightMm"? }` (tầng mới). Tầng không upload giữ nguyên từ bản trước.
+   * @example [{"floorId":"6f1c…"},{"level":2,"name":"Tầng 2","floorHeightMm":3300}]
+   */
+  @IsOptional()
+  // @Transform thay cho @Type: tự đổi từng phần tử sang UploadFloorDto để whitelist và validate lồng nhau chạy được
+  @Transform((params) => {
+    const value = parseJson(params);
+    return Array.isArray(value)
+      ? value.map((item: unknown) =>
+          item !== null && typeof item === 'object'
+            ? plainToInstance(UploadFloorDto, item)
+            : item,
+        )
+      : value;
+  })
+  @IsArray()
+  @ArrayMaxSize(10)
+  @ValidateNested({ each: true })
+  floors?: UploadFloorDto[];
+
+  /**
+   * JSON: id các comment gốc đã xử lý trong bản này → ADDRESSED ("đã xử lý ở" = version mới).
+   * @example ["0b6e…"]
+   */
+  @IsOptional()
+  @Transform(parseJson)
+  @IsArray()
+  @ArrayMaxSize(200)
+  @IsUUID('all', { each: true })
+  addressedCommentIds?: string[];
 }
 
 /** Điểm ghim trên mặt bằng (mét). */
@@ -80,7 +160,8 @@ export class PinPositionDto {
 
 /**
  * Comment gốc: có `designElementId` = theo món; chỉ có `pinPosition` = chỗ trống; không có cả hai = comment chung.
- * Trả lời: chỉ `parentCommentId` + `content`.
+ * Trả lời: chỉ `parentCommentId` + `content`. Tầng: theo món = tầng của món; ghim = `floorId` (bắt buộc khi version
+ * nhiều tầng); comment chung, câu trả lời: không gửi `floorId`.
  */
 export class CreateCommentDto {
   @Transform(trim)
@@ -88,6 +169,10 @@ export class CreateCommentDto {
   @IsNotEmpty()
   @MaxLength(CONTENT_MAX_LENGTH)
   content: string;
+
+  @IsOptional()
+  @IsUUID()
+  floorId?: string;
 
   @IsOptional()
   @IsUUID()
@@ -151,6 +236,18 @@ export class ComparisonQueryDto {
   /** Version so với `:id` (cùng dự án, cùng giai đoạn) */
   @IsUUID()
   with: string;
+
+  /** Chỉ so món và tường / cửa của tầng này (tổng tiền vẫn cả nhà) */
+  @IsOptional()
+  @IsUUID()
+  floorId?: string;
+}
+
+export class DesignFileQueryDto {
+  /** Tầng của file; bắt buộc khi version có nhiều tầng */
+  @IsOptional()
+  @IsUUID()
+  floorId?: string;
 }
 
 export class ElementSelectionDto {

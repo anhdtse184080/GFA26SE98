@@ -10,6 +10,7 @@ import {
   type Relation,
 } from 'typeorm';
 import { sqlIn } from '../../../database/postgres/sql-check.js';
+import { Floor } from '../../apartments/entities/floor.entity.js';
 import { Project } from '../../projects/entities/project.entity.js';
 import { User } from '../../users/entities/user.entity.js';
 import { DesignVersion } from './design-version.entity.js';
@@ -30,6 +31,7 @@ export type DesignAssetType = (typeof DESIGN_ASSET_TYPES)[number];
 @Entity({ name: 'design_assets' })
 @Index('idx_design_assets_project_id', ['projectId'])
 @Index('idx_design_assets_design_version_id', ['designVersionId'])
+@Index('idx_design_assets_floor_id', ['floorId'])
 @Check('chk_design_assets_asset_type', sqlIn('asset_type', DESIGN_ASSET_TYPES))
 @Check('chk_design_assets_size_bytes', '"size_bytes" >= 0')
 export class DesignAsset {
@@ -57,6 +59,17 @@ export class DesignAsset {
     foreignKeyConstraintName: 'fk_design_assets_design_version_id',
   })
   designVersion?: Relation<DesignVersion> | null;
+
+  /** Tầng của file bản vẽ (`DRAWING_2D`: mỗi tầng một file). File đầu vào / file không theo tầng → `null`. */
+  @Column({ name: 'floor_id', type: 'uuid', nullable: true })
+  floorId: string | null;
+
+  @ManyToOne(() => Floor, { nullable: true })
+  @JoinColumn({
+    name: 'floor_id',
+    foreignKeyConstraintName: 'fk_design_assets_floor_id',
+  })
+  floor?: Relation<Floor> | null;
 
   @Column({ name: 'asset_type', type: 'varchar', length: 30 })
   assetType: DesignAssetType;

@@ -45,6 +45,13 @@ export type NewSupplierProfile = Pick<
   | 'partnerSince'
 >;
 
+export interface DesignerSearchFilter {
+  /** `true` = chỉ designer đang sẵn sàng nhận dự án; `false` = chỉ đang bận; không gửi = tất cả. */
+  isAvailable?: boolean;
+  /** Tìm trong email hoặc họ tên, không phân biệt hoa thường. */
+  keyword?: string;
+}
+
 export interface UserSearchFilter {
   roleId?: number;
   status?: UserStatus;
@@ -131,6 +138,35 @@ export class UsersRepository {
       .setLock('pessimistic_write')
       .getMany();
     return rows.length;
+  }
+
+  /** Designer `ACTIVE` kèm `designerProfile`, theo họ tên. */
+  async searchActiveDesigners(
+    filter: DesignerSearchFilter,
+    page: PageRequest,
+  ): Promise<Paginated<User>> {
+    const qb = this.repo
+      .createQueryBuilder('u')
+      .innerJoinAndSelect('u.designerProfile', 'dp')
+      .where('u.roleId = :roleId', { roleId: ROLE_IDS.DESIGNER })
+      .andWhere(`u.status = 'ACTIVE'`);
+    if (filter.isAvailable !== undefined) {
+      qb.andWhere('dp.isAvailable = :isAvailable', {
+        isAvailable: filter.isAvailable,
+      });
+    }
+    if (filter.keyword) {
+      qb.andWhere('(u.email ILIKE :keyword OR u.fullName ILIKE :keyword)', {
+        keyword: `%${escapeLike(filter.keyword)}%`,
+      });
+    }
+    const [items, total] = await qb
+      .orderBy('u.fullName', 'ASC')
+      .addOrderBy('u.id', 'ASC')
+      .skip((page.page - 1) * page.limit)
+      .take(page.limit)
+      .getManyAndCount();
+    return { items, page: page.page, limit: page.limit, total };
   }
 
   async search(

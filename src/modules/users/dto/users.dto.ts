@@ -20,6 +20,7 @@ import { IsOptionalNotNull } from '../../../common/validation/optional.js';
 import {
   normalizeEmail,
   PHONE_PATTERN,
+  toBoolean,
   trim,
   trimUpperCase,
 } from '../../../common/validation/transforms.js';
@@ -343,6 +344,23 @@ export class ChangeUserStatusDto {
 export class DesignerAvailabilityDto {
   @IsBoolean()
   isAvailable: boolean;
+}
+
+// ---------- Danh sách designer (Staff chọn khi giao dự án) ----------
+
+export class ListDesignersQueryDto extends PaginationQueryDto {
+  /** `true` = chỉ designer đang sẵn sàng nhận dự án; không gửi = tất cả designer đang hoạt động */
+  @IsOptional()
+  @Transform(toBoolean)
+  @IsBoolean()
+  available?: boolean;
+
+  /** Tìm theo email hoặc họ tên */
+  @IsOptional()
+  @Transform(trim)
+  @IsString()
+  @MaxLength(100)
+  q?: string;
 }
 
 // ---------- Tra cứu customer ----------

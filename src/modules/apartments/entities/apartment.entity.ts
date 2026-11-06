@@ -11,11 +11,18 @@ import {
   type Relation,
   UpdateDateColumn,
 } from 'typeorm';
+import { sqlIn } from '../../../database/postgres/sql-check.js';
 import { User } from '../../users/entities/user.entity.js';
+import { Floor } from './floor.entity.js';
 import { Room } from './room.entity.js';
 
-/** Căn hộ chung cư của customer. `owner_id` không đổi sau khi tạo. */
+/** `APARTMENT` = căn hộ chung cư, `HOUSE` = nhà nhiều tầng (chỉ để hiển thị; cả hai đều có thể nhiều tầng). */
+export const PROPERTY_TYPES = ['APARTMENT', 'HOUSE'] as const;
+export type PropertyType = (typeof PROPERTY_TYPES)[number];
+
+/** Căn nhà của customer (căn hộ chung cư hoặc nhà nhiều tầng). `owner_id` không đổi sau khi tạo. */
 @Entity({ name: 'apartments' })
+@Check('chk_apartments_property_type', sqlIn('property_type', PROPERTY_TYPES))
 @Index('idx_apartments_owner_id', ['ownerId'])
 @Check('chk_apartments_net_area', '"net_area" > 0')
 @Check('chk_apartments_bedroom_count', '"bedroom_count" >= 0')
@@ -36,6 +43,14 @@ export class Apartment {
     foreignKeyConstraintName: 'fk_apartments_owner_id',
   })
   owner?: Relation<User>;
+
+  @Column({
+    name: 'property_type',
+    type: 'varchar',
+    length: 20,
+    default: 'APARTMENT',
+  })
+  propertyType: PropertyType;
 
   @Column({ name: 'building_name', type: 'varchar', length: 200 })
   buildingName: string;
@@ -74,6 +89,9 @@ export class Apartment {
   @OneToMany(() => Room, (room) => room.apartment)
   rooms?: Relation<Room[]>;
 
+  @OneToMany(() => Floor, (floor) => floor.apartment)
+  floors?: Relation<Floor[]>;
+
   /** `undefined` = giữ nguyên, `null` = xóa (cột nullable). Không đổi `owner_id`. */
   update(patch: ApartmentPatch): void {
     for (const [key, value] of Object.entries(patch)) {
@@ -85,6 +103,7 @@ export class Apartment {
 export type ApartmentPatch = Partial<
   Pick<
     Apartment,
+    | 'propertyType'
     | 'buildingName'
     | 'address'
     | 'tower'

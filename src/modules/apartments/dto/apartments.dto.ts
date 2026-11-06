@@ -16,6 +16,10 @@ import {
 import { PaginationQueryDto } from '../../../common/pagination/pagination-query.dto.js';
 import { IsOptionalNotNull } from '../../../common/validation/optional.js';
 import { normalizeEmail, trim } from '../../../common/validation/transforms.js';
+import {
+  PROPERTY_TYPES,
+  type PropertyType,
+} from '../entities/apartment.entity.js';
 import { ROOM_TYPES, type RoomType } from '../entities/room.entity.js';
 
 /** Diện tích tối đa theo NUMERIC(8,2). */
@@ -46,6 +50,11 @@ export class CreateApartmentDto {
   @IsEmail()
   @MaxLength(255)
   ownerEmail?: string;
+
+  /** `APARTMENT` (mặc định) = căn hộ chung cư, `HOUSE` = nhà nhiều tầng. Chỉ để hiển thị. */
+  @IsOptional()
+  @IsIn(PROPERTY_TYPES)
+  propertyType?: PropertyType;
 
   /** Tên chung cư / dự án @example Vinhomes Grand Park */
   @Transform(trim)
@@ -108,6 +117,10 @@ export class CreateApartmentDto {
 
 /** PATCH: bỏ field = giữ nguyên; `null` chỉ cho field không bắt buộc. Không đổi chủ căn. */
 export class UpdateApartmentDto {
+  @IsOptionalNotNull()
+  @IsIn(PROPERTY_TYPES)
+  propertyType?: PropertyType;
+
   @IsOptionalNotNull()
   @Transform(trim)
   @IsString()
@@ -178,6 +191,11 @@ export class CreateRoomDto {
 
   @IsIn(ROOM_TYPES)
   roomType: RoomType;
+
+  /** Tầng chứa phòng; không gửi → tầng thấp nhất của căn */
+  @IsOptional()
+  @IsUUID()
+  floorId?: string;
 
   /** Diện tích (m²), > 0 */
   @IsOptional()

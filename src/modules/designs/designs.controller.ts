@@ -10,29 +10,31 @@ import {
   Post,
   Query,
   StreamableFile,
-  UploadedFile,
+  UploadedFiles,
   UseInterceptors,
 } from '@nestjs/common';
 import { ApiBody, ApiConsumes, ApiProduces, ApiTags } from '@nestjs/swagger';
 import type { AuthUser } from '../../common/auth/auth-user.js';
 import { CurrentUser, Roles } from '../../common/auth/decorators.js';
 import {
-  requiredFile,
-  SingleFileUpload,
-  type UploadedFileData,
-} from '../../common/upload/single-file-upload.js';
+  MultiFileUpload,
+  type UploadedFileFields,
+} from '../../common/upload/multi-file-upload.js';
 import type { ProductFile } from '../products/products.service.js';
 import { DesignCommentsService } from './design-comments.service.js';
 import { DesignProductsService } from './design-products.service.js';
 import {
-  DesignsService,
+  DesignUploadsService,
   invalidDxfFile,
   MAX_DXF_BYTES,
-} from './designs.service.js';
+  MAX_DXF_FILES,
+} from './design-uploads.service.js';
+import { DesignsService } from './designs.service.js';
 import {
   ComparisonQueryDto,
   CreateCommentDto,
   CreateRevisionRequestDto,
+  DesignFileQueryDto,
   ElementModelQueryDto,
   ListDesignVersionsQueryDto,
   ProductOptionsQueryDto,
@@ -50,13 +52,31 @@ import {
   VersionComparisonResponseDto,
 } from './dto/designs.response.dto.js';
 
-/** Swagger: form upload DXF (file + các field text). */
+/** Swagger: form upload DXF (các file theo tầng + các field text). */
 const UPLOAD_BODY = {
   schema: {
     type: 'object',
-    required: ['file', 'title'],
+    required: ['title'],
     properties: {
-      file: { type: 'string', format: 'binary' },
+      files: {
+        type: 'array',
+        items: { type: 'string', format: 'binary' },
+        description: 'Mỗi tầng một file DXF, cùng thứ tự với floors',
+      },
+      file: {
+        type: 'string',
+        format: 'binary',
+        description: 'Kiểu cũ: một file cho tầng thấp nhất (không gửi floors)',
+      },
+      floors: {
+        type: 'string',
+        description:
+          'JSON: [{"floorId":"…"} | {"level":2,"name":"Tầng 2","floorHeightMm":3300}]',
+      },
+      addressedCommentIds: {
+        type: 'string',
+        description: 'JSON: ["commentId", …] → ADDRESSED ở version mới',
+      },
       title: { type: 'string' },
       description: { type: 'string' },
       revisionType: { type: 'string', enum: ['MINOR', 'MAJOR'] },
@@ -74,29 +94,35 @@ const UPLOAD_BODY = {
 export class DesignsController {
   constructor(
     private readonly designs: DesignsService,
+    private readonly designUploads: DesignUploadsService,
     private readonly designComments: DesignCommentsService,
     private readonly designProducts: DesignProductsService,
   ) {}
 
   /**
-   * Designer của dự án upload DXF mặt bằng (multipart, field `file`, ≤ 20 MB). Bản đầu không gửi `revisionType`;
-   * từ bản 2 bắt buộc MINOR | MAJOR; hết lượt Major → 422 REVISION_LIMIT_REACHED. File không phải DXF → 400.
+   * Designer của dự án upload DXF mặt bằng theo tầng (multipart, mỗi file ≤ 20 MB): field `files` + `floors` (JSON,
+   * cùng thứ tự; tầng có sẵn `{floorId}` hoặc tầng mới `{level, name, floorHeightMm}`), hoặc kiểu cũ một field `file`.
+   * Một lần upload = một version cho cả nhà; tầng không upload chép từ bản trước. `addressedCommentIds` (JSON)
+   * → ADDRESSED. Bản đầu không gửi `revisionType`; từ bản 2 bắt buộc MINOR | MAJOR; hết lượt Major → 422
+   * REVISION_LIMIT_REACHED. File không phải DXF / `floors` không khớp số file → 400.
    */
   @Roles('DESIGNER')
   @Post('projects/:projectId/design-versions')
   @UseInterceptors(
-    SingleFileUpload('file', MAX_DXF_BYTES, () => invalidDxfFile()),
+    MultiFileUpload({ files: MAX_DXF_FILES, file: 1 }, MAX_DXF_BYTES, () =>
+      invalidDxfFile(),
+    ),
   )
   @ApiConsumes('multipart/form-data')
   @ApiBody(UPLOAD_BODY)
   async upload(
     @Param('projectId', new ParseUUIDPipe()) projectId: string,
     @Body() dto: UploadDesignVersionDto,
-    @UploadedFile(requiredFile()) file: UploadedFileData,
+    @UploadedFiles() uploaded: UploadedFileFields | undefined,
     @CurrentUser() actor: AuthUser,
   ): Promise<DesignVersionDetailResponseDto> {
     return DesignVersionDetailResponseDto.fromDetail(
-      await this.designs.uploadLayout(
+      await this.designUploads.uploadLayout(
         projectId,
         actor,
         {
@@ -104,8 +130,10 @@ export class DesignsController {
           description: dto.description ?? null,
           revisionType: dto.revisionType ?? null,
           wallHeight: dto.wallHeight,
+          floors: dto.floors,
+          addressedCommentIds: dto.addressedCommentIds ?? [],
         },
-        file,
+        { files: uploaded?.files ?? [], file: uploaded?.file?.[0] },
       ),
     );
   }
@@ -123,7 +151,7 @@ export class DesignsController {
     );
   }
 
-  /** Chi tiết version: scene (tường, cửa, phòng), danh sách món. */
+  /** Chi tiết version: các tầng (scene: tường, cửa kèm tường chứa cửa, phòng; link DXF), danh sách món của cả nhà. */
   @Roles('CUSTOMER', 'DESIGNER', 'STAFF', 'ADMIN')
   @Get('design-versions/:id')
   async detail(
@@ -135,15 +163,19 @@ export class DesignsController {
     );
   }
 
-  /** Tải file DXF của version. */
+  /**
+   * Tải file DXF của một tầng (`floorId`, bắt buộc khi version nhiều tầng). Chỉ Designer được giao và Admin;
+   * Customer / Staff → 403 `DOWNLOAD_FORBIDDEN` (TODO(handover): mở cho Customer khi bàn giao).
+   */
   @Roles('CUSTOMER', 'DESIGNER', 'STAFF', 'ADMIN')
   @Get('design-versions/:id/file')
   @ApiProduces('application/dxf')
   async download(
     @Param('id', new ParseUUIDPipe()) id: string,
+    @Query() query: DesignFileQueryDto,
     @CurrentUser() actor: AuthUser,
   ): Promise<StreamableFile> {
-    const file = await this.designs.downloadFile(id, actor);
+    const file = await this.designs.downloadFile(id, actor, query.floorId);
     return new StreamableFile(file.data, {
       type: file.contentType,
       length: file.data.length,
@@ -165,8 +197,9 @@ export class DesignsController {
   }
 
   /**
-   * Khách duyệt bản hiện tại hoặc một bản cũ; các bản mới hơn → SUPERSEDED. Mặt bằng: tạo bản RENDER_3D đầu tiên,
-   * dự án → PRODUCT_SELECTION. Sản phẩm: mọi món có danh mục phải đã chọn (422 PRODUCTS_NOT_CHOSEN), dự án → QUOTING.
+   * Khách duyệt bản hiện tại hoặc một bản cũ; các bản mới hơn → SUPERSEDED. Còn comment gốc OPEN → 422 COMMENTS_OPEN.
+   * Mặt bằng: còn món "Chưa xác định" → 422 UNKNOWN_BLOCKS; tạo bản RENDER_3D đầu tiên, dự án → PRODUCT_SELECTION.
+   * Sản phẩm: mọi món phải đã chọn (422 PRODUCTS_NOT_CHOSEN), dự án → QUOTING.
    */
   @Roles('CUSTOMER')
   @Post('design-versions/:id/approval')
@@ -205,7 +238,10 @@ export class DesignsController {
     );
   }
 
-  /** So 2 version cùng dự án, cùng giai đoạn: món thêm / xóa / dời / đổi mẫu / đổi thuộc tính, chênh lệch tổng tiền. */
+  /**
+   * So 2 version cùng dự án, cùng giai đoạn: món thêm / xóa / dời / đổi mẫu / đổi thuộc tính (ghép theo tầng + handle),
+   * tường / cửa theo tầng, chênh lệch tổng tiền. `floorId`: chỉ so tầng đó.
+   */
   @Roles('CUSTOMER', 'DESIGNER', 'STAFF', 'ADMIN')
   @Get('design-versions/:id/comparison')
   async compare(
@@ -214,7 +250,7 @@ export class DesignsController {
     @CurrentUser() actor: AuthUser,
   ): Promise<VersionComparisonResponseDto> {
     return VersionComparisonResponseDto.from(
-      await this.designProducts.compare(id, query.with, actor),
+      await this.designProducts.compare(id, query.with, actor, query.floorId),
     );
   }
 
@@ -274,7 +310,7 @@ export class DesignsController {
 
   // ---------- Comment ----------
 
-  /** Comment của version + comment chưa RESOLVED của các bản trước (kèm món ở version này, tìm theo dxfHandle). */
+  /** Comment của version + comment chưa RESOLVED của các bản trước (kèm món ở version này, tìm theo floorId + dxfHandle). */
   @Roles('CUSTOMER', 'DESIGNER', 'STAFF', 'ADMIN')
   @Get('design-versions/:id/comments')
   async listComments(
@@ -286,7 +322,10 @@ export class DesignsController {
     );
   }
 
-  /** Comment theo món (`designElementId`), chỗ trống (`pinPosition`), chung; hoặc trả lời (`parentCommentId`). */
+  /**
+   * Comment theo món (`designElementId`), chỗ trống (`pinPosition` + `floorId` khi version nhiều tầng), chung;
+   * hoặc trả lời (`parentCommentId`).
+   */
   @Roles('CUSTOMER', 'DESIGNER', 'STAFF')
   @Post('design-versions/:id/comments')
   async createComment(
@@ -296,6 +335,7 @@ export class DesignsController {
   ): Promise<CommentResponseDto> {
     const result = await this.designComments.createComment(id, actor, {
       content: dto.content,
+      floorId: dto.floorId,
       designElementId: dto.designElementId,
       pinPosition: dto.pinPosition,
       parentCommentId: dto.parentCommentId,

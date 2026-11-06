@@ -18,6 +18,7 @@ export type NewVersionElement = Omit<
   | 'id'
   | 'designVersionId'
   | 'designVersion'
+  | 'floor'
   | 'room'
   | 'category'
   | 'selection'
@@ -28,6 +29,7 @@ export type NewVersionAsset = Omit<
   | 'id'
   | 'designVersionId'
   | 'designVersion'
+  | 'floor'
   | 'project'
   | 'uploadedBy'
   | 'createdAt'
@@ -93,7 +95,7 @@ export class DesignVersionsRepository {
         category: true,
         selection: { product: { supplier: true } },
       },
-      order: { blockName: 'ASC', dxfHandle: 'ASC' },
+      order: { floorId: 'ASC', blockName: 'ASC', dxfHandle: 'ASC' },
     });
   }
 
@@ -109,22 +111,22 @@ export class DesignVersionsRepository {
     });
   }
 
-  /** File DXF của version (`asset_type = DRAWING_2D`). */
-  findDrawing(designVersionId: string): Promise<DesignAsset | null> {
-    return this.assets.findOne({
+  /** Các file DXF của version (`asset_type = DRAWING_2D`, mỗi tầng một file). */
+  findDrawings(designVersionId: string): Promise<DesignAsset[]> {
+    return this.assets.find({
       where: { designVersionId, assetType: 'DRAWING_2D' },
-      order: { createdAt: 'DESC' },
+      order: { createdAt: 'ASC', id: 'ASC' },
     });
   }
 
   /**
-   * Tạo version + món (+ sản phẩm đã chọn) + file trong transaction hiện tại.
+   * Tạo version + món (+ sản phẩm đã chọn) + các file trong transaction hiện tại.
    * Trùng `(project_id, version_type, version_no)` → `null`.
    */
   async createWithContent(
     version: DesignVersion,
     elements: readonly NewVersionElement[],
-    asset: NewVersionAsset | null,
+    assets: readonly NewVersionAsset[],
   ): Promise<DesignVersion | null> {
     let saved: DesignVersion;
     try {
@@ -161,9 +163,11 @@ export class DesignVersionsRepository {
       );
       if (selections.length > 0) await this.selections.save(selections);
     }
-    if (asset) {
+    if (assets.length > 0) {
       await this.assets.save(
-        Object.assign(new DesignAsset(), asset, { designVersionId: saved.id }),
+        assets.map((a) =>
+          Object.assign(new DesignAsset(), a, { designVersionId: saved.id }),
+        ),
       );
     }
     return saved;

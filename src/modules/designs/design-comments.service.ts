@@ -11,7 +11,7 @@ import type { DesignVersion } from './entities/design-version.entity.js';
 
 export interface CommentThread {
   comment: Comment;
-  /** Món ở version đang xem (tìm theo `dxf_handle`); `null` = comment không theo món hoặc món đã bị xóa. */
+  /** Món ở version đang xem (tìm theo `(floor_id, dxf_handle)`); `null` = comment không theo món hoặc món đã bị xóa. */
   currentElement: DesignElement | null;
   replies: Comment[];
 }
@@ -24,6 +24,8 @@ export interface VersionComments {
 
 export interface CreateCommentInput {
   content: string;
+  /** Comment ghim: bắt buộc khi version có nhiều tầng. Comment theo món: phải trùng tầng của món (bỏ trống = tầng của món). */
+  floorId?: string;
   designElementId?: string;
   pinPosition?: PinPosition;
   parentCommentId?: string;
@@ -37,7 +39,8 @@ export type CommentStatusChange =
 /**
  * Comment trên version / món (DB_CONTEXT §4.5, §6 quy tắc 14), tách khỏi `DesignsService` vì service đó vượt ~600 dòng.
  * Comment nằm ở version nó được viết; xem version mới hơn cùng giai đoạn thì hiện cả comment chưa RESOLVED của các bản trước,
- * tìm lại món theo `dxf_handle`. Log trao đổi: không xóa.
+ * tìm lại món theo `(floor_id, dxf_handle)`. Log trao đổi: không xóa.
+ * Tầng của comment: theo món = tầng của món; ghim = tầng ghim; chung = `null`; câu trả lời = tầng của comment gốc.
  */
 @Injectable()
 export class DesignCommentsService {
@@ -64,7 +67,7 @@ export class DesignCommentsService {
       versionNo: version.versionNo,
     });
     const replies = await this.comments.findReplies(roots.map((c) => c.id));
-    const current = await this.elementsByHandle(version.id);
+    const current = await this.elementsByKey(version.id);
     return {
       threads: roots.map((comment) => ({
         comment,
@@ -80,6 +83,7 @@ export class DesignCommentsService {
    * đang hiện ở version này; câu trả lời lưu ở version của comment gốc.
    * @throws NotFoundError `COMMENT_NOT_FOUND`
    * @throws BusinessRuleError `VERSION_NOT_CURRENT` | `ELEMENT_NOT_IN_VERSION` | `INVALID_REPLY`
+   *   | `FLOOR_MISMATCH` | `FLOOR_REQUIRED` | `FLOOR_NOT_IN_VERSION` | `FLOOR_NOT_ALLOWED`
    */
   async createComment(
     versionId: string,
@@ -94,6 +98,7 @@ export class DesignCommentsService {
       authorId: actor.id,
       content: input.content,
       status: 'OPEN',
+      floorId: null,
       designElementId: null,
       pinPosition: null,
       parentCommentId: null,
@@ -106,6 +111,7 @@ export class DesignCommentsService {
       this.assertCanReply(parent, version, input);
       comment.parentCommentId = parent.id;
       comment.designVersionId = parent.designVersionId;
+      comment.floorId = parent.floorId;
     } else {
       await this.designs.assertCurrentVersion(version, true);
       if (input.designElementId !== undefined) {
@@ -119,7 +125,22 @@ export class DesignCommentsService {
             { designElementId: input.designElementId },
           );
         }
+        if (input.floorId !== undefined && input.floorId !== element.floorId) {
+          throw new BusinessRuleError(
+            'FLOOR_MISMATCH',
+            'Món không nằm ở tầng này',
+            { designElementId: element.id, floorId: input.floorId },
+          );
+        }
         comment.designElementId = element.id;
+        comment.floorId = element.floorId;
+      } else if (input.pinPosition !== undefined) {
+        comment.floorId = this.pinFloorOf(version, input.floorId);
+      } else if (input.floorId !== undefined) {
+        throw new BusinessRuleError(
+          'FLOOR_NOT_ALLOWED',
+          'Comment chung không gắn tầng; ghim một điểm hoặc chọn món để comment theo tầng',
+        );
       }
       comment.designVersionId = version.id;
       comment.pinPosition = input.pinPosition
@@ -160,18 +181,10 @@ export class DesignCommentsService {
         const target = await this.versions.findById(
           change.addressedInVersionId,
         );
-        if (
-          !target ||
-          target.projectId !== version.projectId ||
-          target.versionType !== version.versionType ||
-          target.versionNo <= version.versionNo
-        ) {
-          throw new BusinessRuleError(
-            'INVALID_ADDRESSED_VERSION',
-            'Version đã xử lý phải cùng dự án, cùng giai đoạn và mới hơn version của comment',
-            { addressedInVersionId: change.addressedInVersionId },
-          );
+        if (!target) {
+          throw this.invalidAddressedVersion(change.addressedInVersionId);
         }
+        this.assertAddressableIn(version, target);
         comment.markAddressed(target.id);
         await this.comments.save(comment);
         break;
@@ -200,6 +213,7 @@ export class DesignCommentsService {
               authorId: actor.id,
               content: reply,
               status: 'OPEN',
+              floorId: comment.floorId,
               designElementId: null,
               pinPosition: null,
               addressedInVersionId: null,
@@ -213,7 +227,84 @@ export class DesignCommentsService {
     return this.threadOf(comment.id, version);
   }
 
+  /**
+   * Designer gửi kèm khi upload bản sửa: đánh dấu ADDRESSED các comment gốc, "đã xử lý ở" = version mới `target`.
+   * Cùng quy tắc với ADDRESS của `changeCommentStatus`; gọi trong transaction tạo version (caller đã kiểm Designer).
+   * @throws NotFoundError `COMMENT_NOT_FOUND`
+   * @throws BusinessRuleError `INVALID_ADDRESSED_VERSION` | `INVALID_COMMENT_STATUS_TRANSITION`
+   */
+  async markAddressedIn(
+    commentIds: readonly string[],
+    target: DesignVersion,
+  ): Promise<void> {
+    const ids = [...new Set(commentIds)];
+    if (!ids.length) return;
+    const found = await this.comments.findByIds(ids);
+    const missing = ids.find((id) => !found.some((c) => c.id === id));
+    if (missing) throw this.commentNotFound(missing);
+    for (const comment of found) {
+      if (!comment.designVersion) throw this.commentNotFound(comment.id);
+      this.assertAddressableIn(comment.designVersion, target);
+      comment.markAddressed(target.id);
+      comment.designVersion = undefined;
+    }
+    await this.comments.saveAll(found);
+  }
+
   // ---------- Private ----------
+
+  /**
+   * Comment viết ở `commentVersion` được đánh dấu "đã xử lý ở" `target`: cùng dự án, cùng giai đoạn, mới hơn.
+   * @throws BusinessRuleError `INVALID_ADDRESSED_VERSION`
+   */
+  private assertAddressableIn(
+    commentVersion: Pick<
+      DesignVersion,
+      'projectId' | 'versionType' | 'versionNo'
+    >,
+    target: DesignVersion,
+  ): void {
+    if (
+      target.projectId !== commentVersion.projectId ||
+      target.versionType !== commentVersion.versionType ||
+      target.versionNo <= commentVersion.versionNo
+    ) {
+      throw this.invalidAddressedVersion(target.id);
+    }
+  }
+
+  private invalidAddressedVersion(id: string): BusinessRuleError {
+    return new BusinessRuleError(
+      'INVALID_ADDRESSED_VERSION',
+      'Version đã xử lý phải cùng dự án, cùng giai đoạn và mới hơn version của comment',
+      { addressedInVersionId: id },
+    );
+  }
+
+  /**
+   * Tầng của comment ghim: version một tầng → tầng đó; nhiều tầng → bắt buộc `floorId` thuộc version.
+   * @throws BusinessRuleError `FLOOR_REQUIRED` | `FLOOR_NOT_IN_VERSION`
+   */
+  private pinFloorOf(version: DesignVersion, floorId?: string): string | null {
+    const floorIds = (version.sceneJson?.floors ?? []).map((f) => f.floorId);
+    if (floorId === undefined) {
+      if (floorIds.length > 1) {
+        throw new BusinessRuleError(
+          'FLOOR_REQUIRED',
+          'Version có nhiều tầng: comment ghim phải chọn tầng (floorId)',
+        );
+      }
+      return floorIds[0] ?? null;
+    }
+    if (!floorIds.includes(floorId)) {
+      throw new BusinessRuleError(
+        'FLOOR_NOT_IN_VERSION',
+        'Version không có bản vẽ của tầng này',
+        { designVersionId: version.id, floorId },
+      );
+    }
+    return floorId;
+  }
 
   /** Kèm version, món. */
   private async getCommentOrThrow(id: string): Promise<Comment> {
@@ -250,9 +341,11 @@ export class DesignCommentsService {
       reason = 'Comment gốc không hiện ở version này';
     } else if (
       input.designElementId !== undefined ||
-      input.pinPosition !== undefined
+      input.pinPosition !== undefined ||
+      input.floorId !== undefined
     ) {
-      reason = 'Câu trả lời không gắn món hay điểm ghim';
+      reason =
+        'Câu trả lời không gắn món, điểm ghim hay tầng (lấy theo comment gốc)';
     }
     if (reason) {
       throw new BusinessRuleError('INVALID_REPLY', reason, {
@@ -261,15 +354,15 @@ export class DesignCommentsService {
     }
   }
 
-  private async elementsByHandle(
+  private async elementsByKey(
     versionId: string,
   ): Promise<Map<string, DesignElement>> {
-    return DesignElement.indexByHandle(
+    return DesignElement.indexByKey(
       await this.versions.findElements(versionId),
     );
   }
 
-  /** Món của comment ở version đang xem: chính món đó nếu cùng version, không thì tìm theo `dxf_handle`. */
+  /** Món của comment ở version đang xem: chính món đó nếu cùng version, không thì tìm theo `(floor_id, dxf_handle)`. */
   private elementAtVersion(
     comment: Comment,
     versionId: string,
@@ -278,7 +371,8 @@ export class DesignCommentsService {
     const element = comment.designElement ?? null;
     if (!element) return null;
     if (comment.designVersionId === versionId) return element;
-    return element.dxfHandle ? (current.get(element.dxfHandle) ?? null) : null;
+    const key = DesignElement.keyOf(element);
+    return key ? (current.get(key) ?? null) : null;
   }
 
   /** Một comment (gốc kèm các câu trả lời, hoặc một câu trả lời), nhìn từ `version`. */
@@ -288,7 +382,7 @@ export class DesignCommentsService {
   ): Promise<VersionComments> {
     const comment = await this.comments.findDetailById(commentId);
     if (!comment) throw this.commentNotFound(commentId);
-    const current = await this.elementsByHandle(version.id);
+    const current = await this.elementsByKey(version.id);
     return {
       threads: [
         {

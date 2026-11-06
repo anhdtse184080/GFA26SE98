@@ -52,6 +52,7 @@ export class ProjectsRepository {
         customer: true,
         staff: true,
         preferredStyle: true,
+        designer: { user: true },
       },
     });
   }
@@ -75,7 +76,9 @@ export class ProjectsRepository {
       .innerJoinAndSelect('p.apartment', 'a')
       .innerJoinAndSelect('p.customer', 'c')
       .innerJoinAndSelect('p.staff', 's')
-      .leftJoinAndSelect('p.preferredStyle', 'st');
+      .leftJoinAndSelect('p.preferredStyle', 'st')
+      .leftJoinAndSelect('p.designer', 'd')
+      .leftJoinAndSelect('d.user', 'du');
     if (filter.customerId !== undefined) {
       qb.andWhere('p.customerId = :customerId', {
         customerId: filter.customerId,
@@ -116,7 +119,10 @@ export class ProjectsRepository {
     }
   }
 
+  /** Bỏ quan hệ `designer` đã tải (chỉ để đọc tên) để `designer_id` luôn lấy theo cột, không theo object cũ. */
   save(project: Project): Promise<Project> {
-    return this.repo.save(project);
+    return this.repo.save(
+      Object.assign(new Project(), project, { designer: undefined }),
+    );
   }
 }

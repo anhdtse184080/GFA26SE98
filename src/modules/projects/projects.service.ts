@@ -185,6 +185,45 @@ export class ProjectsService {
     return this.getProjectOrThrow(id);
   }
 
+  /**
+   * Staff phụ trách / Admin giao (hoặc đổi) designer cho dự án (DB_CONTEXT §6 quy tắc 3).
+   * @throws NotFoundError `PROJECT_NOT_FOUND` | `DESIGNER_NOT_FOUND`
+   * @throws ForbiddenError `NOT_PROJECT_STAFF`
+   * @throws BusinessRuleError `USER_NOT_ACTIVE` | `DESIGNER_NOT_AVAILABLE` | `PROJECT_CLOSED`
+   */
+  async assignDesigner(
+    id: string,
+    actor: AuthUser,
+    designerId: string,
+  ): Promise<Project> {
+    const project = await this.getManagedProject(id, actor);
+    const designer = await this.users.getAssignableDesigner(designerId);
+    project.assignDesigner(designer.id, this.clock.now());
+    await this.projects.save(project);
+    return this.getProjectOrThrow(id);
+  }
+
+  /**
+   * Đường tạm đưa dự án sang IN_DESIGN khi chưa có luồng ký / kích hoạt hợp đồng và thanh toán đợt cọc.
+   * TODO(contract): bỏ route `POST /projects/:id/design-kickoff` và method này khi có luồng thật (quy tắc 4).
+   * @throws NotFoundError `PROJECT_NOT_FOUND`
+   * @throws ForbiddenError `NOT_PROJECT_STAFF`
+   * @throws BusinessRuleError `DESIGNER_NOT_ASSIGNED` | `INVALID_PROJECT_STATUS_TRANSITION`
+   */
+  async kickOffDesign(id: string, actor: AuthUser): Promise<Project> {
+    const project = await this.getManagedProject(id, actor);
+    if (!project.designerId) {
+      throw new BusinessRuleError(
+        'DESIGNER_NOT_ASSIGNED',
+        'Dự án chưa được giao designer',
+        { projectId: id },
+      );
+    }
+    project.startDesignWithoutContract();
+    await this.projects.save(project);
+    return this.getProjectOrThrow(id);
+  }
+
   // ---------- Dùng chung với module khác ----------
 
   /**

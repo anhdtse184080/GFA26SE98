@@ -10,6 +10,7 @@ import {
   Unique,
 } from 'typeorm';
 import { BusinessRuleError } from '../../../common/errors/index.js';
+import type { CadScene } from '../../../common/ports/cad-files.js';
 import { sqlIn } from '../../../database/postgres/sql-check.js';
 import { PaymentMilestone } from '../../contracts/entities/payment-milestone.entity.js';
 import { Project } from '../../projects/entities/project.entity.js';
@@ -58,6 +59,36 @@ const DESIGN_VERSION_STATUS_TRANSITIONS: Readonly<
   SUPERSEDED: ['APPROVED'],
   APPROVED: [],
 };
+
+/** Phần bản vẽ của một tầng (tường, cửa, phòng tự nhận…, đọc từ file DXF của tầng đó). */
+export interface FloorScene {
+  floorId: string;
+  scene: CadScene;
+}
+
+/**
+ * `design_versions.scene_json` (DB_CONTEXT v8): một phần tử cho mỗi tầng có bản vẽ, xếp theo `level`.
+ * Khóa JSONB viết camelCase (DB_CONTEXT §5).
+ */
+export interface SceneJson {
+  floors: FloorScene[];
+}
+
+/** Phần tầng giữ nguyên khi upload (chép từ version cha) và phần bị thay bằng file mới. */
+export interface FloorPlan<E> {
+  /** Scene các tầng không upload, chép từ version cha. */
+  keptFloors: FloorScene[];
+  /** Món ở các tầng không upload: chép nguyên sang version mới. */
+  keptElements: E[];
+  /** Món của version cha ở các tầng upload: chỉ để nhận lại `overrides` theo khóa `(floor_id, dxf_handle)`. */
+  replacedElements: E[];
+}
+
+export interface FloorSceneChange {
+  floorId: string;
+  wallsChanged: boolean;
+  openingsChanged: boolean;
+}
 
 /** Đủ để tính nhãn / đếm Major (version cùng `version_type`). */
 export type VersionRevisionInfo = Pick<
@@ -145,9 +176,9 @@ export class DesignVersion {
   @Column({ name: 'source_type', type: 'varchar', length: 10 })
   sourceType: DesignSourceType;
 
-  /** Tường, cửa, phòng tự nhận, `unit_scale`, `wall_height`, cảnh báo khi đọc DXF. Chỉ đọc sau khi tạo. */
+  /** Theo từng tầng: tường, cửa (kèm tường chứa cửa), phòng tự nhận, `unitScale`, `wallHeight`, cảnh báo khi đọc DXF. Chỉ đọc sau khi tạo. */
   @Column({ name: 'scene_json', type: 'jsonb', nullable: true })
-  sceneJson: Record<string, unknown> | null;
+  sceneJson: SceneJson | null;
 
   @Column({ name: 'title', type: 'varchar', length: 255 })
   title: string;
@@ -206,12 +237,42 @@ export class DesignVersion {
   }
 
   /**
-   * Tường (viền + đường tim, làm tròn mm) và cửa / cửa sổ (handle, block, vị trí, bề rộng) giữa 2 `scene_json` có khác không.
+   * Upload theo tầng: tầng có trong `uploadedFloorIds` lấy file mới; tầng khác giữ scene + món của version cha.
+   * Không có version cha (bản đầu) → chỉ có các tầng upload.
+   */
+  static planFloors<E extends { floorId: string }>(
+    parent: { sceneJson: SceneJson | null; elements: readonly E[] } | null,
+    uploadedFloorIds: ReadonlySet<string>,
+  ): FloorPlan<E> {
+    const floors = parent?.sceneJson?.floors ?? [];
+    const elements = parent?.elements ?? [];
+    return {
+      keptFloors: floors.filter((f) => !uploadedFloorIds.has(f.floorId)),
+      keptElements: elements.filter((e) => !uploadedFloorIds.has(e.floorId)),
+      replacedElements: elements.filter((e) => uploadedFloorIds.has(e.floorId)),
+    };
+  }
+
+  /** Scene của một tầng; version không có tầng đó → `null`. */
+  static sceneOf(
+    sceneJson: SceneJson | null,
+    floorId: string,
+  ): CadScene | null {
+    return sceneJson?.floors.find((f) => f.floorId === floorId)?.scene ?? null;
+  }
+
+  /**
+   * So tường (viền + đường tim, làm tròn mm) và cửa / cửa sổ (handle, block, vị trí, bề rộng) giữa 2 `scene_json`,
+   * theo từng tầng (tầng chỉ có ở một bên = đổi). Cờ ở ngoài = có tầng nào đổi.
    */
   static compareScenes(
-    from: Record<string, unknown> | null,
-    to: Record<string, unknown> | null,
-  ): { wallsChanged: boolean; openingsChanged: boolean } {
+    from: SceneJson | null,
+    to: SceneJson | null,
+  ): {
+    wallsChanged: boolean;
+    openingsChanged: boolean;
+    sceneChanges: FloorSceneChange[];
+  } {
     const mm = (v: unknown): unknown =>
       Array.isArray(v)
         ? v.map(mm)
@@ -220,19 +281,37 @@ export class DesignVersion {
           : v && typeof v === 'object'
             ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, mm(x)]))
             : v;
-    const walls = (s: Record<string, unknown> | null) =>
-      JSON.stringify(mm([s?.walls ?? [], s?.wallSegments ?? []]));
-    const openings = (s: Record<string, unknown> | null) =>
-      JSON.stringify(
-        mm(
-          ((s?.openings ?? []) as Record<string, unknown>[])
-            .map((o) => [o.handle, o.blockName, o.x, o.y, o.width])
-            .sort((p, q) => String(p[0]).localeCompare(String(q[0]))),
-        ),
-      );
+    const walls = (s: CadScene | null) =>
+      s ? JSON.stringify(mm([s.walls, s.wallSegments])) : null;
+    const openings = (s: CadScene | null) =>
+      s
+        ? JSON.stringify(
+            mm(
+              s.openings
+                .map((o) => [o.handle, o.blockName, o.x, o.y, o.width])
+                .sort((p, q) => String(p[0]).localeCompare(String(q[0]))),
+            ),
+          )
+        : null;
+    const floorIds = [
+      ...new Set([
+        ...(from?.floors ?? []).map((f) => f.floorId),
+        ...(to?.floors ?? []).map((f) => f.floorId),
+      ]),
+    ];
+    const sceneChanges = floorIds.map((floorId): FloorSceneChange => {
+      const a = DesignVersion.sceneOf(from, floorId);
+      const b = DesignVersion.sceneOf(to, floorId);
+      return {
+        floorId,
+        wallsChanged: walls(a) !== walls(b),
+        openingsChanged: openings(a) !== openings(b),
+      };
+    });
     return {
-      wallsChanged: walls(from) !== walls(to),
-      openingsChanged: openings(from) !== openings(to),
+      wallsChanged: sceneChanges.some((c) => c.wallsChanged),
+      openingsChanged: sceneChanges.some((c) => c.openingsChanged),
+      sceneChanges,
     };
   }
 

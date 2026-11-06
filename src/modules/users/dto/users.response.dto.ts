@@ -142,6 +142,44 @@ export class CustomerLookupResponseDto {
   }
 }
 
+/** Designer để Staff chọn khi giao dự án. */
+export class DesignerOptionResponseDto {
+  /** `user_id` của designer */
+  id: string;
+  fullName: string;
+  email: string;
+  isAvailable: boolean;
+
+  /** `user` phải được tải kèm `designerProfile`. */
+  static from(user: User): DesignerOptionResponseDto {
+    if (!user.designerProfile) {
+      throw new Error('User must be loaded with designerProfile');
+    }
+    return Object.assign(new DesignerOptionResponseDto(), {
+      id: user.id,
+      fullName: user.fullName,
+      email: user.email,
+      isAvailable: user.designerProfile.isAvailable,
+    });
+  }
+}
+
+export class DesignerOptionPageResponseDto {
+  items: DesignerOptionResponseDto[];
+  page: number;
+  limit: number;
+  total: number;
+
+  static from(page: Paginated<User>): DesignerOptionPageResponseDto {
+    return Object.assign(new DesignerOptionPageResponseDto(), {
+      items: page.items.map((u) => DesignerOptionResponseDto.from(u)),
+      page: page.page,
+      limit: page.limit,
+      total: page.total,
+    });
+  }
+}
+
 export class UserPageResponseDto {
   items: UserResponseDto[];
   page: number;

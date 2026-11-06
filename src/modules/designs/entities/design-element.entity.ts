@@ -11,6 +11,7 @@ import {
   Unique,
 } from 'typeorm';
 import { sqlIn } from '../../../database/postgres/sql-check.js';
+import { Floor } from '../../apartments/entities/floor.entity.js';
 import { Room } from '../../apartments/entities/room.entity.js';
 import { ProductCategory } from '../../catalog/entities/product-category.entity.js';
 import { DesignVersion } from './design-version.entity.js';
@@ -35,6 +36,7 @@ const ROTATE_EPS_DEG = 0.5;
 /** Món dùng để so 2 version (`productId` = sản phẩm đang chọn, null = chưa chọn). */
 export interface ComparableElement {
   id: string;
+  floorId: string;
   dxfHandle: string | null;
   blockName: string;
   name: string;
@@ -76,6 +78,13 @@ export const DESIGN_ELEMENT_TYPES = [
 ] as const;
 export type DesignElementType = (typeof DESIGN_ELEMENT_TYPES)[number];
 
+/** Loại món phải chọn sản phẩm thật (Core 4): mọi món đọc từ DXF. */
+export const CHOOSABLE_ELEMENT_TYPES: readonly DesignElementType[] = [
+  'FURNITURE',
+  'DECOR',
+  'LIGHTING',
+];
+
 /** Vị trí trên mặt bằng (mét). */
 export interface ElementPosition {
   x: number;
@@ -85,12 +94,14 @@ export interface ElementPosition {
 
 /**
  * Vật thể trong bản vẽ (chỗ gắn sản phẩm thật). Cửa, cửa sổ, tường nằm trong `design_versions.scene_json`.
- * `dxf_handle` không đổi khi dời/xoay: nhận ra cùng một món qua các version.
+ * `dxf_handle` không đổi khi dời/xoay: nhận ra cùng một món qua các version. Mỗi tầng là một file DXF nên
+ * handle chỉ duy nhất trong một tầng: khóa nhận lại món là `(floor_id, dxf_handle)`.
  * `block_name` = `products.block_code` (mẫu thật) hoặc `product_categories.code` (model minh họa).
  */
 @Entity({ name: 'design_elements' })
-@Unique('uq_design_elements_design_version_id_dxf_handle', [
+@Unique('uq_design_elements_design_version_id_floor_id_dxf_handle', [
   'designVersionId',
+  'floorId',
   'dxfHandle',
 ])
 @Check(
@@ -115,6 +126,17 @@ export class DesignElement {
     foreignKeyConstraintName: 'fk_design_elements_design_version_id',
   })
   designVersion?: Relation<DesignVersion>;
+
+  /** Tầng chứa món (thuộc căn nhà của dự án). */
+  @Column({ name: 'floor_id', type: 'uuid' })
+  floorId: string;
+
+  @ManyToOne(() => Floor, { nullable: false })
+  @JoinColumn({
+    name: 'floor_id',
+    foreignKeyConstraintName: 'fk_design_elements_floor_id',
+  })
+  floor?: Relation<Floor>;
 
   @Column({ name: 'room_id', type: 'uuid', nullable: true })
   roomId: string | null;
@@ -210,15 +232,15 @@ export class DesignElement {
   }
 
   /**
-   * So 2 version cùng giai đoạn (logic Compare của demo): ghép món theo `dxf_handle`;
+   * So 2 version cùng giai đoạn (logic Compare của demo): ghép món theo `(floor_id, dxf_handle)`;
    * thêm, xóa, dời (vị trí > 1 mm hoặc xoay > 0.5°), đổi mẫu (block khác hoặc sản phẩm chọn khác), đổi thuộc tính.
    */
   static compare<T extends ComparableElement>(
     from: readonly T[],
     to: readonly T[],
   ): ElementComparison<T> {
-    const a = DesignElement.indexByHandle(from);
-    const b = DesignElement.indexByHandle(to);
+    const a = DesignElement.indexByKey(from);
+    const b = DesignElement.indexByKey(to);
     const out: ElementComparison<T> = {
       added: [],
       removed: [],
@@ -227,8 +249,8 @@ export class DesignElement {
       overridesChanged: [],
       unmatched: [...from, ...to].filter((e) => e.dxfHandle === null),
     };
-    for (const [handle, next] of b) {
-      const prev = a.get(handle);
+    for (const [key, next] of b) {
+      const prev = a.get(key);
       if (!prev) {
         out.added.push(next);
         continue;
@@ -265,21 +287,59 @@ export class DesignElement {
         }
       }
     }
-    for (const [handle, prev] of a) if (!b.has(handle)) out.removed.push(prev);
+    for (const [key, prev] of a) if (!b.has(key)) out.removed.push(prev);
     return out;
   }
 
   /**
-   * `dxf_handle` → món: nhận lại cùng một món ở version khác (giữ `overrides`, chuyển comment, Compare).
+   * Khóa nhận lại một món qua các version: `(floor_id, dxf_handle)` (handle của 2 file DXF khác tầng có thể trùng).
+   * Không có handle → `null` (không nhận lại được).
+   */
+  static keyOf(
+    element: Pick<DesignElement, 'floorId' | 'dxfHandle'>,
+  ): string | null {
+    return element.dxfHandle === null
+      ? null
+      : `${element.floorId}|${element.dxfHandle}`;
+  }
+
+  /**
+   * Khóa `(floor_id, dxf_handle)` → món: nhận lại cùng một món ở version khác (giữ `overrides`, chuyển comment, Compare).
    * Món không có handle không nhận lại được nên bị bỏ qua.
    */
-  static indexByHandle<T extends Pick<DesignElement, 'dxfHandle'>>(
+  static indexByKey<T extends Pick<DesignElement, 'floorId' | 'dxfHandle'>>(
     elements: readonly T[],
   ): Map<string, T> {
     const index = new Map<string, T>();
     for (const element of elements) {
-      if (element.dxfHandle !== null) index.set(element.dxfHandle, element);
+      const key = DesignElement.keyOf(element);
+      if (key !== null) index.set(key, element);
     }
     return index;
+  }
+
+  /**
+   * Món phải chọn sản phẩm mà chưa chọn (chặn duyệt Products): mọi món FURNITURE/DECOR/LIGHTING không có selection,
+   * kể cả món "Chưa xác định" (`category_id` null; Designer phải đổi tên block trong AutoCAD và upload lại).
+   */
+  static isUnchosen(
+    element: Pick<DesignElement, 'elementType'> & {
+      selection?: unknown;
+    },
+  ): boolean {
+    return (
+      CHOOSABLE_ELEMENT_TYPES.includes(element.elementType) &&
+      !element.selection
+    );
+  }
+
+  /** Món "Chưa xác định": block lạ, không nhận ra danh mục (chặn duyệt Layout: `UNKNOWN_BLOCKS`). */
+  static isUnknownBlock(
+    element: Pick<DesignElement, 'elementType' | 'categoryId'>,
+  ): boolean {
+    return (
+      CHOOSABLE_ELEMENT_TYPES.includes(element.elementType) &&
+      element.categoryId === null
+    );
   }
 }

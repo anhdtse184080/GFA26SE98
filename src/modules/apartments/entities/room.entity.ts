@@ -10,6 +10,7 @@ import {
 } from 'typeorm';
 import { sqlIn } from '../../../database/postgres/sql-check.js';
 import { Apartment } from './apartment.entity.js';
+import { Floor } from './floor.entity.js';
 
 export const ROOM_TYPES = [
   'LIVING_ROOM',
@@ -26,6 +27,7 @@ export type RoomType = (typeof ROOM_TYPES)[number];
 /** Phòng trong căn hộ. Chỉ thêm, chưa có sửa/xóa. */
 @Entity({ name: 'rooms' })
 @Index('idx_rooms_apartment_id', ['apartmentId'])
+@Index('idx_rooms_floor_id', ['floorId'])
 @Check('chk_rooms_room_type', sqlIn('room_type', ROOM_TYPES))
 @Check('chk_rooms_area', '"area" > 0')
 export class Room {
@@ -43,6 +45,17 @@ export class Room {
     foreignKeyConstraintName: 'fk_rooms_apartment_id',
   })
   apartment?: Relation<Apartment>;
+
+  /** Tầng chứa phòng (thuộc cùng căn). */
+  @Column({ name: 'floor_id', type: 'uuid' })
+  floorId: string;
+
+  @ManyToOne(() => Floor, { nullable: false })
+  @JoinColumn({
+    name: 'floor_id',
+    foreignKeyConstraintName: 'fk_rooms_floor_id',
+  })
+  floor?: Relation<Floor>;
 
   @Column({ name: 'name', type: 'varchar', length: 100 })
   name: string;

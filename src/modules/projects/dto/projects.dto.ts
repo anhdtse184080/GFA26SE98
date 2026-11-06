@@ -102,6 +102,12 @@ export class CreateProjectDto {
 }
 
 /** PATCH (chỉ khi DRAFT): bỏ field = giữ nguyên; `null` chỉ cho field không bắt buộc. Không đổi căn hộ/customer/staff. */
+export class AssignDesignerDto {
+  /** `user_id` của designer (ACTIVE, đang nhận dự án) */
+  @IsUUID()
+  designerId: string;
+}
+
 export class UpdateProjectDto {
   @IsOptionalNotNull()
   @Transform(trim)

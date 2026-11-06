@@ -1,5 +1,5 @@
 import { Injectable } from '@nestjs/common';
-import { In } from 'typeorm';
+import { In, type SelectQueryBuilder } from 'typeorm';
 import { TransactionContext } from '../../database/transaction-context.js';
 import type { DesignVersionType } from './entities/design-version.entity.js';
 import { Comment } from './entities/comment.entity.js';
@@ -30,26 +30,25 @@ export class CommentsRepository {
   }
 
   /**
-   * Comment gốc của version đang xem + comment gốc chưa RESOLVED của các bản trước cùng giai đoạn
-   * (DB_CONTEXT §6 quy tắc 14), kèm tác giả, món, version; cũ trước.
+   * Comment gốc hiện ở version đang xem (DB_CONTEXT §6 quy tắc 14): comment viết trên version đó, comment gốc chưa
+   * RESOLVED của các bản trước cùng giai đoạn, và comment đã RESOLVED mà được xử lý ở chính version đó.
+   * Kèm tác giả, món, version; cũ trước.
    */
   findRootsInScope(scope: CommentScope): Promise<Comment[]> {
-    return this.withDetails()
-      .andWhere('c.parent_comment_id IS NULL')
-      .andWhere('v.project_id = :projectId', { projectId: scope.projectId })
-      .andWhere('v.version_type = :versionType', {
-        versionType: scope.versionType,
-      })
-      .andWhere(
-        `(c.design_version_id = :designVersionId OR (v.version_no < :versionNo AND c.status <> 'RESOLVED'))`,
-        {
-          designVersionId: scope.designVersionId,
-          versionNo: scope.versionNo,
-        },
-      )
+    return this.rootsInScope(this.withDetails(), scope)
       .orderBy('c.created_at', 'ASC')
       .addOrderBy('c.id', 'ASC')
       .getMany();
+  }
+
+  /** Số comment gốc còn OPEN trong phạm vi hiện ở version (cùng phạm vi `findRootsInScope`): chặn duyệt. */
+  countOpenRootsInScope(scope: CommentScope): Promise<number> {
+    return this.rootsInScope(
+      this.repo.createQueryBuilder('c').innerJoin('c.designVersion', 'v'),
+      scope,
+    )
+      .andWhere(`c.status = 'OPEN'`)
+      .getCount();
   }
 
   /** Câu trả lời của các comment gốc, cũ trước. */
@@ -69,13 +68,42 @@ export class CommentsRepository {
     return this.withDetails().andWhere('c.id = :id', { id }).getOne();
   }
 
+  /** Kèm version (để biết dự án, giai đoạn). */
   findByIds(ids: readonly string[]): Promise<Comment[]> {
     if (!ids.length) return Promise.resolve([]);
-    return this.repo.find({ where: { id: In([...ids]) } });
+    return this.repo.find({
+      where: { id: In([...ids]) },
+      relations: { designVersion: true },
+    });
+  }
+
+  saveAll(comments: readonly Comment[]): Promise<Comment[]> {
+    return this.repo.save([...comments]);
   }
 
   save(comment: Comment): Promise<Comment> {
     return this.repo.save(comment);
+  }
+
+  private rootsInScope(
+    qb: SelectQueryBuilder<Comment>,
+    scope: CommentScope,
+  ): SelectQueryBuilder<Comment> {
+    return qb
+      .andWhere('c.parent_comment_id IS NULL')
+      .andWhere('v.project_id = :projectId', { projectId: scope.projectId })
+      .andWhere('v.version_type = :versionType', {
+        versionType: scope.versionType,
+      })
+      .andWhere(
+        `(c.design_version_id = :designVersionId
+          OR (v.version_no < :versionNo AND c.status <> 'RESOLVED')
+          OR c.addressed_in_version_id = :designVersionId)`,
+        {
+          designVersionId: scope.designVersionId,
+          versionNo: scope.versionNo,
+        },
+      );
   }
 
   private withDetails() {

@@ -11,14 +11,17 @@ import type {
   PageRequest,
   Paginated,
 } from '../../common/pagination/paginated.js';
+import { UnitOfWork } from '../../database/unit-of-work.js';
 import { UsersService } from '../users/users.service.js';
 import {
   type ApartmentSearchFilter,
   ApartmentsRepository,
   type NewApartment,
+  type NewFloor,
   type NewRoom,
 } from './apartments.repository.js';
 import type { Apartment, ApartmentPatch } from './entities/apartment.entity.js';
+import { DEFAULT_FLOOR_HEIGHT_MM, Floor } from './entities/floor.entity.js';
 import type { Room } from './entities/room.entity.js';
 
 export interface CreateApartmentInput extends Omit<NewApartment, 'ownerId'> {
@@ -26,7 +29,15 @@ export interface CreateApartmentInput extends Omit<NewApartment, 'ownerId'> {
   ownerEmail?: string;
 }
 
-export type CreateRoomInput = Omit<NewRoom, 'apartmentId'>;
+export interface CreateRoomInput extends Omit<
+  NewRoom,
+  'apartmentId' | 'floorId'
+> {
+  /** Không gửi → tầng thấp nhất của căn. */
+  floorId?: string;
+}
+
+export type CreateFloorInput = Omit<NewFloor, 'apartmentId'>;
 
 /**
  * Dự án ở các trạng thái này khóa căn hộ (không sửa thông tin, không thêm phòng): hợp đồng, thiết kế,
@@ -47,15 +58,16 @@ export interface ListApartmentsInput extends PageRequest {
 }
 
 /**
- * Căn hộ chung cư và phòng (DB_CONTEXT §4.2). Customer tạo/xem/sửa căn của mình;
+ * Căn nhà, tầng và phòng (DB_CONTEXT §4.2). Customer tạo/xem/sửa căn của mình;
  * Staff/Admin xem/sửa mọi căn và tạo hộ customer theo email. Không xóa, không đổi chủ căn.
- * Module `projects` dùng `getApartmentOrThrow`, `getWithRooms`.
+ * Module `projects` dùng `getApartmentOrThrow`, `getWithRooms`; module `designs` dùng `getFloors`, `createFloors`.
  */
 @Injectable()
 export class ApartmentsService {
   constructor(
     private readonly apartments: ApartmentsRepository,
     private readonly users: UsersService,
+    private readonly uow: UnitOfWork,
   ) {}
 
   // ---------- Căn hộ ----------
@@ -74,10 +86,10 @@ export class ApartmentsService {
     });
   }
 
-  /** @throws NotFoundError `APARTMENT_NOT_FOUND` (cả khi customer xem căn của người khác) */
+  /** @throws NotFoundError `APARTMENT_NOT_FOUND` (cả khi customer xem căn của người khác, designer xem căn không có dự án được giao) */
   async get(id: string, actor: AuthUser): Promise<Apartment> {
     const apartment = await this.getApartmentOrThrow(id);
-    this.assertCanAccess(apartment, actor);
+    await this.assertCanAccess(apartment, actor);
     return apartment;
   }
 
@@ -94,7 +106,19 @@ export class ApartmentsService {
     const { ownerEmail, ...fields } = input;
     const ownerId = await this.resolveOwnerId(actor, ownerEmail);
     await this.assertNotDuplicate(ownerId, fields);
-    const apartment = await this.apartments.create({ ...fields, ownerId });
+    // căn mới luôn có Tầng 1; nhà nhiều tầng thêm tầng khi Designer upload bản vẽ
+    const apartment = await this.uow.run(async () => {
+      const created = await this.apartments.create({ ...fields, ownerId });
+      await this.apartments.createFloors([
+        {
+          apartmentId: created.id,
+          level: 1,
+          name: 'Tầng 1',
+          floorHeightMm: DEFAULT_FLOOR_HEIGHT_MM,
+        },
+      ]);
+      return created;
+    });
     return this.getApartmentOrThrow(apartment.id);
   }
 
@@ -128,15 +152,61 @@ export class ApartmentsService {
   /**
    * @throws NotFoundError `APARTMENT_NOT_FOUND`
    * @throws ForbiddenError `NOT_APARTMENT_STAFF`
-   * @throws BusinessRuleError `APARTMENT_LOCKED`
+   * @throws BusinessRuleError `APARTMENT_LOCKED`, `FLOOR_NOT_IN_APARTMENT`
    */
   async addRoom(
     apartmentId: string,
     actor: AuthUser,
     input: CreateRoomInput,
   ): Promise<Room> {
-    await this.getEditableApartment(apartmentId, actor);
-    return this.apartments.createRoom({ ...input, apartmentId });
+    const apartment = await this.getEditableApartment(apartmentId, actor);
+    const { floorId, ...fields } = input;
+    const floor = this.floorOfApartment(apartment, floorId);
+    return this.apartments.createRoom({
+      ...fields,
+      apartmentId,
+      floorId: floor.id,
+    });
+  }
+
+  // ---------- Tầng ----------
+
+  /** @throws NotFoundError `APARTMENT_NOT_FOUND` */
+  async listFloors(apartmentId: string, actor: AuthUser): Promise<Floor[]> {
+    await this.get(apartmentId, actor);
+    return this.apartments.findFloors(apartmentId);
+  }
+
+  /** Các tầng của căn (xếp theo `level`), không kiểm tra quyền; dùng cho module designs. */
+  getFloors(apartmentId: string): Promise<Floor[]> {
+    return this.apartments.findFloors(apartmentId);
+  }
+
+  /**
+   * Thêm tầng khi Designer upload bản vẽ cho tầng chưa có. Không kiểm tra quyền và không chặn theo
+   * `APARTMENT_LOCKED` (đây là một phần của thiết kế); caller tự phân quyền và mở transaction.
+   * @throws ConflictError `FLOOR_LEVEL_EXISTS`
+   */
+  async createFloors(
+    apartmentId: string,
+    inputs: readonly CreateFloorInput[],
+  ): Promise<Floor[]> {
+    if (!inputs.length) return [];
+    const existing = await this.apartments.findFloors(apartmentId);
+    const levels = new Set(existing.map((f) => f.level));
+    for (const input of inputs) {
+      if (levels.has(input.level)) {
+        throw new ConflictError(
+          'FLOOR_LEVEL_EXISTS',
+          'Căn đã có tầng này, chọn tầng có sẵn thay vì tạo mới',
+          { apartmentId, level: input.level },
+        );
+      }
+      levels.add(input.level);
+    }
+    return this.apartments.createFloors(
+      inputs.map((input) => ({ ...input, apartmentId })),
+    );
   }
 
   // ---------- Dùng chung với module projects ----------
@@ -164,11 +234,45 @@ export class ApartmentsService {
 
   // ---------- Private ----------
 
-  /** Customer chỉ truy cập căn của mình (căn người khác → 404); Staff/Admin truy cập mọi căn. */
-  private assertCanAccess(apartment: Apartment, actor: AuthUser): void {
+  /**
+   * Tầng `floorId` của căn; không gửi → tầng thấp nhất. `apartment` phải tải kèm `floors`.
+   * @throws BusinessRuleError `FLOOR_NOT_IN_APARTMENT`
+   */
+  private floorOfApartment(apartment: Apartment, floorId?: string): Floor {
+    const floors = apartment.floors ?? [];
+    const floor =
+      floorId === undefined
+        ? Floor.lowest(floors)
+        : (floors.find((f) => f.id === floorId) ?? null);
+    if (!floor) {
+      throw new BusinessRuleError(
+        'FLOOR_NOT_IN_APARTMENT',
+        'Tầng không thuộc căn nhà này',
+        { apartmentId: apartment.id, floorId: floorId ?? null },
+      );
+    }
+    return floor;
+  }
+
+  /**
+   * Customer chỉ truy cập căn của mình; Designer chỉ căn có dự án mình được giao (không thì → 404, không lộ căn tồn tại);
+   * Staff/Admin truy cập mọi căn.
+   */
+  private async assertCanAccess(
+    apartment: Apartment,
+    actor: AuthUser,
+  ): Promise<void> {
     if (actor.role === 'ADMIN' || actor.role === 'STAFF') return;
     if (actor.role === 'CUSTOMER' && apartment.ownerId === actor.id) return;
-    if (actor.role === 'CUSTOMER') {
+    if (
+      actor.role === 'DESIGNER' &&
+      (await this.apartments.findProjectRefs(apartment.id)).some(
+        (p) => p.designerId === actor.id,
+      )
+    ) {
+      return;
+    }
+    if (actor.role === 'CUSTOMER' || actor.role === 'DESIGNER') {
       throw new NotFoundError('APARTMENT_NOT_FOUND', 'Không tìm thấy căn hộ', {
         apartmentId: apartment.id,
       });

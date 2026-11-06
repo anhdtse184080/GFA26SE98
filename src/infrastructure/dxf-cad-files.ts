@@ -242,12 +242,8 @@ function toDrawing(dxf: ParsedDxf, wallHeight: number): CadDrawing {
         start[0] + (Math.cos(ang) * width) / 2,
         start[1] + (Math.sin(ang) * width) / 2,
       ];
-      const d = Math.min(
-        Infinity,
-        ...walls.map((w) => distToWall(mid, w)),
-        ...segments.map((sg) => distToSeg(mid, sg)),
-      );
-      const onWall = d <= t;
+      const host = hostWallOf(mid, walls, segments, t);
+      const onWall = host !== null;
       const handle = handleOf(e);
       if (!onWall) {
         warnings.push(
@@ -262,7 +258,8 @@ function toDrawing(dxf: ParsedDxf, wallHeight: number): CadDrawing {
         y: start[1],
         rotation: ang,
         width,
-        onWall,
+        wallKind: host?.kind ?? null,
+        wallIndex: host?.index ?? null,
       });
     }
   }
@@ -284,6 +281,31 @@ function toDrawing(dxf: ParsedDxf, wallHeight: number): CadDrawing {
 }
 
 // ---------- Hình học ----------
+
+/**
+ * Tường chứa ô cửa (logic `dxfToScene.js` của prototype): tường kín xét trước, đường tim sau,
+ * lấy cái gần trung điểm ô cửa nhất (bằng nhau thì giữ cái xét trước); xa hơn bề dày tường → `null`.
+ */
+function hostWallOf(
+  mid: PlanPoint,
+  walls: readonly CadWall[],
+  segments: readonly [PlanPoint, PlanPoint][],
+  maxDistance: number,
+): { kind: 'wall' | 'segment'; index: number } | null {
+  let best: { d: number; kind: 'wall' | 'segment'; index: number } | null =
+    null;
+  for (let i = 0; i < walls.length; i++) {
+    const d = distToWall(mid, walls[i]);
+    if (!best || d < best.d) best = { d, kind: 'wall', index: i };
+  }
+  for (let i = 0; i < segments.length; i++) {
+    const d = distToSeg(mid, segments[i]);
+    if (!best || d < best.d) best = { d, kind: 'segment', index: i };
+  }
+  return best && best.d <= maxDistance
+    ? { kind: best.kind, index: best.index }
+    : null;
+}
 
 function entityPoints(e: DxfEntity): PlanPoint[] {
   if (e.vertices) return e.vertices.map((v): PlanPoint => [v.x, v.y]);

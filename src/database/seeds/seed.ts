@@ -1,3 +1,5 @@
+import { existsSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import type { DataSource, EntityManager } from 'typeorm';
 import type { PasswordHasher } from '../../common/ports/password-hasher.js';
 import type { CostCategory } from '../../modules/catalog/entities/product-category.entity.js';
@@ -340,4 +342,669 @@ async function insertProductCategories(
     ],
   );
   return rows.filter((row) => row.inserted).length;
+}
+
+// ---------- Dữ liệu dev (`npm run seed:dev`, không chạy ở production) ----------
+
+export interface DevSeedEmails {
+  customer: string;
+  staff: string;
+  designer: string;
+  supplier: string;
+}
+
+export interface DevSeedResult {
+  apartmentsCreated: number;
+  floorsCreated: number;
+  projectsCreated: number;
+  productsCreated: number;
+  /** Block của demo-v4 bỏ qua vì `block_code` đã thuộc sản phẩm khác. */
+  blockCodesSkipped: string[];
+  /** Dự án dev (đã có hoặc vừa tạo) và căn của dự án. */
+  projects: { code: string; id: string; apartmentId: string }[];
+}
+
+interface DevApartment {
+  unitNo: string;
+  propertyType: 'APARTMENT' | 'HOUSE';
+  buildingName: string;
+  address: string;
+  netArea: string;
+  bedroomCount: number;
+  bathroomCount: number;
+  floors: { level: number; name: string; floorHeightMm: number }[];
+  project: { code: string; title: string };
+}
+
+const DEV_APARTMENTS: readonly DevApartment[] = [
+  {
+    unitNo: 'DEV-HOUSE',
+    propertyType: 'HOUSE',
+    buildingName: 'Nhà phố demo',
+    address: '12 Nguyễn Văn Linh, Quận 7, TP. Hồ Chí Minh',
+    netArea: '120.00',
+    bedroomCount: 3,
+    bathroomCount: 3,
+    floors: [
+      { level: 1, name: 'Tầng 1', floorHeightMm: 3000 },
+      { level: 2, name: 'Tầng 2', floorHeightMm: 3300 },
+    ],
+    project: { code: 'DEV-HOUSE-01', title: 'Thiết kế nhà phố 2 tầng (dev)' },
+  },
+  {
+    unitNo: 'DEV-APT',
+    propertyType: 'APARTMENT',
+    buildingName: 'Vinhomes Grand Park',
+    address: 'Nguyễn Xiển, TP. Thủ Đức, TP. Hồ Chí Minh',
+    netArea: '68.50',
+    bedroomCount: 2,
+    bathroomCount: 2,
+    floors: [{ level: 1, name: 'Tầng 1', floorHeightMm: 3000 }],
+    project: { code: 'DEV-APT-01', title: 'Thiết kế căn hộ 2PN (dev)' },
+  },
+  {
+    // Dành riêng để upload `test/fixtures/demo-v4.dxf` (căn 2PN 80 m², 1 tầng).
+    unitNo: 'DEV-DEMO-V4',
+    propertyType: 'APARTMENT',
+    buildingName: 'Bcons Garden',
+    address: 'Phạm Văn Đồng, TP. Dĩ An, Bình Dương',
+    netArea: '80.00',
+    bedroomCount: 2,
+    bathroomCount: 1,
+    floors: [{ level: 1, name: 'Tầng 1', floorHeightMm: 3000 }],
+    project: { code: 'DEV-DEMO-V4', title: 'Căn hộ 2PN demo-v4.dxf (dev)' },
+  },
+];
+
+/** Kích thước (mm) + cao độ đáy món treo (`specifications.mountHeight`, mét) mặc định theo danh mục. */
+interface DevProductSize {
+  widthMm: number;
+  depthMm: number;
+  heightMm: number;
+  /** Chỉ đồ treo tường và đèn tường; đồ đặt sàn ở 0, đèn trần treo sát trần (frontend tự tính). */
+  mountHeight?: number;
+}
+
+const CATEGORY_SIZES: Readonly<Record<string, DevProductSize>> = {
+  SOFA: { widthMm: 2100, depthMm: 900, heightMm: 820 },
+  ARMCHAIR: { widthMm: 800, depthMm: 820, heightMm: 850 },
+  COFFEE_TABLE: { widthMm: 1100, depthMm: 600, heightMm: 420 },
+  TV_CONSOLE: { widthMm: 1800, depthMm: 450, heightMm: 450 },
+  BED: { widthMm: 1600, depthMm: 2100, heightMm: 1000 },
+  NIGHTSTAND: { widthMm: 500, depthMm: 400, heightMm: 500 },
+  WARDROBE: { widthMm: 1200, depthMm: 600, heightMm: 2200 },
+  DRAWER: { widthMm: 800, depthMm: 450, heightMm: 900 },
+  DESK: { widthMm: 1200, depthMm: 600, heightMm: 750 },
+  DINING_TABLE: { widthMm: 1400, depthMm: 800, heightMm: 750 },
+  DINING_CHAIR: { widthMm: 450, depthMm: 550, heightMm: 820 },
+  KITCHEN_BASE: { widthMm: 800, depthMm: 600, heightMm: 850 },
+  KITCHEN_WALL: { widthMm: 800, depthMm: 350, heightMm: 700, mountHeight: 1.5 },
+  KITCHEN_COUNTER: { widthMm: 2400, depthMm: 600, heightMm: 900 },
+  DOWNLIGHT: { widthMm: 100, depthMm: 100, heightMm: 60 },
+  PENDANT_LIGHT: { widthMm: 400, depthMm: 400, heightMm: 500 },
+  WALL_LIGHT: { widthMm: 150, depthMm: 200, heightMm: 300, mountHeight: 1.7 },
+  PICTURE: { widthMm: 600, depthMm: 25, heightMm: 800, mountHeight: 1.4 },
+  PLANT: { widthMm: 450, depthMm: 450, heightMm: 1200 },
+  BASIN: { widthMm: 600, depthMm: 450, heightMm: 850 },
+  SHOWER: { widthMm: 900, depthMm: 900, heightMm: 2000 },
+  TOILET: { widthMm: 400, depthMm: 650, heightMm: 780 },
+  TV: { widthMm: 1230, depthMm: 60, heightMm: 720, mountHeight: 1.0 },
+};
+
+/**
+ * Sản phẩm cho từng block đồ đạc / đèn / đồ treo trong `test/fixtures/demo-v4.dxf` mà tên block không phải mã
+ * hệ thống: `block_code` = đúng tên block, nên món nhận ra danh mục (không còn UNKNOWN_BLOCKS) và bản RENDER_3D
+ * đầu tiên tự chọn sẵn mẫu. Kích thước theo footprint block trong DXF. `BED-01`, `SOFA-01`, `TV-55` đã có ở
+ * `FIXTURE_BLOCK_CODES`. Bếp từ không có danh mục riêng trong 24 danh mục chung → xếp vào Mặt bếp.
+ */
+interface DevBlockProduct extends DevProductSize {
+  blockCode: string;
+  categoryCode: string;
+  name: string;
+  material: string;
+  colorName: string;
+  unit: 'PIECE' | 'SET';
+  price: number;
+}
+
+const DEMO_V4_PRODUCTS: readonly DevBlockProduct[] = [
+  {
+    blockCode: 'BASIN',
+    categoryCode: 'BASIN',
+    name: 'Lavabo đặt bàn kèm tủ 600',
+    material: 'Sứ, gỗ MDF chống ẩm',
+    colorName: 'Trắng',
+    unit: 'SET',
+    price: 4_850_000,
+    widthMm: 600,
+    depthMm: 450,
+    heightMm: 850,
+  },
+  {
+    blockCode: 'BEP-TU-2',
+    categoryCode: 'KITCHEN_COUNTER',
+    name: 'Bếp từ đôi âm mặt bếp',
+    material: 'Kính ceramic',
+    colorName: 'Đen',
+    unit: 'PIECE',
+    price: 12_900_000,
+    widthMm: 730,
+    depthMm: 430,
+    heightMm: 60,
+  },
+  {
+    blockCode: 'CHAIR-01',
+    categoryCode: 'DINING_CHAIR',
+    name: 'Ghế ăn gỗ sồi bọc nệm',
+    material: 'Gỗ sồi, vải',
+    colorName: 'Sồi tự nhiên',
+    unit: 'PIECE',
+    price: 1_850_000,
+    widthMm: 430,
+    depthMm: 580,
+    heightMm: 820,
+  },
+  {
+    blockCode: 'KC-HANG-80',
+    categoryCode: 'KITCHEN_WALL',
+    name: 'Tủ bếp trên treo tường 800',
+    material: 'MDF phủ melamine',
+    colorName: 'Trắng mờ',
+    unit: 'PIECE',
+    price: 3_400_000,
+    widthMm: 800,
+    depthMm: 350,
+    heightMm: 700,
+    mountHeight: 1.5,
+  },
+  {
+    blockCode: 'KITCHEN-COUNTER',
+    categoryCode: 'KITCHEN_COUNTER',
+    name: 'Cụm tủ bếp dưới mặt đá 3840',
+    material: 'Đá thạch anh, MDF',
+    colorName: 'Xám nhạt',
+    unit: 'SET',
+    price: 31_000_000,
+    widthMm: 3840,
+    depthMm: 600,
+    heightMm: 900,
+  },
+  {
+    blockCode: 'KITCHEN-COUNTER-2',
+    categoryCode: 'KITCHEN_COUNTER',
+    name: 'Cụm tủ bếp dưới mặt đá 2140',
+    material: 'Đá thạch anh, MDF',
+    colorName: 'Xám nhạt',
+    unit: 'SET',
+    price: 18_500_000,
+    widthMm: 2140,
+    depthMm: 600,
+    heightMm: 900,
+  },
+  {
+    blockCode: 'LIGHT-DOWN',
+    categoryCode: 'DOWNLIGHT',
+    name: 'Đèn âm trần LED 9W',
+    material: 'Nhôm',
+    colorName: 'Trắng',
+    unit: 'PIECE',
+    price: 185_000,
+    widthMm: 100,
+    depthMm: 100,
+    heightMm: 60,
+  },
+  {
+    blockCode: 'LIGHT-PENDANT',
+    categoryCode: 'PENDANT_LIGHT',
+    name: 'Đèn thả bàn ăn chao vải',
+    material: 'Vải lanh, thép',
+    colorName: 'Be',
+    unit: 'PIECE',
+    price: 1_650_000,
+    widthMm: 430,
+    depthMm: 430,
+    heightMm: 500,
+  },
+  {
+    blockCode: 'LIGHT-PENDANT-IND',
+    categoryCode: 'PENDANT_LIGHT',
+    name: 'Đèn thả công nghiệp chụp kim loại',
+    material: 'Thép sơn tĩnh điện',
+    colorName: 'Đen',
+    unit: 'PIECE',
+    price: 2_450_000,
+    widthMm: 550,
+    depthMm: 550,
+    heightMm: 600,
+  },
+  {
+    blockCode: 'LIGHT-WALL',
+    categoryCode: 'WALL_LIGHT',
+    name: 'Đèn tường đầu giường',
+    material: 'Đồng, kính mờ',
+    colorName: 'Đồng',
+    unit: 'PIECE',
+    price: 780_000,
+    widthMm: 150,
+    depthMm: 250,
+    heightMm: 300,
+    mountHeight: 1.7,
+  },
+  {
+    blockCode: 'PAINT-60',
+    categoryCode: 'PICTURE',
+    name: 'Tranh canvas trừu tượng 60×80',
+    material: 'Canvas, khung gỗ',
+    colorName: 'Nhiều màu',
+    unit: 'PIECE',
+    price: 1_200_000,
+    widthMm: 600,
+    depthMm: 20,
+    heightMm: 800,
+    mountHeight: 1.4,
+  },
+  {
+    blockCode: 'SHOWER',
+    categoryCode: 'SHOWER',
+    name: 'Sen cây tắm đứng kèm vách kính 850',
+    material: 'Inox, kính cường lực',
+    colorName: 'Bạc',
+    unit: 'SET',
+    price: 9_800_000,
+    widthMm: 850,
+    depthMm: 850,
+    heightMm: 2000,
+  },
+  {
+    blockCode: 'SIDE-TABLE',
+    categoryCode: 'NIGHTSTAND',
+    name: 'Tủ đầu giường 2 ngăn',
+    material: 'Gỗ sồi',
+    colorName: 'Sồi tự nhiên',
+    unit: 'PIECE',
+    price: 2_100_000,
+    widthMm: 570,
+    depthMm: 420,
+    heightMm: 500,
+  },
+  {
+    blockCode: 'TABLE-01',
+    categoryCode: 'DINING_TABLE',
+    name: 'Bàn ăn gỗ sồi 1000',
+    material: 'Gỗ sồi',
+    colorName: 'Sồi tự nhiên',
+    unit: 'PIECE',
+    price: 6_500_000,
+    widthMm: 1000,
+    depthMm: 600,
+    heightMm: 750,
+  },
+  {
+    blockCode: 'TOILET',
+    categoryCode: 'TOILET',
+    name: 'Bồn cầu một khối',
+    material: 'Sứ',
+    colorName: 'Trắng',
+    unit: 'PIECE',
+    price: 5_900_000,
+    widthMm: 430,
+    depthMm: 560,
+    heightMm: 780,
+  },
+  {
+    blockCode: 'TV-CONSOLE',
+    categoryCode: 'TV_CONSOLE',
+    name: 'Kệ TV gỗ óc chó 1800',
+    material: 'Gỗ óc chó',
+    colorName: 'Nâu',
+    unit: 'PIECE',
+    price: 5_200_000,
+    widthMm: 1800,
+    depthMm: 450,
+    heightMm: 450,
+  },
+  {
+    blockCode: 'WARDROBE-01',
+    categoryCode: 'WARDROBE',
+    name: 'Tủ áo 2 cánh 1200',
+    material: 'MDF phủ melamine',
+    colorName: 'Trắng',
+    unit: 'PIECE',
+    price: 11_500_000,
+    widthMm: 1200,
+    depthMm: 620,
+    heightMm: 2200,
+  },
+];
+
+const specificationsOf = (s: DevProductSize): string | null =>
+  s.mountHeight === undefined
+    ? null
+    : JSON.stringify({ mountHeight: s.mountHeight });
+
+/**
+ * Danh mục → tên block trong DXF mẫu `test/fixtures/house-floor-*.dxf`. Sản phẩm đầu tiên của danh mục có
+ * `block_code` đúng tên block này, nên bản RENDER_3D đầu tiên tự chọn sẵn mẫu cho các món đó.
+ * Ngoại lệ có chủ đích với quy ước `<code>-<4 chữ số>` (chỉ dữ liệu dev); bộ sinh mã vẫn đọc `BED-01` là số 1.
+ */
+const FIXTURE_BLOCK_CODES: Readonly<Record<string, string>> = {
+  BED: 'BED-01',
+  SOFA: 'SOFA-01',
+  COFFEE_TABLE: 'COFFEE_TABLE-01',
+  PICTURE: 'PICTURE-60',
+  KITCHEN_WALL: 'KITCHEN_WALL-80',
+  TV: 'TV-55',
+  DOWNLIGHT: 'DOWNLIGHT-01',
+  PENDANT_LIGHT: 'PENDANT_LIGHT-01',
+  KITCHEN_BASE: 'KITCHEN_BASE-80',
+  KITCHEN_COUNTER: 'KITCHEN_COUNTER-01',
+};
+
+/** Giá gốc (VND) theo nhóm dự toán; sản phẩm thứ n = giá gốc × n. */
+const BASE_PRICE: Readonly<Record<CostCategory, number>> = {
+  FURNITURE: 4_500_000,
+  LIGHTING: 650_000,
+  DECOR: 900_000,
+  FINISHING: 2_200_000,
+  OTHER: 7_000_000,
+};
+
+/**
+ * Seed dữ liệu dev idempotent (chạy sau `seedDatabase`, cần 4 tài khoản demo): 1 căn HOUSE 2 tầng + 1 căn APARTMENT
+ * 1 tầng của customer, mỗi căn 1 dự án IN_DESIGN (staff phụ trách, đã giao designer), mỗi danh mục (trừ OTHER)
+ * 2 sản phẩm của supplier (3 với danh mục có block trong DXF mẫu). Đã có thì bỏ qua theo khóa tự nhiên:
+ * căn (chủ + `unit_no`), tầng (căn + `level`), dự án (`code`), sản phẩm (supplier + `sku`).
+ * Dự án đã có thì giữ nguyên (kể cả trạng thái). Cùng ngoại lệ ARCHITECTURE §4–5 như `seedDatabase`.
+ */
+export async function seedDevData(
+  dataSource: DataSource,
+  emails: DevSeedEmails,
+): Promise<DevSeedResult> {
+  return dataSource.transaction(async (manager) => {
+    const userId = async (email: string, role: RoleCode): Promise<string> => {
+      const rows: { id: string }[] = await manager.query(
+        `SELECT id FROM users WHERE email = $1 AND role_id = $2`,
+        [email.trim().toLowerCase(), ROLE_IDS[role]],
+      );
+      if (!rows.length) {
+        throw new Error(
+          `Thiếu tài khoản ${role} ${email}: kiểm tra SEED_*_EMAIL trong .env`,
+        );
+      }
+      return rows[0].id;
+    };
+    const customerId = await userId(emails.customer, 'CUSTOMER');
+    const staffId = await userId(emails.staff, 'STAFF');
+    const designerId = await userId(emails.designer, 'DESIGNER');
+    const supplierId = await userId(emails.supplier, 'SUPPLIER');
+
+    const result: DevSeedResult = {
+      apartmentsCreated: 0,
+      floorsCreated: 0,
+      projectsCreated: 0,
+      productsCreated: 0,
+      blockCodesSkipped: [],
+      projects: [],
+    };
+
+    for (const a of DEV_APARTMENTS) {
+      let [apartment] = (await manager.query(
+        `SELECT id FROM apartments WHERE owner_id = $1 AND unit_no = $2`,
+        [customerId, a.unitNo],
+      )) as { id: string }[];
+      if (!apartment) {
+        [apartment] = (await manager.query(
+          `INSERT INTO apartments (owner_id, property_type, building_name, address, unit_no, net_area, bedroom_count, bathroom_count)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING id`,
+          [
+            customerId,
+            a.propertyType,
+            a.buildingName,
+            a.address,
+            a.unitNo,
+            a.netArea,
+            a.bedroomCount,
+            a.bathroomCount,
+          ],
+        )) as { id: string }[];
+        result.apartmentsCreated += 1;
+      }
+      for (const f of a.floors) {
+        const inserted = (await manager.query(
+          `INSERT INTO floors (apartment_id, level, name, floor_height_mm) VALUES ($1, $2, $3, $4)
+           ON CONFLICT (apartment_id, level) DO NOTHING RETURNING id`,
+          [apartment.id, f.level, f.name, f.floorHeightMm],
+        )) as unknown[];
+        result.floorsCreated += inserted.length;
+      }
+
+      let [project] = (await manager.query(
+        `SELECT id FROM projects WHERE code = $1`,
+        [a.project.code],
+      )) as { id: string }[];
+      if (!project) {
+        // TODO(contract): dự án dev vào thẳng IN_DESIGN, không qua hợp đồng + thanh toán đợt cọc (DB_CONTEXT §6 quy tắc 4).
+        [project] = (await manager.query(
+          `INSERT INTO projects (code, customer_id, apartment_id, staff_id, designer_id, designer_assigned_at,
+                                 title, budget_min, budget_max, ai_generation_limit, status)
+           VALUES ($1, $2, $3, $4, $5, now(), $6, 150000000, 300000000, 50, 'IN_DESIGN') RETURNING id`,
+          [
+            a.project.code,
+            customerId,
+            apartment.id,
+            staffId,
+            designerId,
+            a.project.title,
+          ],
+        )) as { id: string }[];
+        result.projectsCreated += 1;
+      }
+      result.projects.push({
+        code: a.project.code,
+        id: project.id,
+        apartmentId: apartment.id,
+      });
+    }
+
+    const categories = (await manager.query(
+      `SELECT id, code, name, cost_category FROM product_categories
+       WHERE code = ANY($1) AND code <> 'OTHER' AND is_active ORDER BY code`,
+      [PRODUCT_CATEGORIES.map((c) => c.code)],
+    )) as {
+      id: string;
+      code: string;
+      name: string;
+      cost_category: CostCategory | null;
+    }[];
+    for (const c of categories) {
+      const fixtureCode = FIXTURE_BLOCK_CODES[c.code] as string | undefined;
+      const count = fixtureCode ? 3 : 2;
+      for (let n = 1; n <= count; n++) {
+        const sku = `DEV-${c.code}-${n}`;
+        const exists = (await manager.query(
+          `SELECT 1 FROM products WHERE supplier_id = $1 AND sku = $2`,
+          [supplierId, sku],
+        )) as unknown[];
+        if (exists.length) continue;
+        const useFixture =
+          n === 1 &&
+          fixtureCode !== undefined &&
+          !(await blockCodeTaken(manager, fixtureCode));
+        const blockCode = useFixture
+          ? (fixtureCode as string)
+          : await nextBlockCode(manager, c.code);
+        const price = BASE_PRICE[c.cost_category ?? 'OTHER'] * n;
+        const size = CATEGORY_SIZES[c.code] as DevProductSize | undefined;
+        await manager.query(
+          `INSERT INTO products (supplier_id, category_id, sku, block_code, name, brand, unit, price,
+                                 width_mm, depth_mm, height_mm, specifications,
+                                 stock_status, status, price_updated_at)
+           VALUES ($1, $2, $3, $4, $5, 'Demo', 'PIECE', $6, $7, $8, $9, $10, 'IN_STOCK', 'ACTIVE', now())`,
+          [
+            supplierId,
+            c.id,
+            sku,
+            blockCode,
+            `${c.name} mẫu ${n}`,
+            price,
+            size?.widthMm ?? null,
+            size?.depthMm ?? null,
+            size?.heightMm ?? null,
+            size ? specificationsOf(size) : null,
+          ],
+        );
+        result.productsCreated += 1;
+      }
+      // Sản phẩm dev tạo trước khi có kích thước: bổ sung (chỉ dòng còn trống, chạy lại không đổi gì).
+      const size = CATEGORY_SIZES[c.code] as DevProductSize | undefined;
+      if (size) {
+        await manager.query(
+          `UPDATE products SET width_mm = $3, depth_mm = $4, height_mm = $5,
+                  specifications = coalesce(specifications, $6::jsonb), updated_at = now()
+           WHERE supplier_id = $1 AND category_id = $2 AND sku LIKE 'DEV-%' AND width_mm IS NULL`,
+          [
+            supplierId,
+            c.id,
+            size.widthMm,
+            size.depthMm,
+            size.heightMm,
+            specificationsOf(size),
+          ],
+        );
+      }
+    }
+
+    const categoryIdByCode = new Map(categories.map((c) => [c.code, c.id]));
+    for (const p of DEMO_V4_PRODUCTS) {
+      const categoryId = categoryIdByCode.get(p.categoryCode);
+      if (!categoryId) {
+        throw new Error(
+          `Thiếu danh mục ${p.categoryCode} (đang hoạt động): chạy \`npm run seed\` trước`,
+        );
+      }
+      const sku = `DEV-V4-${p.blockCode}`;
+      const exists = (await manager.query(
+        `SELECT 1 FROM products WHERE supplier_id = $1 AND sku = $2`,
+        [supplierId, sku],
+      )) as unknown[];
+      if (exists.length) continue;
+      if (await blockCodeTaken(manager, p.blockCode)) {
+        // Sản phẩm khác đã mang block này: món vẫn nhận ra danh mục theo sản phẩm đó.
+        result.blockCodesSkipped.push(p.blockCode);
+        continue;
+      }
+      await manager.query(
+        `INSERT INTO products (supplier_id, category_id, sku, block_code, name, brand, material, color_name, unit, price,
+                               width_mm, depth_mm, height_mm, specifications, stock_status, status, price_updated_at)
+         VALUES ($1, $2, $3, $4, $5, 'Demo', $6, $7, $8, $9, $10, $11, $12, $13, 'IN_STOCK', 'ACTIVE', now())`,
+        [
+          supplierId,
+          categoryId,
+          sku,
+          p.blockCode,
+          p.name,
+          p.material,
+          p.colorName,
+          p.unit,
+          p.price,
+          p.widthMm,
+          p.depthMm,
+          p.heightMm,
+          specificationsOf(p),
+        ],
+      );
+      result.productsCreated += 1;
+    }
+    return result;
+  });
+}
+
+async function blockCodeTaken(
+  manager: EntityManager,
+  blockCode: string,
+): Promise<boolean> {
+  const rows = (await manager.query(
+    `SELECT 1 FROM products WHERE block_code = $1`,
+    [blockCode],
+  )) as unknown[];
+  return rows.length > 0;
+}
+
+/** `<code>-<số tiếp theo, 4 chữ số>`, cùng cách đếm với `ProductsRepository.findLastBlockCodeSeq`. */
+async function nextBlockCode(
+  manager: EntityManager,
+  code: string,
+): Promise<string> {
+  const rows: { seq: number | null }[] = await manager.query(
+    `SELECT max(substring(block_code FROM length($1) + 2)::int) AS seq
+     FROM products
+     WHERE left(block_code, length($1) + 1) = $1 || '-'
+       AND substring(block_code FROM length($1) + 2) ~ '^[0-9]+$'`,
+    [code],
+  );
+  return `${code}-${String((rows[0]?.seq ?? 0) + 1).padStart(4, '0')}`;
+}
+
+/** Tải model 3D lên cho một sản phẩm, qua đúng service của `PUT /products/:id/model-3d`. */
+export type DevModelUpload = (input: {
+  productId: string;
+  supplierId: string;
+  data: Buffer;
+  fileName: string;
+}) => Promise<void>;
+
+export interface DevModelSeedResult {
+  uploaded: { sku: string; blockCode: string; fileName: string }[];
+  /** Danh mục không có model minh họa (vd OTHER). */
+  skipped: { sku: string; reason: string }[];
+}
+
+/** `SOFA` → `ph-sofa.glb`, `TV_CONSOLE` → `ph-tv-console.glb` (cùng tên file model minh họa ở frontend). */
+export const placeholderModelFile = (categoryCode: string): string =>
+  `ph-${categoryCode.toLowerCase().replaceAll('_', '-')}.glb`;
+
+/**
+ * Gắn model minh họa cho mọi sản phẩm dev (sku `DEV-%`) của supplier còn trống `model_3d_url`. File lấy từ
+ * `modelsDir` (`test/fixtures/models/ph-*.glb`, chép từ frontend) theo danh mục. Upload đi qua `upload`
+ * (FileStorage, khóa `products/<id>/model-3d-<ts>.glb`, cột `model_3d_url`), không ghi thẳng URL. Đã có model thì
+ * bỏ qua, nên chạy lại không upload lần 2. Gọi sau khi commit dữ liệu dev, ngoài transaction (ARCHITECTURE §5).
+ */
+export async function seedDevModels(
+  dataSource: DataSource,
+  supplierEmail: string,
+  modelsDir: string,
+  upload: DevModelUpload,
+): Promise<DevModelSeedResult> {
+  const rows = (await dataSource.query(
+    `SELECT p.id, p.sku, p.block_code, p.supplier_id, c.code AS category_code
+     FROM products p
+     JOIN users u ON u.id = p.supplier_id
+     JOIN product_categories c ON c.id = p.category_id
+     WHERE u.email = $1 AND p.sku LIKE 'DEV-%' AND p.model_3d_url IS NULL
+     ORDER BY p.sku`,
+    [supplierEmail.trim().toLowerCase()],
+  )) as {
+    id: string;
+    sku: string;
+    block_code: string;
+    supplier_id: string;
+    category_code: string;
+  }[];
+  const result: DevModelSeedResult = { uploaded: [], skipped: [] };
+  for (const row of rows) {
+    const fileName = placeholderModelFile(row.category_code);
+    const path = join(modelsDir, fileName);
+    if (!existsSync(path)) {
+      result.skipped.push({ sku: row.sku, reason: `không có ${fileName}` });
+      continue;
+    }
+    await upload({
+      productId: row.id,
+      supplierId: row.supplier_id,
+      data: readFileSync(path),
+      fileName,
+    });
+    result.uploaded.push({ sku: row.sku, blockCode: row.block_code, fileName });
+  }
+  return result;
 }

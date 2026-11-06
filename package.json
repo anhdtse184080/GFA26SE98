@@ -27,6 +27,7 @@
     "migration:run": "npm run build && npm run typeorm -- migration:run",
     "migration:revert": "npm run build && npm run typeorm -- migration:revert",
     "seed": "npm run build && node dist/database/seeds/run-seed.js",
+    "seed:dev": "npm run build && node dist/database/seeds/run-seed.js --dev",
     "mail:test": "npm run build && node dist/infrastructure/mail/send-test-mail.js",
     "verify": "node scripts/verify.mjs"
   },

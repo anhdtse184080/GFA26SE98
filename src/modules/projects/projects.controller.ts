@@ -2,16 +2,20 @@ import {
   Body,
   Controller,
   Get,
+  HttpCode,
+  HttpStatus,
   Param,
   ParseUUIDPipe,
   Patch,
   Post,
+  Put,
   Query,
 } from '@nestjs/common';
 import { ApiTags } from '@nestjs/swagger';
 import type { AuthUser } from '../../common/auth/auth-user.js';
 import { CurrentUser, Roles } from '../../common/auth/decorators.js';
 import {
+  AssignDesignerDto,
   CreateProjectDto,
   ListProjectsQueryDto,
   UpdateProjectDto,
@@ -80,6 +84,39 @@ export class ProjectsController {
   ): Promise<ProjectDetailResponseDto> {
     return ProjectDetailResponseDto.fromDetail(
       await this.projects.getDetail(id, actor),
+    );
+  }
+
+  /**
+   * Staff phụ trách / Admin giao (hoặc đổi) designer. Designer không tồn tại → 404 DESIGNER_NOT_FOUND;
+   * chưa ACTIVE → 422 USER_NOT_ACTIVE; đang không nhận dự án → 422 DESIGNER_NOT_AVAILABLE; dự án đã kết thúc → 422 PROJECT_CLOSED.
+   */
+  @Roles('STAFF', 'ADMIN')
+  @Put(':id/designer')
+  async assignDesigner(
+    @Param('id', new ParseUUIDPipe()) id: string,
+    @Body() dto: AssignDesignerDto,
+    @CurrentUser() actor: AuthUser,
+  ): Promise<ProjectResponseDto> {
+    return ProjectResponseDto.from(
+      await this.projects.assignDesigner(id, actor, dto.designerId),
+    );
+  }
+
+  /**
+   * TẠM (TODO(contract)): Staff phụ trách / Admin đưa dự án DRAFT | CONTRACT_PENDING | REQUIREMENT_ANALYSIS đã có designer
+   * sang IN_DESIGN, không qua ký hợp đồng và thanh toán đợt cọc. Chưa giao designer → 422 DESIGNER_NOT_ASSIGNED.
+   * Bỏ khi có luồng hợp đồng thật.
+   */
+  @Roles('STAFF', 'ADMIN')
+  @Post(':id/design-kickoff')
+  @HttpCode(HttpStatus.OK)
+  async kickOffDesign(
+    @Param('id', new ParseUUIDPipe()) id: string,
+    @CurrentUser() actor: AuthUser,
+  ): Promise<ProjectResponseDto> {
+    return ProjectResponseDto.from(
+      await this.projects.kickOffDesign(id, actor),
     );
   }
 

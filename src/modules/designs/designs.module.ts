@@ -1,11 +1,13 @@
 import { Module } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
+import { ApartmentsModule } from '../apartments/apartments.module.js';
 import { CatalogModule } from '../catalog/catalog.module.js';
 import { ProductsModule } from '../products/products.module.js';
 import { ProjectsModule } from '../projects/projects.module.js';
 import { CommentsRepository } from './comments.repository.js';
 import { DesignCommentsService } from './design-comments.service.js';
 import { DesignProductsService } from './design-products.service.js';
+import { DesignUploadsService } from './design-uploads.service.js';
 import { DesignVersionsRepository } from './design-versions.repository.js';
 import { DesignsController } from './designs.controller.js';
 import { DesignsService } from './designs.service.js';
@@ -19,7 +21,8 @@ import { RevisionRequestsRepository } from './revision-requests.repository.js';
 
 /**
  * `design_versions`, `design_elements`, `design_assets`, `revision_requests`, `comments`.
- * Phụ thuộc `projects` (quyền xem dự án), `catalog` + `products` (gán danh mục cho món theo tên block).
+ * Phụ thuộc `projects` (quyền xem dự án), `apartments` (tầng của căn nhà), `catalog` + `products`
+ * (gán danh mục cho món theo tên block).
  */
 @Module({
   imports: [
@@ -32,6 +35,7 @@ import { RevisionRequestsRepository } from './revision-requests.repository.js';
       ProductSelection,
     ]),
     ProjectsModule,
+    ApartmentsModule,
     CatalogModule,
     ProductsModule,
   ],
@@ -40,6 +44,7 @@ import { RevisionRequestsRepository } from './revision-requests.repository.js';
     DesignsService,
     DesignCommentsService,
     DesignProductsService,
+    DesignUploadsService,
     DesignVersionsRepository,
     CommentsRepository,
     RevisionRequestsRepository,

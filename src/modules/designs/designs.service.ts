@@ -1,78 +1,42 @@
-import { randomUUID } from 'node:crypto';
-import { Inject, Injectable, Logger } from '@nestjs/common';
+import { Inject, Injectable } from '@nestjs/common';
 import type { AuthUser } from '../../common/auth/auth-user.js';
 import {
   BusinessRuleError,
-  ConflictError,
   ForbiddenError,
   NotFoundError,
   RequestValidationError,
 } from '../../common/errors/index.js';
-import {
-  CAD_FILES,
-  type CadBlock,
-  type CadFiles,
-  type CadLayerKind,
-} from '../../common/ports/cad-files.js';
-import { CLOCK, type Clock } from '../../common/ports/clock.js';
+import type { CadScene } from '../../common/ports/cad-files.js';
 import {
   FILE_STORAGE,
   type FileStorage,
 } from '../../common/ports/file-storage.js';
-import type { UploadedFileData } from '../../common/upload/single-file-upload.js';
 import { UnitOfWork } from '../../database/unit-of-work.js';
-import { CatalogService } from '../catalog/catalog.service.js';
-import { ProductsService } from '../products/products.service.js';
+import { ApartmentsService } from '../apartments/apartments.service.js';
+import type { Floor } from '../apartments/entities/floor.entity.js';
 import type { Project } from '../projects/entities/project.entity.js';
 import { ProjectsService } from '../projects/projects.service.js';
 import {
   DesignVersionsRepository,
+  type NewVersionAsset,
   type NewVersionElement,
 } from './design-versions.repository.js';
-import {
-  DesignElement,
-  type DesignElementType,
-} from './entities/design-element.entity.js';
+import { DesignElement } from './entities/design-element.entity.js';
 import {
   DesignVersion,
   type DesignVersionType,
   MAX_MAJOR_REVISIONS_PER_STAGE,
   type RevisionType,
 } from './entities/design-version.entity.js';
-import { ProductSelection } from './entities/product-selection.entity.js';
+import {
+  ProductSelection,
+  type SelectionData,
+} from './entities/product-selection.entity.js';
 import { RevisionRequest } from './entities/revision-request.entity.js';
 import { RevisionRequestsRepository } from './revision-requests.repository.js';
 
-export const MAX_DXF_BYTES = 20 * 1024 * 1024;
 const DXF_CONTENT_TYPE = 'application/dxf';
-const DEFAULT_WALL_HEIGHT = 2.7;
 const LAYOUT: DesignVersionType = 'LAYOUT_2D';
-const DXF_HANDLE_MAX_LENGTH = 16;
-
-/** Layer của block → `design_elements.element_type` (DB_CONTEXT §4.5). */
-const ELEMENT_TYPE_BY_LAYER: Readonly<Record<CadLayerKind, DesignElementType>> =
-  {
-    FURNITURE: 'FURNITURE',
-    LIGHTING: 'LIGHTING',
-    WALL_ITEM: 'DECOR',
-  };
-
-/** Dùng cả ở interceptor upload (multer chặn file quá 20 MB). */
-export function invalidDxfFile(): RequestValidationError {
-  return new RequestValidationError([
-    {
-      field: 'file',
-      errors: ['file phải là bản vẽ DXF dạng text (AutoCAD), tối đa 20 MB'],
-    },
-  ]);
-}
-
-export interface UploadLayoutInput {
-  title: string;
-  description: string | null;
-  revisionType: RevisionType | null;
-  wallHeight?: number;
-}
 
 export interface RevisionLimit {
   limit: number;
@@ -84,16 +48,26 @@ export interface StageVersions {
   versions: DesignVersion[];
   labels: Map<string, string>;
   revisionLimit: RevisionLimit;
+  /** Các tầng của căn nhà (xếp theo `level`): mỗi version chỉ có các tầng nằm trong `scene_json` của nó. */
+  floors: Floor[];
+}
+
+/** Một tầng có bản vẽ trong version: thông tin tầng + scene đọc từ DXF của tầng đó. */
+export interface VersionFloor {
+  floor: Floor;
+  scene: CadScene;
 }
 
 export interface VersionDetail {
   version: DesignVersion;
   label: string;
+  /** Xếp theo `level`. */
+  floors: VersionFloor[];
   /** Kèm danh mục và sản phẩm đã chọn. */
   elements: DesignElement[];
   /** RENDER_3D: tổng tạm tính các món đã chọn (VND); bản khác `null`. */
   provisionalTotal: string | null;
-  /** RENDER_3D: số món có danh mục chưa chọn mẫu; bản khác `null`. */
+  /** RENDER_3D: số món chưa chọn mẫu (kể cả món "Chưa xác định"); bản khác `null`. */
   unchosenCount: number | null;
 }
 
@@ -104,26 +78,22 @@ export interface DesignFile {
 }
 
 /**
- * Thiết kế & phiên bản (DB_CONTEXT §4.5, §6 quy tắc 5, 6, 7, 14): xem version, Core 3 – Designer upload DXF mặt bằng
- * → version + món + file, khách yêu cầu sửa. Comment ở `DesignCommentsService`; duyệt giai đoạn, chọn sản phẩm (Core 4),
- * Compare ở `DesignProductsService` (tách vì service này đã ~600 dòng).
+ * Thiết kế & phiên bản (DB_CONTEXT §4.5, §6 quy tắc 5, 6, 7, 14): xem version (theo từng tầng), tải DXF của tầng,
+ * khách yêu cầu sửa, và các kiểm tra / thao tác dùng chung của module. Module tách 4 service vì quá ~600 dòng:
+ * upload DXF theo tầng ở `DesignUploadsService`; comment ở `DesignCommentsService`; duyệt giai đoạn,
+ * chọn sản phẩm (Core 4), Compare ở `DesignProductsService`.
  * Quyền xem theo dự án qua `ProjectsService.getAccessibleProject` (người ngoài dự án → 404).
  * Chưa làm: version CONCEPT, xuất DXF.
  */
 @Injectable()
 export class DesignsService {
-  private readonly logger = new Logger(DesignsService.name);
-
   constructor(
     private readonly versions: DesignVersionsRepository,
     private readonly revisions: RevisionRequestsRepository,
     private readonly projects: ProjectsService,
-    private readonly catalog: CatalogService,
-    private readonly products: ProductsService,
+    private readonly apartments: ApartmentsService,
     private readonly uow: UnitOfWork,
-    @Inject(CLOCK) private readonly clock: Clock,
     @Inject(FILE_STORAGE) private readonly storage: FileStorage,
-    @Inject(CAD_FILES) private readonly cad: CadFiles,
   ) {}
 
   // ---------- Version ----------
@@ -140,13 +110,17 @@ export class DesignsService {
       versions,
       labels: DesignVersion.labelsOf(versions),
       revisionLimit: this.revisionLimitOf(versions),
+      floors: await this.apartments.getFloors(project.apartmentId),
     };
   }
 
   /** @throws NotFoundError `DESIGN_VERSION_NOT_FOUND` | `PROJECT_NOT_FOUND` */
   async getVersion(id: string, actor: AuthUser): Promise<VersionDetail> {
     const version = await this.getVersionOrThrow(id);
-    await this.projects.getAccessibleProject(version.projectId, actor);
+    const project = await this.projects.getAccessibleProject(
+      version.projectId,
+      actor,
+    );
     const stage = await this.versions.findByStage(
       version.projectId,
       version.versionType,
@@ -156,141 +130,62 @@ export class DesignsService {
     return {
       version,
       label: DesignVersion.labelsOf(stage).get(version.id) ?? '',
+      floors: this.versionFloors(
+        version,
+        await this.apartments.getFloors(project.apartmentId),
+      ),
       elements,
       provisionalTotal: products
         ? ProductSelection.totalOf(elements.map((e) => e.selection ?? null))
         : null,
       unchosenCount: products
-        ? elements.filter((e) => e.categoryId && !e.selection).length
+        ? elements.filter((e) => DesignElement.isUnchosen(e)).length
         : null,
     };
   }
 
   /**
-   * Designer của dự án upload DXF mặt bằng → version `LAYOUT_2D` (`UPLOAD`, SUBMITTED) + món + file `DRAWING_2D`,
-   * bản trước → SUPERSEDED, yêu cầu sửa đang mở của bản trước → RESOLVED (một transaction).
-   * File lưu lên storage trước transaction; ghi DB lỗi thì xóa file vừa lưu.
-   * @throws ForbiddenError `NOT_PROJECT_DESIGNER`
-   * @throws RequestValidationError file không phải DXF
-   * @throws BusinessRuleError `PROJECT_NOT_IN_DESIGN` | `STAGE_ALREADY_APPROVED` | `REVISION_TYPE_REQUIRED`
-   *   | `REVISION_TYPE_NOT_ALLOWED` | `REVISION_LIMIT_REACHED`
-   * @throws ConflictError `DESIGN_VERSION_CONFLICT`
+   * File DXF của một tầng trong version. Version một tầng: `floorId` không bắt buộc; nhiều tầng: bắt buộc.
+   * Chỉ Designer được giao dự án và Admin tải được file bản vẽ; Customer / Staff xem qua scene và model 3D.
+   * @throws NotFoundError `DESIGN_VERSION_NOT_FOUND` | `PROJECT_NOT_FOUND` | `DESIGN_FILE_NOT_FOUND`
+   * @throws ForbiddenError `DOWNLOAD_FORBIDDEN` (Customer, Staff)
+   * @throws RequestValidationError `floorId` (version nhiều tầng mà không gửi)
    */
-  async uploadLayout(
-    projectId: string,
+  async downloadFile(
+    id: string,
     actor: AuthUser,
-    input: UploadLayoutInput,
-    file: UploadedFileData,
-  ): Promise<VersionDetail> {
-    const project = await this.projects.getAccessibleProject(projectId, actor);
-    this.assertProjectDesigner(project, actor);
-    // TODO(concept): quy tắc 5 yêu cầu đã có concept APPROVED trước khi tạo LAYOUT_2D; chưa làm giai đoạn concept nên chưa kiểm.
-    // TODO(products-upload): upload DXF sửa ở giai đoạn Products (RENDER_3D, giữ mẫu đã chọn theo dxf_handle) chưa làm.
-    if (project.status !== 'IN_DESIGN') {
-      throw new BusinessRuleError(
-        'PROJECT_NOT_IN_DESIGN',
-        'Dự án chưa ở giai đoạn thiết kế',
-        { status: project.status },
-      );
+    floorId?: string,
+  ): Promise<DesignFile> {
+    // Kiểm quyền xem dự án trước (người ngoài dự án → 404), rồi mới chặn theo vai.
+    const { version, label, floors } = await this.getVersion(id, actor);
+    this.assertCanDownloadDrawing(version.projectId, actor);
+    const drawings = await this.versions.findDrawings(version.id);
+    if (floorId === undefined && drawings.length > 1) {
+      throw new RequestValidationError([
+        {
+          field: 'floorId',
+          errors: ['Version có nhiều tầng: cần chọn tầng (floorId)'],
+        },
+      ]);
     }
-    const drawing = this.cad.readDxf(file.buffer, {
-      wallHeight: input.wallHeight ?? DEFAULT_WALL_HEIGHT,
-    });
-    if (!drawing) throw invalidDxfFile();
-    // kiểm tra sớm để không lưu file vô ích; kiểm lại trong transaction (đã khóa các version của giai đoạn)
-    this.assertCanAddRevision(
-      await this.versions.findByStage(project.id, LAYOUT),
-      input.revisionType,
-    );
-    const categories = await this.resolveCategories(drawing.blocks);
-
-    const key = `projects/${project.id}/design-versions/${randomUUID()}.dxf`;
-    await this.storage.save(key, file.buffer, DXF_CONTENT_TYPE);
-    let id: string;
-    try {
-      id = await this.uow.run(async () => {
-        const stage = await this.versions.findByStageForUpdate(
-          project.id,
-          LAYOUT,
-        );
-        this.assertCanAddRevision(stage, input.revisionType);
-        const parent = stage.at(-1) ?? null;
-        const previous = DesignElement.indexByHandle(
-          parent ? await this.versions.findElements(parent.id) : [],
-        );
-        const now = this.clock.now();
-        if (parent) {
-          parent.supersede();
-          await this.versions.saveStatuses([parent]);
-        }
-        const version = Object.assign(new DesignVersion(), {
-          projectId: project.id,
-          // TODO(payments): gắn đợt thanh toán LAYOUT_2D khi có payment_milestones
-          milestoneId: null,
-          parentVersionId: parent?.id ?? null,
-          versionType: LAYOUT,
-          versionNo: (parent?.versionNo ?? 0) + 1,
-          revisionType: input.revisionType,
-          sourceType: 'UPLOAD',
-          sceneJson: {
-            ...drawing.scene,
-            warnings: [...drawing.scene.warnings, ...categories.warnings],
-          } as unknown as Record<string, unknown>,
-          title: input.title,
-          description: input.description,
-          status: 'SUBMITTED',
-          sourceGenerationId: null,
-          createdById: actor.id,
-          submittedAt: now,
-          approvedAt: null,
-        } satisfies Partial<DesignVersion>);
-        const saved = await this.versions.createWithContent(
-          version,
-          this.toElements(drawing.blocks, categories.byBlockName, previous),
-          {
-            projectId: project.id,
-            assetType: 'DRAWING_2D',
-            fileKey: key,
-            fileName: file.originalname.slice(0, 255) || 'layout.dxf',
-            mimeType: DXF_CONTENT_TYPE,
-            sizeBytes: String(file.size),
-            uploadedById: actor.id,
-          },
-        );
-        if (!saved) {
-          throw new ConflictError(
-            'DESIGN_VERSION_CONFLICT',
-            'Có version khác vừa được tạo cùng lúc, vui lòng thử lại',
-          );
-        }
-        if (parent) {
-          await this.resolvePendingRevisions(parent.id, saved.id, now);
-        }
-        return saved.id;
-      });
-    } catch (error) {
-      await this.deleteFileQuietly(key);
-      throw error;
-    }
-    return this.getVersion(id, actor);
-  }
-
-  /** @throws NotFoundError `DESIGN_VERSION_NOT_FOUND` | `PROJECT_NOT_FOUND` | `DESIGN_FILE_NOT_FOUND` */
-  async downloadFile(id: string, actor: AuthUser): Promise<DesignFile> {
-    const { version, label } = await this.getVersion(id, actor);
-    const asset = await this.versions.findDrawing(version.id);
+    const asset =
+      floorId === undefined
+        ? (drawings[0] ?? null)
+        : (drawings.find((d) => d.floorId === floorId) ?? null);
     const data = asset ? await this.storage.read(asset.fileKey) : null;
-    if (!data) {
+    if (!asset || !data) {
       throw new NotFoundError(
         'DESIGN_FILE_NOT_FOUND',
-        'Version chưa có file bản vẽ',
-        { designVersionId: id },
+        'Version chưa có file bản vẽ của tầng này',
+        { designVersionId: id, floorId: floorId ?? null },
       );
     }
+    const level = floors.find((f) => f.floor.id === asset.floorId)?.floor.level;
+    const suffix = floors.length > 1 && level !== undefined ? `-t${level}` : '';
     return {
       data,
       contentType: DXF_CONTENT_TYPE,
-      fileName: `layout-${label || `n${version.versionNo}`}.dxf`,
+      fileName: `layout-${label || `n${version.versionNo}`}${suffix}.dxf`,
     };
   }
 
@@ -444,6 +339,36 @@ export class DesignsService {
     return current;
   }
 
+  /**
+   * File DXF của version để version mới dùng lại (asset mới trỏ cùng khóa file, không chép file), giữ tầng.
+   * `floorIds`: chỉ lấy file của các tầng này (không gửi = mọi tầng).
+   */
+  async drawingCopies(
+    versionId: string,
+    floorIds?: ReadonlySet<string>,
+  ): Promise<NewVersionAsset[]> {
+    const drawings = await this.versions.findDrawings(versionId);
+    return drawings
+      .filter(
+        (d) => !floorIds || (d.floorId !== null && floorIds.has(d.floorId)),
+      )
+      .map((d) => ({
+        projectId: d.projectId,
+        floorId: d.floorId,
+        assetType: d.assetType,
+        fileKey: d.fileKey,
+        fileName: d.fileName,
+        mimeType: d.mimeType,
+        sizeBytes: d.sizeBytes,
+        uploadedById: d.uploadedById,
+      }));
+  }
+
+  /** Các tầng của căn nhà của dự án (xếp theo `level`). */
+  apartmentFloors(project: Project): Promise<Floor[]> {
+    return this.apartments.getFloors(project.apartmentId);
+  }
+
   /** Yêu cầu sửa đang mở của bản cha → RESOLVED khi có bản sửa `versionId` (gọi trong transaction). */
   async resolvePendingRevisions(
     parentId: string,
@@ -479,6 +404,20 @@ export class DesignsService {
 
   // ---------- Private ----------
 
+  /**
+   * File bản vẽ gốc (DXF) chỉ cho Designer (đã qua `getAccessibleProject` = Designer được giao) và Admin.
+   * TODO(handover): mở cho CUSTOMER khi dự án COMPLETED và đợt cuối đã thanh toán (hồ sơ bàn giao).
+   * @throws ForbiddenError `DOWNLOAD_FORBIDDEN`
+   */
+  private assertCanDownloadDrawing(projectId: string, actor: AuthUser): void {
+    if (actor.role === 'DESIGNER' || actor.role === 'ADMIN') return;
+    throw new ForbiddenError(
+      'DOWNLOAD_FORBIDDEN',
+      'Chỉ Designer được giao dự án và Admin được tải file bản vẽ',
+      { projectId },
+    );
+  }
+
   private async getVersionOrThrow(id: string): Promise<DesignVersion> {
     const version = await this.versions.findById(id);
     if (!version) throw this.versionNotFound(id);
@@ -493,97 +432,59 @@ export class DesignsService {
     );
   }
 
+  /** Tầng có bản vẽ trong version, kèm thông tin tầng, xếp theo `level` (tầng không còn trong căn thì bỏ). */
+  private versionFloors(
+    version: DesignVersion,
+    floors: readonly Floor[],
+  ): VersionFloor[] {
+    const byId = new Map(floors.map((f) => [f.id, f]));
+    return (version.sceneJson?.floors ?? [])
+      .flatMap((f) => {
+        const floor = byId.get(f.floorId);
+        return floor ? [{ floor, scene: f.scene }] : [];
+      })
+      .sort((a, b) => a.floor.level - b.floor.level);
+  }
+
   private revisionLimitOf(stage: readonly DesignVersion[]): RevisionLimit {
     const limit = MAX_MAJOR_REVISIONS_PER_STAGE;
     const used = DesignVersion.countMajor(stage);
     return { limit, used, remaining: Math.max(0, limit - used) };
   }
+}
 
-  /**
-   * Danh mục của món theo tên block: trùng `products.block_code` → danh mục của sản phẩm; không thì
-   * `product_categories.code` trùng tên (gạch ngang → gạch dưới); không thì bỏ đuôi `-xxx` (`BED-01` → `BED`).
-   * Không thấy → `null` + cảnh báo.
-   */
-  private async resolveCategories(blocks: readonly CadBlock[]): Promise<{
-    byBlockName: Map<string, string | null>;
-    warnings: string[];
-  }> {
-    const names = [...new Set(blocks.map((b) => b.blockName))];
-    const byProduct = await this.products.findCategoryIdsByBlockCodes(names);
-    const candidates = (name: string) => {
-      const prefix = name.includes('-')
-        ? name.slice(0, name.lastIndexOf('-'))
-        : null;
-      return [name, prefix]
-        .filter((c): c is string => !!c)
-        .map((c) => c.toUpperCase().replace(/[\s-]+/g, '_'));
-    };
-    const byCode = await this.catalog.findActiveCategoryIdsByCodes([
-      ...new Set(names.flatMap(candidates)),
-    ]);
-    const byBlockName = new Map<string, string | null>();
-    const warnings: string[] = [];
-    for (const name of names) {
-      const id =
-        byProduct.get(name) ??
-        candidates(name)
-          .map((c) => byCode.get(c))
-          .find((c) => c !== undefined) ??
-        null;
-      byBlockName.set(name, id);
-      if (id === null) {
-        warnings.push(`Block ${name} chưa gán được danh mục sản phẩm.`);
+/** Lựa chọn hiện có của món (để chép sang version mới; giữ giá snapshot cũ). */
+export function selectionData(e: DesignElement): SelectionData | null {
+  const sel = e.selection;
+  return sel
+    ? {
+        productId: sel.productId,
+        quantity: sel.quantity,
+        unitPriceSnapshot: sel.unitPriceSnapshot,
+        recommendationId: sel.recommendationId,
+        selectedById: sel.selectedById,
+        note: sel.note,
       }
-    }
-    return { byBlockName, warnings };
-  }
+    : null;
+}
 
-  /** Block DXF → món; `overrides` chép từ món cùng `dxf_handle` ở bản cha (quy tắc 6). */
-  private toElements(
-    blocks: readonly CadBlock[],
-    categoryOf: Map<string, string | null>,
-    previous: Map<string, DesignElement>,
-  ): NewVersionElement[] {
-    const seen = new Set<string>();
-    return blocks.map((b) => {
-      // handle trùng / quá dài không nhận lại được → bỏ handle (UQ theo version)
-      const handle =
-        b.handle &&
-        b.handle.length <= DXF_HANDLE_MAX_LENGTH &&
-        !seen.has(b.handle)
-          ? b.handle
-          : null;
-      if (handle) seen.add(handle);
-      const positive = (mm: number) => (mm > 0 ? mm : null);
-      return {
-        roomId: null,
-        categoryId: categoryOf.get(b.blockName) ?? null,
-        name: b.blockName.slice(0, 150),
-        elementType: ELEMENT_TYPE_BY_LAYER[b.layerKind],
-        position: {
-          x: Math.round(b.x * 1000) / 1000,
-          y: Math.round(b.y * 1000) / 1000,
-          rotation_deg: b.rotationDeg,
-        },
-        widthMm: positive(b.widthMm),
-        depthMm: positive(b.depthMm),
-        heightMm: null,
-        colorCode: null,
-        note: null,
-        dxfHandle: handle,
-        blockName: b.blockName.slice(0, 100),
-        overrides: (handle && previous.get(handle)?.overrides) || null,
-      };
-    });
-  }
-
-  private async deleteFileQuietly(key: string): Promise<void> {
-    try {
-      await this.storage.delete(key);
-    } catch (error) {
-      this.logger.warn(
-        `Không xóa được file ${key}: ${error instanceof Error ? error.message : String(error)}`,
-      );
-    }
-  }
+/** Chép món sang version mới (giữ tầng, handle, danh mục, vị trí, overrides) kèm lựa chọn hiện có. */
+export function copyElement(e: DesignElement): NewVersionElement {
+  return {
+    floorId: e.floorId,
+    roomId: e.roomId,
+    categoryId: e.categoryId,
+    name: e.name,
+    elementType: e.elementType,
+    position: e.position,
+    widthMm: e.widthMm,
+    depthMm: e.depthMm,
+    heightMm: e.heightMm,
+    colorCode: e.colorCode,
+    note: e.note,
+    dxfHandle: e.dxfHandle,
+    blockName: e.blockName,
+    overrides: e.overrides,
+    selection: selectionData(e),
+  };
 }

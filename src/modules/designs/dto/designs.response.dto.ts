@@ -1,3 +1,5 @@
+import type { CadScene } from '../../../common/ports/cad-files.js';
+import type { Floor } from '../../apartments/entities/floor.entity.js';
 import type { Product } from '../../products/entities/product.entity.js';
 import type {
   CommentThread,
@@ -15,6 +17,7 @@ import type {
   StageVersions,
   VersionDetail,
 } from '../designs.service.js';
+import { DesignElement as DesignElementEntity } from '../entities/design-element.entity.js';
 import type {
   Comment,
   CommentKind,
@@ -32,6 +35,7 @@ import type {
   DesignVersion,
   DesignVersionStatus,
   DesignVersionType,
+  FloorSceneChange,
   RevisionType,
 } from '../entities/design-version.entity.js';
 import type {
@@ -42,6 +46,36 @@ import type {
 export class UserRefDto {
   id: string;
   fullName: string;
+}
+
+/** Tầng có bản vẽ trong version (không kèm scene). */
+export class VersionFloorRefDto {
+  id: string;
+  /** 1 = tầng trệt; âm = tầng hầm */
+  level: number;
+  name: string;
+  /** Chiều cao tầng (sàn đến sàn), mm: frontend cộng dồn để xếp tầng trong 3D */
+  floorHeightMm: number;
+
+  static from(floor: Floor): VersionFloorRefDto {
+    return Object.assign(new VersionFloorRefDto(), {
+      id: floor.id,
+      level: floor.level,
+      name: floor.name,
+      floorHeightMm: floor.floorHeightMm,
+    });
+  }
+}
+
+/** Một tầng của version: thông tin tầng + scene đọc từ DXF của tầng + link tải DXF. */
+export class VersionFloorDto extends VersionFloorRefDto {
+  /**
+   * Tường (`walls`, `wallSegments`), cửa (`openings`, kèm `wallKind` 'wall' | 'segment' | null và `wallIndex`:
+   * chỉ số trong `walls` / `wallSegments`), phòng tự nhận, unitScale, wallHeight, wallThickness, cảnh báo. Mét.
+   */
+  scene: CadScene;
+  /** API tải DXF của tầng (cần Bearer token) */
+  fileUrl: string;
 }
 
 export class DesignVersionResponseDto {
@@ -61,10 +95,19 @@ export class DesignVersionResponseDto {
   submittedAt: Date | null;
   approvedAt: Date | null;
   createdAt: Date;
+  /** Các tầng có bản vẽ trong version, theo `level` */
+  floors: VersionFloorRefDto[];
 
-  /** `version` phải được tải kèm `createdBy`. */
-  static from(version: DesignVersion, label: string): DesignVersionResponseDto {
+  /** `version` phải được tải kèm `createdBy`. `floors`: các tầng của căn (lọc theo `scene_json` của version). */
+  static from(
+    version: DesignVersion,
+    label: string,
+    floors: readonly Floor[],
+  ): DesignVersionResponseDto {
     const creator = version.createdBy;
+    const inVersion = new Set(
+      (version.sceneJson?.floors ?? []).map((f) => f.floorId),
+    );
     if (!creator)
       throw new Error('DesignVersion must be loaded with createdBy');
     return Object.assign(new DesignVersionResponseDto(), {
@@ -83,6 +126,10 @@ export class DesignVersionResponseDto {
       submittedAt: version.submittedAt,
       approvedAt: version.approvedAt,
       createdAt: version.createdAt,
+      floors: floors
+        .filter((f) => inVersion.has(f.id))
+        .sort((a, b) => a.level - b.level)
+        .map((f) => VersionFloorRefDto.from(f)),
     });
   }
 }
@@ -106,7 +153,11 @@ export class DesignVersionListResponseDto {
   static from(stage: StageVersions): DesignVersionListResponseDto {
     return Object.assign(new DesignVersionListResponseDto(), {
       items: stage.versions.map((v) =>
-        DesignVersionResponseDto.from(v, stage.labels.get(v.id) ?? ''),
+        DesignVersionResponseDto.from(
+          v,
+          stage.labels.get(v.id) ?? '',
+          stage.floors,
+        ),
       ),
       revisionLimit: RevisionLimitDto.from(stage.revisionLimit),
     });
@@ -141,6 +192,12 @@ export class ElementSelectionResponseDto {
   thumbnailUrl: string | null;
   /** API tải model .glb (mọi người xem được dự án); null = sản phẩm chưa có model */
   model3dUrl: string | null;
+  /** Kích thước sản phẩm (mm) */
+  widthMm: number | null;
+  depthMm: number | null;
+  heightMm: number | null;
+  /** Thông số sản phẩm (gồm hướng model, cao độ treo mặc định) */
+  specifications: Record<string, unknown> | null;
 
   /** `selection` phải được tải kèm `product.supplier`. */
   static from(
@@ -163,12 +220,18 @@ export class ElementSelectionResponseDto {
       lineTotal: ProductSelection.lineTotal(selection),
       thumbnailUrl: thumbnailUrl(elementId, product),
       model3dUrl: modelUrl(elementId, product),
+      widthMm: product.widthMm,
+      depthMm: product.depthMm,
+      heightMm: product.heightMm,
+      specifications: product.specifications,
     });
   }
 }
 
 export class DesignElementResponseDto {
   id: string;
+  /** Tầng chứa món */
+  floorId: string;
   /** Mã AutoCAD của block, không đổi qua các version; null = file không có handle */
   dxfHandle: string | null;
   blockName: string;
@@ -184,7 +247,7 @@ export class DesignElementResponseDto {
   depthMm: number | null;
   heightMm: number | null;
   overrides: Record<string, unknown> | null;
-  /** Bản RENDER_3D: CHOSEN = đã chọn sản phẩm thật; bản mặt bằng: null */
+  /** Bản RENDER_3D: CHOSEN = đã chọn sản phẩm thật; NOT_CHOSEN = chưa (kể cả món không có danh mục); bản mặt bằng: null */
   choice: 'CHOSEN' | 'NOT_CHOSEN' | null;
   selection: ElementSelectionResponseDto | null;
 
@@ -197,6 +260,7 @@ export class DesignElementResponseDto {
     const selection = element.selection ?? null;
     return Object.assign(new DesignElementResponseDto(), {
       id: element.id,
+      floorId: element.floorId,
       dxfHandle: element.dxfHandle,
       blockName: element.blockName,
       name: element.name,
@@ -210,7 +274,11 @@ export class DesignElementResponseDto {
       depthMm: element.depthMm,
       heightMm: element.heightMm,
       overrides: element.overrides,
-      choice: products ? (selection ? 'CHOSEN' : 'NOT_CHOSEN') : null,
+      choice: products
+        ? DesignElementEntity.isUnchosen(element)
+          ? 'NOT_CHOSEN'
+          : 'CHOSEN'
+        : null,
       selection: selection
         ? ElementSelectionResponseDto.from(element.id, selection)
         : null,
@@ -219,27 +287,39 @@ export class DesignElementResponseDto {
 }
 
 export class DesignVersionDetailResponseDto extends DesignVersionResponseDto {
-  /** Tường, cửa, phòng tự nhận, unitScale, wallHeight, cảnh báo khi đọc DXF */
-  sceneJson: Record<string, unknown> | null;
+  /** Các tầng có bản vẽ, theo `level`, kèm scene + link tải DXF của tầng */
+  declare floors: VersionFloorDto[];
+  /** Món của cả nhà; lọc theo `floorId` để vẽ từng tầng */
   elements: DesignElementResponseDto[];
-  /** Đường dẫn API tải DXF (`/design-versions/:id/file`, cần Bearer token) */
-  fileUrl: string;
-  /** Bản RENDER_3D: tổng tạm tính các món đã chọn (VND); bản mặt bằng: null */
+  /** Bản RENDER_3D: tổng tạm tính các món đã chọn (VND, cả nhà); bản mặt bằng: null */
   provisionalTotal: string | null;
-  /** Bản RENDER_3D: số món có danh mục chưa chọn mẫu; bản mặt bằng: null */
+  /** Bản RENDER_3D: số món chưa chọn mẫu (kể cả món không có danh mục); bản mặt bằng: null */
   unchosenCount: number | null;
 
   static fromDetail(detail: VersionDetail): DesignVersionDetailResponseDto {
     const products = detail.version.versionType === 'RENDER_3D';
+    const id = detail.version.id;
     return Object.assign(
       new DesignVersionDetailResponseDto(),
-      DesignVersionResponseDto.from(detail.version, detail.label),
+      DesignVersionResponseDto.from(
+        detail.version,
+        detail.label,
+        detail.floors.map((f) => f.floor),
+      ),
       {
-        sceneJson: detail.version.sceneJson,
+        floors: detail.floors.map((f): VersionFloorDto =>
+          Object.assign(
+            new VersionFloorDto(),
+            VersionFloorRefDto.from(f.floor),
+            {
+              scene: f.scene,
+              fileUrl: `/design-versions/${id}/file?floorId=${f.floor.id}`,
+            },
+          ),
+        ),
         elements: detail.elements.map((e) =>
           DesignElementResponseDto.from(e, products),
         ),
-        fileUrl: `/design-versions/${detail.version.id}/file`,
         provisionalTotal: detail.provisionalTotal,
         unchosenCount: detail.unchosenCount,
       },
@@ -263,6 +343,8 @@ export class ProductOptionResponseDto {
   thumbnailUrl: string | null;
   /** API tải model .glb theo quyền dự án; null = chưa có model */
   model3dUrl: string | null;
+  /** Thông số sản phẩm (gồm hướng model, cao độ treo mặc định) */
+  specifications: Record<string, unknown> | null;
   /** So với chỗ của món: FITS / TOO_LONG / TOO_DEEP / TOO_TALL / UNKNOWN */
   fit: ProductFit;
   /** Đang là mẫu được chọn cho món */
@@ -288,6 +370,7 @@ export class ProductOptionResponseDto {
       heightMm: product.heightMm,
       thumbnailUrl: thumbnailUrl(elementId, product),
       model3dUrl: modelUrl(elementId, product),
+      specifications: product.specifications,
       fit: option.fit,
       current: option.current,
     });
@@ -317,6 +400,7 @@ export class ProductOptionPageResponseDto {
 
 export class ComparedElementDto {
   id: string;
+  floorId: string;
   dxfHandle: string | null;
   blockName: string;
   name: string;
@@ -361,9 +445,12 @@ export class VersionComparisonResponseDto {
   overridesChanged: ElementChangeDto[];
   /** Món không có handle, không ghép được */
   unmatched: ComparedElementDto[];
+  /** Có tầng nào đổi tường / cửa (trong phạm vi `floorId` nếu có lọc) */
   wallsChanged: boolean;
   openingsChanged: boolean;
-  /** RENDER_3D: tổng tạm tính 2 bản và chênh lệch (to − from); mặt bằng: null */
+  /** Tường / cửa đổi theo từng tầng */
+  sceneChanges: FloorSceneChange[];
+  /** RENDER_3D: tổng tạm tính 2 bản (cả nhà) và chênh lệch (to − from); mặt bằng: null */
   totals: { from: string; to: string; delta: string } | null;
 
   static from(c: VersionComparison): VersionComparisonResponseDto {
@@ -394,6 +481,7 @@ export class VersionComparisonResponseDto {
       unmatched: c.elements.unmatched.map(comparedRef),
       wallsChanged: c.wallsChanged,
       openingsChanged: c.openingsChanged,
+      sceneChanges: c.sceneChanges,
       totals: c.totals,
     });
   }
@@ -401,6 +489,7 @@ export class VersionComparisonResponseDto {
 
 export class ElementRefDto {
   id: string;
+  floorId: string;
   dxfHandle: string | null;
   blockName: string;
   name: string;
@@ -445,11 +534,13 @@ export class CommentResponseDto extends CommentReplyDto {
   kind: CommentKind;
   /** Chỉ comment gốc có trạng thái; câu trả lời là null */
   status: CommentStatus | null;
+  /** Tầng của comment: theo món = tầng của món, ghim = tầng ghim; comment chung = null */
+  floorId: string | null;
   /** Điểm ghim (mét) */
   pinPosition: PinPosition | null;
   /** Món lúc viết comment */
   element: ElementRefDto | null;
-  /** Món đó ở version đang xem (tìm theo dxfHandle); null = không theo món hoặc món đã bị xóa (dùng pinPosition) */
+  /** Món đó ở version đang xem (tìm theo floorId + dxfHandle); null = không theo món hoặc món đã bị xóa (dùng pinPosition) */
   currentElement: ElementRefDto | null;
   addressedInVersionId: string | null;
   replies: CommentReplyDto[];
@@ -466,6 +557,7 @@ export class CommentResponseDto extends CommentReplyDto {
         versionLabel: labels.get(comment.designVersionId) ?? '',
         kind: comment.kind,
         status: comment.isRoot() ? comment.status : null,
+        floorId: comment.floorId,
         pinPosition: comment.pinPosition,
         element: elementRef(comment.designElement ?? null),
         currentElement: elementRef(thread.currentElement),
@@ -477,7 +569,7 @@ export class CommentResponseDto extends CommentReplyDto {
 }
 
 export class CommentListResponseDto {
-  /** Comment gốc của version + comment chưa RESOLVED của các bản trước, cũ trước */
+  /** Comment gốc của version + comment chưa RESOLVED của các bản trước (+ comment RESOLVED được xử lý ở version này), cũ trước */
   items: CommentResponseDto[];
 
   static from(list: VersionComments): CommentListResponseDto {
@@ -517,6 +609,7 @@ function elementRef(element: DesignElement | null): ElementRefDto | null {
   return element
     ? {
         id: element.id,
+        floorId: element.floorId,
         dxfHandle: element.dxfHandle,
         blockName: element.blockName,
         name: element.name,
@@ -541,6 +634,7 @@ function thumbnailUrl(elementId: string, product: Product): string | null {
 function comparedRef(e: ComparedElement): ComparedElementDto {
   return {
     id: e.id,
+    floorId: e.floorId,
     dxfHandle: e.dxfHandle,
     blockName: e.blockName,
     name: e.name,

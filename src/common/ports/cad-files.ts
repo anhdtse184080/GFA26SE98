@@ -20,8 +20,12 @@ export interface CadOpening {
   rotation: number;
   /** Bề rộng ô cửa, mét. */
   width: number;
-  /** Cửa không nằm trên tường nào → `false` (kèm cảnh báo). */
-  onWall: boolean;
+  /**
+   * Tường chứa ô cửa (để frontend khoét lỗ 3D): `'wall'` = chỉ số trong `walls`,
+   * `'segment'` = chỉ số trong `wallSegments`. Không nằm trên tường nào → cả hai `null` (kèm cảnh báo).
+   */
+  wallKind: 'wall' | 'segment' | null;
+  wallIndex: number | null;
 }
 
 /** Phòng tự nhận từ tường + cửa (không phải bảng `rooms`). */

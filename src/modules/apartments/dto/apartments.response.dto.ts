@@ -1,5 +1,6 @@
 import type { Paginated } from '../../../common/pagination/paginated.js';
-import type { Apartment } from '../entities/apartment.entity.js';
+import type { Apartment, PropertyType } from '../entities/apartment.entity.js';
+import type { Floor } from '../entities/floor.entity.js';
 import type { Room, RoomType } from '../entities/room.entity.js';
 
 export class ApartmentOwnerDto {
@@ -8,8 +9,27 @@ export class ApartmentOwnerDto {
   email: string;
 }
 
+export class FloorResponseDto {
+  id: string;
+  /** 1 = tầng trệt; âm = tầng hầm */
+  level: number;
+  name: string;
+  /** Chiều cao tầng (sàn đến sàn), mm */
+  floorHeightMm: number;
+
+  static from(floor: Floor): FloorResponseDto {
+    return Object.assign(new FloorResponseDto(), {
+      id: floor.id,
+      level: floor.level,
+      name: floor.name,
+      floorHeightMm: floor.floorHeightMm,
+    });
+  }
+}
+
 export class RoomResponseDto {
   id: string;
+  floorId: string;
   name: string;
   roomType: RoomType;
   /** m², dạng string 2 chữ số thập phân; null = chưa nhập */
@@ -19,6 +39,7 @@ export class RoomResponseDto {
   static from(room: Room): RoomResponseDto {
     return Object.assign(new RoomResponseDto(), {
       id: room.id,
+      floorId: room.floorId,
       name: room.name,
       roomType: room.roomType,
       area: room.area,
@@ -29,6 +50,7 @@ export class RoomResponseDto {
 
 export class ApartmentResponseDto {
   id: string;
+  propertyType: PropertyType;
   buildingName: string;
   address: string;
   tower: string | null;
@@ -40,15 +62,20 @@ export class ApartmentResponseDto {
   bedroomCount: number;
   bathroomCount: number;
   owner: ApartmentOwnerDto;
+  /** Xếp theo `level` */
+  floors: FloorResponseDto[];
   createdAt: Date;
   updatedAt: Date;
 
-  /** `apartment` phải được tải kèm `owner`. */
+  /** `apartment` phải được tải kèm `owner` và `floors`. */
   static from(apartment: Apartment): ApartmentResponseDto {
     const owner = apartment.owner;
     if (!owner) throw new Error('Apartment must be loaded with owner');
+    if (!apartment.floors)
+      throw new Error('Apartment must be loaded with floors');
     return Object.assign(new ApartmentResponseDto(), {
       id: apartment.id,
+      propertyType: apartment.propertyType,
       buildingName: apartment.buildingName,
       address: apartment.address,
       tower: apartment.tower,
@@ -63,6 +90,9 @@ export class ApartmentResponseDto {
         fullName: owner.fullName,
         email: owner.email,
       },
+      floors: [...apartment.floors]
+        .sort((a, b) => a.level - b.level)
+        .map((f) => FloorResponseDto.from(f)),
       createdAt: apartment.createdAt,
       updatedAt: apartment.updatedAt,
     });

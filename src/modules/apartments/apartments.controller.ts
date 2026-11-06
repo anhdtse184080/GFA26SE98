@@ -21,12 +21,14 @@ import {
 import {
   ApartmentPageResponseDto,
   ApartmentResponseDto,
+  FloorResponseDto,
   RoomResponseDto,
 } from './dto/apartments.response.dto.js';
 
 /**
  * `/apartments` (Customer: căn của mình; Staff/Admin: mọi căn, tạo hộ customer bằng `ownerEmail`),
- * `/apartments/:id/rooms`. Không có DELETE, không sửa phòng.
+ * `/apartments/:id/rooms`, `/apartments/:id/floors` (chỉ xem; tầng mới tạo khi tạo căn hoặc khi Designer upload bản vẽ).
+ * Không có DELETE, không sửa phòng.
  */
 @ApiTags('apartments')
 @Controller('apartments')
@@ -62,6 +64,7 @@ export class ApartmentsController {
   ): Promise<ApartmentResponseDto> {
     const apartment = await this.apartments.create(actor, {
       ownerEmail: dto.ownerEmail,
+      propertyType: dto.propertyType ?? 'APARTMENT',
       buildingName: dto.buildingName,
       address: dto.address,
       tower: dto.tower ?? null,
@@ -75,8 +78,8 @@ export class ApartmentsController {
     return ApartmentResponseDto.from(apartment);
   }
 
-  /** Chi tiết căn hộ (căn của người khác với Customer → 404). */
-  @Roles('CUSTOMER', 'STAFF', 'ADMIN')
+  /** Chi tiết căn hộ (căn của người khác với Customer, căn không có dự án được giao với Designer → 404). */
+  @Roles('CUSTOMER', 'DESIGNER', 'STAFF', 'ADMIN')
   @Get(':id')
   async detail(
     @Param('id', new ParseUUIDPipe()) id: string,
@@ -97,6 +100,7 @@ export class ApartmentsController {
     @CurrentUser() actor: AuthUser,
   ): Promise<ApartmentResponseDto> {
     const apartment = await this.apartments.update(id, actor, {
+      propertyType: dto.propertyType,
       buildingName: dto.buildingName,
       address: dto.address,
       tower: dto.tower,
@@ -108,6 +112,17 @@ export class ApartmentsController {
       bathroomCount: dto.bathroomCount,
     });
     return ApartmentResponseDto.from(apartment);
+  }
+
+  /** Các tầng của căn, xếp theo `level` (cùng quyền xem với `GET /apartments/:id`). */
+  @Roles('CUSTOMER', 'DESIGNER', 'STAFF', 'ADMIN')
+  @Get(':id/floors')
+  async listFloors(
+    @Param('id', new ParseUUIDPipe()) id: string,
+    @CurrentUser() actor: AuthUser,
+  ): Promise<FloorResponseDto[]> {
+    const floors = await this.apartments.listFloors(id, actor);
+    return floors.map((f) => FloorResponseDto.from(f));
   }
 
   @Roles('CUSTOMER', 'STAFF', 'ADMIN')
@@ -131,6 +146,7 @@ export class ApartmentsController {
     const room = await this.apartments.addRoom(id, actor, {
       name: dto.name,
       roomType: dto.roomType,
+      floorId: dto.floorId,
       area: dto.area === undefined ? null : String(dto.area),
       purpose: dto.purpose ?? null,
     });

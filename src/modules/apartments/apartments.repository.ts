@@ -6,11 +6,13 @@ import type {
 import { escapeLike } from '../../database/postgres/escape-like.js';
 import { TransactionContext } from '../../database/transaction-context.js';
 import { Apartment } from './entities/apartment.entity.js';
+import { Floor } from './entities/floor.entity.js';
 import { Room } from './entities/room.entity.js';
 
 export type NewApartment = Pick<
   Apartment,
   | 'ownerId'
+  | 'propertyType'
   | 'buildingName'
   | 'address'
   | 'tower'
@@ -24,13 +26,19 @@ export type NewApartment = Pick<
 
 export type NewRoom = Pick<
   Room,
-  'apartmentId' | 'name' | 'roomType' | 'area' | 'purpose'
+  'apartmentId' | 'floorId' | 'name' | 'roomType' | 'area' | 'purpose'
+>;
+
+export type NewFloor = Pick<
+  Floor,
+  'apartmentId' | 'level' | 'name' | 'floorHeightMm'
 >;
 
 /** Dự án trên một căn hộ (chỉ các cột cần để quyết định quyền sửa căn). */
 export interface ApartmentProjectRef {
   id: string;
   staffId: string;
+  designerId: string | null;
   status: string;
 }
 
@@ -40,7 +48,7 @@ export interface ApartmentSearchFilter {
   keyword?: string;
 }
 
-/** `apartments` + `rooms`. Không có `delete`. */
+/** `apartments` + `rooms` + `floors`. Không có `delete`. */
 @Injectable()
 export class ApartmentsRepository {
   constructor(private readonly tx: TransactionContext) {}
@@ -53,8 +61,17 @@ export class ApartmentsRepository {
     return this.tx.manager.getRepository(Room);
   }
 
+  private get floorRepo() {
+    return this.tx.manager.getRepository(Floor);
+  }
+
+  /** Kèm `owner` và `floors` (xếp theo `level`). */
   findById(id: string): Promise<Apartment | null> {
-    return this.repo.findOne({ where: { id }, relations: { owner: true } });
+    return this.repo.findOne({
+      where: { id },
+      relations: { owner: true, floors: true },
+      order: { floors: { level: 'ASC' } },
+    });
   }
 
   /**
@@ -88,7 +105,8 @@ export class ApartmentsRepository {
   ): Promise<Paginated<Apartment>> {
     const qb = this.repo
       .createQueryBuilder('a')
-      .innerJoinAndSelect('a.owner', 'o');
+      .innerJoinAndSelect('a.owner', 'o')
+      .leftJoinAndSelect('a.floors', 'f');
     if (filter.ownerId !== undefined) {
       qb.andWhere('a.ownerId = :ownerId', { ownerId: filter.ownerId });
     }
@@ -101,6 +119,7 @@ export class ApartmentsRepository {
     const [items, total] = await qb
       .orderBy('a.createdAt', 'DESC')
       .addOrderBy('a.id', 'ASC')
+      .addOrderBy('f.level', 'ASC')
       .skip((page.page - 1) * page.limit)
       .take(page.limit)
       .getManyAndCount();
@@ -124,6 +143,7 @@ export class ApartmentsRepository {
       .createQueryBuilder()
       .select('p.id', 'id')
       .addSelect('p.staff_id', 'staffId')
+      .addSelect('p.designer_id', 'designerId')
       .addSelect('p.status', 'status')
       .from('projects', 'p')
       .where('p.apartment_id = :apartmentId', { apartmentId })
@@ -141,5 +161,17 @@ export class ApartmentsRepository {
   async createRoom(room: NewRoom): Promise<Room> {
     const saved = await this.roomRepo.save(this.roomRepo.create(room));
     return this.roomRepo.findOneByOrFail({ id: saved.id });
+  }
+
+  /** Các tầng của căn, xếp theo `level`. */
+  findFloors(apartmentId: string): Promise<Floor[]> {
+    return this.floorRepo.find({
+      where: { apartmentId },
+      order: { level: 'ASC' },
+    });
+  }
+
+  createFloors(floors: readonly NewFloor[]): Promise<Floor[]> {
+    return this.floorRepo.save(floors.map((f) => this.floorRepo.create(f)));
   }
 }

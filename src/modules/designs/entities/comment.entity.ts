@@ -11,6 +11,7 @@ import {
 } from 'typeorm';
 import { BusinessRuleError } from '../../../common/errors/index.js';
 import { sqlIn } from '../../../database/postgres/sql-check.js';
+import { Floor } from '../../apartments/entities/floor.entity.js';
 import { Product } from '../../products/entities/product.entity.js';
 import { User } from '../../users/entities/user.entity.js';
 import { DesignElement } from './design-element.entity.js';
@@ -74,6 +75,20 @@ export class Comment {
     foreignKeyConstraintName: 'fk_comments_design_element_id',
   })
   designElement?: Relation<DesignElement> | null;
+
+  /**
+   * Tầng của comment: comment theo món = tầng của món, comment ghim = tầng ghim, comment chung = `null`.
+   * Câu trả lời lấy theo comment gốc.
+   */
+  @Column({ name: 'floor_id', type: 'uuid', nullable: true })
+  floorId: string | null;
+
+  @ManyToOne(() => Floor, { nullable: true })
+  @JoinColumn({
+    name: 'floor_id',
+    foreignKeyConstraintName: 'fk_comments_floor_id',
+  })
+  floor?: Relation<Floor> | null;
 
   @Column({ name: 'parent_comment_id', type: 'uuid', nullable: true })
   parentCommentId: string | null;

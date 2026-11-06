@@ -182,6 +182,41 @@ export class Project {
     if (patch.preferredStyleId !== undefined) this.preferredStyle = undefined;
   }
 
+  /** Staff giao designer (quy tắc 3; service đã kiểm designer ACTIVE + `is_available`). Đổi designer thì ghi lại thời điểm. */
+  assignDesigner(designerId: string, at: Date): void {
+    if (this.status === 'COMPLETED' || this.status === 'CANCELLED') {
+      throw new BusinessRuleError(
+        'PROJECT_CLOSED',
+        'Dự án đã kết thúc, không giao designer được',
+        { status: this.status },
+      );
+    }
+    this.designerId = designerId;
+    this.designerAssignedAt = at;
+    this.designer = undefined;
+  }
+
+  /**
+   * Đường tạm: DRAFT | CONTRACT_PENDING | REQUIREMENT_ANALYSIS → IN_DESIGN, không qua hợp đồng.
+   * TODO(contract): xóa khi có kích hoạt hợp đồng + thanh toán đợt DEPOSIT (DB_CONTEXT §6 quy tắc 4: chỉ khi hợp đồng
+   * ACTIVE và DEPOSIT PAID mới sang REQUIREMENT_ANALYSIS / IN_DESIGN). Hợp đồng (nếu có) vẫn giữ trạng thái hiện tại.
+   */
+  startDesignWithoutContract(): void {
+    const from: readonly ProjectStatus[] = [
+      'DRAFT',
+      'CONTRACT_PENDING',
+      'REQUIREMENT_ANALYSIS',
+    ];
+    if (!from.includes(this.status)) {
+      throw new BusinessRuleError(
+        'INVALID_PROJECT_STATUS_TRANSITION',
+        `Không thể chuyển dự án từ ${this.status} sang IN_DESIGN`,
+        { from: this.status, to: 'IN_DESIGN' },
+      );
+    }
+    this.status = 'IN_DESIGN';
+  }
+
   /** DRAFT → CONTRACT_PENDING (khi Staff tạo hợp đồng). */
   markContractPending(): void {
     this.transitionTo('CONTRACT_PENDING');

@@ -20,12 +20,18 @@ import {
 } from '../products/products.service.js';
 import type { Project } from '../projects/entities/project.entity.js';
 import { ProjectsService } from '../projects/projects.service.js';
+import { CommentsRepository } from './comments.repository.js';
 import {
   DesignVersionsRepository,
   type NewVersionAsset,
   type NewVersionElement,
 } from './design-versions.repository.js';
-import { DesignsService, type VersionDetail } from './designs.service.js';
+import {
+  copyElement,
+  DesignsService,
+  selectionData,
+  type VersionDetail,
+} from './designs.service.js';
 import {
   type ComparableElement,
   DesignElement,
@@ -35,13 +41,13 @@ import {
 import {
   DesignVersion,
   type DesignVersionType,
+  type FloorSceneChange,
   type RevisionType,
 } from './entities/design-version.entity.js';
 import {
   type ChoosableProduct,
   type EditableElement,
   ProductSelection,
-  type SelectionData,
 } from './entities/product-selection.entity.js';
 
 const LAYOUT: DesignVersionType = 'LAYOUT_2D';
@@ -78,6 +84,8 @@ export interface VersionComparison {
   elements: ElementComparison<ComparedElement>;
   wallsChanged: boolean;
   openingsChanged: boolean;
+  /** Tường / cửa đổi theo từng tầng. */
+  sceneChanges: FloorSceneChange[];
   /** RENDER_3D: tổng tạm tính 2 bản và chênh lệch (to − from); bản khác `null`. */
   totals: { from: string; to: string; delta: string } | null;
 }
@@ -88,13 +96,16 @@ export interface VersionComparison {
  * - Duyệt mặt bằng → bản RENDER_3D đầu tiên (`EDIT`, chép món) + dự án PRODUCT_SELECTION.
  * - Lưu chỉnh sửa trên web = 1 version RENDER_3D `EDIT` mới: chép món + lựa chọn của bản cha, đổi mẫu trong cùng
  *   danh mục, chỉnh `overrides`, "Choose all remaining". Không thêm / xóa / dời món (việc của AutoCAD).
- * - Duyệt sản phẩm (mọi món có danh mục đã chọn) → dự án QUOTING.
+ * - Duyệt (cả Layout lẫn Products) bị chặn khi còn comment gốc OPEN hiện ở version đó (`COMMENTS_OPEN`);
+ *   duyệt Layout bị chặn khi còn món "Chưa xác định" (`UNKNOWN_BLOCKS`); duyệt Products bị chặn khi còn món chưa chọn
+ *   (`PRODUCTS_NOT_CHOSEN`, kể cả món không có danh mục) → dự án QUOTING.
  * - Model 3D của sản phẩm: mọi người xem được dự án đều tải được (quyền theo dự án, không theo role của products).
  */
 @Injectable()
 export class DesignProductsService {
   constructor(
     private readonly versions: DesignVersionsRepository,
+    private readonly comments: CommentsRepository,
     private readonly designs: DesignsService,
     private readonly projects: ProjectsService,
     private readonly products: ProductsService,
@@ -106,11 +117,13 @@ export class DesignProductsService {
 
   /**
    * Khách duyệt bản hiện tại hoặc một bản cũ (quy tắc 7) → APPROVED, các bản mới hơn → SUPERSEDED; trong cùng transaction:
-   * - LAYOUT_2D: tạo bản RENDER_3D đầu tiên (quy tắc 5), dự án → PRODUCT_SELECTION
-   * - RENDER_3D: mọi món có danh mục phải đã chọn mẫu, dự án → QUOTING
+   * - LAYOUT_2D: không còn món "Chưa xác định"; tạo bản RENDER_3D đầu tiên (quy tắc 5), dự án → PRODUCT_SELECTION
+   * - RENDER_3D: mọi món FURNITURE/DECOR/LIGHTING phải đã chọn mẫu, dự án → QUOTING
+   * - cả hai: không còn comment gốc OPEN hiện ở version được duyệt
+   * Thứ tự kiểm tra: `UNKNOWN_BLOCKS` → `COMMENTS_OPEN` → `PRODUCTS_NOT_CHOSEN`.
    * @throws ForbiddenError `NOT_PROJECT_CUSTOMER`
-   * @throws BusinessRuleError `STAGE_ALREADY_APPROVED` | `PRODUCTS_NOT_CHOSEN` | `VERSION_NOT_APPROVABLE`
-   *   | `INVALID_PROJECT_STATUS_TRANSITION`
+   * @throws BusinessRuleError `STAGE_ALREADY_APPROVED` | `UNKNOWN_BLOCKS` | `COMMENTS_OPEN` | `PRODUCTS_NOT_CHOSEN`
+   *   | `VERSION_NOT_APPROVABLE` | `INVALID_PROJECT_STATUS_TRANSITION`
    */
   async approve(versionId: string, actor: AuthUser): Promise<VersionDetail> {
     const { version, project } = await this.designs.getAccessibleVersion(
@@ -132,19 +145,7 @@ export class DesignProductsService {
       );
       this.designs.assertStageOpen(stage);
       const target = stage.find((v) => v.id === versionId) ?? version;
-      if (target.versionType === RENDER) {
-        const elements = await this.versions.findElements(target.id);
-        const unchosen = elements.filter(
-          (e) => e.categoryId && !e.selection,
-        ).length;
-        if (unchosen > 0) {
-          throw new BusinessRuleError(
-            'PRODUCTS_NOT_CHOSEN',
-            'Còn món chưa chọn sản phẩm thật',
-            { unchosen },
-          );
-        }
-      }
+      await this.assertApprovable(target);
       const now = this.clock.now();
       const newer = stage.filter((v) => v.versionNo > target.versionNo);
       target.approve(now);
@@ -189,7 +190,10 @@ export class DesignProductsService {
       element.categoryId,
       page,
     );
-    const wallHeight = element.designVersion?.sceneJson?.wallHeight;
+    const wallHeight = DesignVersion.sceneOf(
+      element.designVersion?.sceneJson ?? null,
+      element.floorId,
+    )?.wallHeight;
     const wallHeightMm =
       typeof wallHeight === 'number' ? Math.round(wallHeight * 1000) : null;
     return {
@@ -316,7 +320,7 @@ export class DesignProductsService {
           overrides: item.overrides,
           selection: item.selection,
         })),
-        await this.drawingCopy(parent.id),
+        await this.designs.drawingCopies(parent.id),
       );
       await this.designs.resolvePendingRevisions(parent.id, saved.id, now);
       return saved.id;
@@ -327,8 +331,9 @@ export class DesignProductsService {
   // ---------- Compare ----------
 
   /**
-   * So 2 version cùng dự án, cùng giai đoạn: món thêm / xóa / dời / đổi mẫu / đổi thuộc tính (ghép theo `dxf_handle`),
-   * tường / cửa có đổi không, và chênh lệch tổng tiền (RENDER_3D).
+   * So 2 version cùng dự án, cùng giai đoạn: món thêm / xóa / dời / đổi mẫu / đổi thuộc tính (ghép theo
+   * `(floor_id, dxf_handle)`), tường / cửa có đổi không (theo tầng), và chênh lệch tổng tiền (RENDER_3D, cả nhà).
+   * `floorId`: chỉ so món và tường / cửa của tầng đó (tổng tiền vẫn tính cả nhà).
    * @throws NotFoundError `DESIGN_VERSION_NOT_FOUND` | `PROJECT_NOT_FOUND`
    * @throws BusinessRuleError `VERSION_NOT_COMPARABLE`
    */
@@ -336,6 +341,7 @@ export class DesignProductsService {
     versionId: string,
     withId: string,
     actor: AuthUser,
+    floorId?: string,
   ): Promise<VersionComparison> {
     const { version: from } = await this.designs.getAccessibleVersion(
       versionId,
@@ -360,6 +366,12 @@ export class DesignProductsService {
       this.versions.findElements(to.id),
     ]);
     const labels = await this.designs.labelsOfStage(from);
+    const onFloor = (list: DesignElement[]) =>
+      floorId === undefined ? list : list.filter((e) => e.floorId === floorId);
+    const scenes = DesignVersion.compareScenes(from.sceneJson, to.sceneJson);
+    const sceneChanges = scenes.sceneChanges.filter(
+      (c) => floorId === undefined || c.floorId === floorId,
+    );
     const totals =
       from.versionType === RENDER
         ? (() => {
@@ -377,13 +389,65 @@ export class DesignProductsService {
     return {
       from: { version: from, label: labels.get(from.id) ?? '' },
       to: { version: to, label: labels.get(to.id) ?? '' },
-      elements: DesignElement.compare(a.map(toComparable), b.map(toComparable)),
-      ...DesignVersion.compareScenes(from.sceneJson, to.sceneJson),
+      elements: DesignElement.compare(
+        onFloor(a).map(toComparable),
+        onFloor(b).map(toComparable),
+      ),
+      wallsChanged: sceneChanges.some((c) => c.wallsChanged),
+      openingsChanged: sceneChanges.some((c) => c.openingsChanged),
+      sceneChanges,
       totals,
     };
   }
 
   // ---------- Private ----------
+
+  /**
+   * Điều kiện duyệt `target` (gọi trong transaction, các version của giai đoạn đã khóa).
+   * @throws BusinessRuleError `UNKNOWN_BLOCKS` | `COMMENTS_OPEN` | `PRODUCTS_NOT_CHOSEN`
+   */
+  private async assertApprovable(target: DesignVersion): Promise<void> {
+    const elements = await this.versions.findElements(target.id);
+    if (target.versionType === LAYOUT) {
+      const unknown = elements.filter((e) => DesignElement.isUnknownBlock(e));
+      if (unknown.length > 0) {
+        throw new BusinessRuleError(
+          'UNKNOWN_BLOCKS',
+          'Còn món "Chưa xác định" (block không nhận ra danh mục): đổi tên block trong AutoCAD rồi upload lại',
+          {
+            unknownBlocks: unknown.map((e) => ({
+              dxfHandle: e.dxfHandle,
+              blockName: e.blockName,
+              floorId: e.floorId,
+            })),
+          },
+        );
+      }
+    }
+    const openComments = await this.comments.countOpenRootsInScope({
+      projectId: target.projectId,
+      versionType: target.versionType,
+      designVersionId: target.id,
+      versionNo: target.versionNo,
+    });
+    if (openComments > 0) {
+      throw new BusinessRuleError(
+        'COMMENTS_OPEN',
+        'Còn comment chưa được xử lý; Designer xử lý (ADDRESSED) hoặc khách chấp nhận trước khi duyệt',
+        { openComments },
+      );
+    }
+    if (target.versionType === RENDER) {
+      const unchosen = elements.filter((e) => DesignElement.isUnchosen(e));
+      if (unchosen.length > 0) {
+        throw new BusinessRuleError(
+          'PRODUCTS_NOT_CHOSEN',
+          'Còn món chưa chọn sản phẩm thật',
+          { unchosen: unchosen.length },
+        );
+      }
+    }
+  }
 
   /**
    * Bản RENDER_3D đầu tiên từ mặt bằng vừa duyệt (quy tắc 5): `EDIT`, chép `scene_json` + món (handle, danh mục,
@@ -428,7 +492,7 @@ export class DesignProductsService {
               : null,
         };
       }),
-      await this.drawingCopy(layout.id),
+      await this.designs.drawingCopies(layout.id),
     );
   }
 
@@ -447,7 +511,7 @@ export class DesignProductsService {
       | 'submittedAt'
     >,
     elements: NewVersionElement[],
-    asset: NewVersionAsset | null,
+    assets: NewVersionAsset[],
   ): Promise<DesignVersion> {
     const version = Object.assign(new DesignVersion(), fields, {
       // TODO(payments): gắn đợt thanh toán RENDER_3D khi có payment_milestones
@@ -461,7 +525,7 @@ export class DesignProductsService {
     const saved = await this.versions.createWithContent(
       version,
       elements,
-      asset,
+      assets,
     );
     if (!saved) {
       throw new ConflictError(
@@ -470,24 +534,6 @@ export class DesignProductsService {
       );
     }
     return saved;
-  }
-
-  /** Bản EDIT dùng lại DXF của bản cha: asset mới trỏ cùng khóa file (không chép file). */
-  private async drawingCopy(
-    versionId: string,
-  ): Promise<NewVersionAsset | null> {
-    const drawing = await this.versions.findDrawing(versionId);
-    return drawing
-      ? {
-          projectId: drawing.projectId,
-          assetType: drawing.assetType,
-          fileKey: drawing.fileKey,
-          fileName: drawing.fileName,
-          mimeType: drawing.mimeType,
-          sizeBytes: drawing.sizeBytes,
-          uploadedById: drawing.uploadedById,
-        }
-      : null;
   }
 
   /** Món (kèm version và lựa chọn) mà actor xem được. @throws NotFoundError `DESIGN_ELEMENT_NOT_FOUND` */
@@ -532,20 +578,6 @@ function toChoosable(p: Product): ChoosableProduct {
   };
 }
 
-function selectionData(e: DesignElement): SelectionData | null {
-  const s = e.selection;
-  return s
-    ? {
-        productId: s.productId,
-        quantity: s.quantity,
-        unitPriceSnapshot: s.unitPriceSnapshot,
-        recommendationId: s.recommendationId,
-        selectedById: s.selectedById,
-        note: s.note,
-      }
-    : null;
-}
-
 function toEditable(e: DesignElement): EditableElement {
   return {
     id: e.id,
@@ -559,6 +591,7 @@ function toEditable(e: DesignElement): EditableElement {
 function toComparable(e: DesignElement): ComparedElement {
   return {
     id: e.id,
+    floorId: e.floorId,
     dxfHandle: e.dxfHandle,
     blockName: e.blockName,
     name: e.name,
@@ -566,25 +599,5 @@ function toComparable(e: DesignElement): ComparedElement {
     overrides: e.overrides,
     productId: e.selection?.productId ?? null,
     element: e,
-  };
-}
-
-/** Chép món sang version mới (giữ handle, danh mục, vị trí, overrides) kèm lựa chọn hiện có. */
-function copyElement(e: DesignElement): NewVersionElement {
-  return {
-    roomId: e.roomId,
-    categoryId: e.categoryId,
-    name: e.name,
-    elementType: e.elementType,
-    position: e.position,
-    widthMm: e.widthMm,
-    depthMm: e.depthMm,
-    heightMm: e.heightMm,
-    colorCode: e.colorCode,
-    note: e.note,
-    dxfHandle: e.dxfHandle,
-    blockName: e.blockName,
-    overrides: e.overrides,
-    selection: selectionData(e),
   };
 }

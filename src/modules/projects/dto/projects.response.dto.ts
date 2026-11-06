@@ -9,6 +9,12 @@ export class ProjectPersonDto {
   email: string;
 }
 
+export class ProjectDesignerDto {
+  /** `user_id` của designer */
+  id: string;
+  fullName: string;
+}
+
 export class ProjectApartmentSummaryDto {
   id: string;
   buildingName: string;
@@ -40,6 +46,8 @@ export class ProjectResponseDto {
   /** `user_id` của designer được giao; null = chưa giao */
   designerId: string | null;
   designerAssignedAt: Date | null;
+  /** Designer được giao; null = chưa giao */
+  designer: ProjectDesignerDto | null;
   preferredStyle: ProjectStyleRefDto | null;
   customer: ProjectPersonDto;
   staff: ProjectPersonDto;
@@ -48,7 +56,7 @@ export class ProjectResponseDto {
   updatedAt: Date;
   completedAt: Date | null;
 
-  /** `project` phải được tải kèm `apartment`, `customer`, `staff`, `preferredStyle`. */
+  /** `project` phải được tải kèm `apartment`, `customer`, `staff`, `preferredStyle`, `designer.user`. */
   static from(project: Project): ProjectResponseDto {
     const { apartment, customer, staff } = project;
     if (!apartment || !customer || !staff) {
@@ -71,6 +79,12 @@ export class ProjectResponseDto {
       aiGenerationUsed: project.aiGenerationUsed,
       designerId: project.designerId,
       designerAssignedAt: project.designerAssignedAt,
+      designer: project.designer?.user
+        ? {
+            id: project.designer.user.id,
+            fullName: project.designer.user.fullName,
+          }
+        : null,
       preferredStyle: style
         ? { id: style.id, code: style.code, name: style.name }
         : null,

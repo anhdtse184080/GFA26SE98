@@ -19,12 +19,14 @@ import {
   CreateAccountDto,
   CustomerLookupQueryDto,
   DesignerAvailabilityDto,
+  ListDesignersQueryDto,
   ListUsersQueryDto,
   UpdateMeDto,
 } from './dto/users.dto.js';
 import {
   CreateAccountResponseDto,
   CustomerLookupResponseDto,
+  DesignerOptionPageResponseDto,
   InvitationSentResponseDto,
   UserDetailResponseDto,
   UserPageResponseDto,
@@ -78,6 +80,23 @@ export class UsersController {
   ): Promise<CustomerLookupResponseDto> {
     return CustomerLookupResponseDto.from(
       await this.users.findInvitableCustomerByEmail(query.email),
+    );
+  }
+
+  /** Staff/Admin chọn designer khi giao dự án: designer đang hoạt động, lọc `available=true` (đang nhận dự án), theo họ tên. */
+  @ApiTags('users')
+  @Roles('ADMIN', 'STAFF')
+  @Get('users/designers')
+  async listDesigners(
+    @Query() query: ListDesignersQueryDto,
+  ): Promise<DesignerOptionPageResponseDto> {
+    return DesignerOptionPageResponseDto.from(
+      await this.users.listDesigners({
+        page: query.page,
+        limit: query.limit,
+        available: query.available,
+        keyword: query.q,
+      }),
     );
   }
 
