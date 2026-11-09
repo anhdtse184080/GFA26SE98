@@ -192,7 +192,7 @@ export const COMMENT_STATUS_ACTIONS = ['ADDRESS', 'ACCEPT', 'REOPEN'] as const;
 export type CommentStatusAction = (typeof COMMENT_STATUS_ACTIONS)[number];
 
 /**
- * - `ADDRESS` (Designer): OPEN → ADDRESSED, bắt buộc `addressedInVersionId`
+ * - `ADDRESS` (Designer của dự án): OPEN → ADDRESSED ở bản hiện tại của giai đoạn
  * - `ACCEPT` (Customer): ADDRESSED → RESOLVED
  * - `REOPEN` (Customer, "Not yet"): ADDRESSED → OPEN, bắt buộc `reply`
  */
@@ -200,6 +200,7 @@ export class UpdateCommentStatusDto {
   @IsIn(COMMENT_STATUS_ACTIONS)
   action: CommentStatusAction;
 
+  /** `ADDRESS`: phải là bản hiện tại của giai đoạn (có thể chính là bản của comment); bỏ trống = bản hiện tại */
   @IsOptional()
   @IsUUID()
   addressedInVersionId?: string;
@@ -322,6 +323,45 @@ export class SaveDesignEditDto {
   @ArrayMaxSize(200)
   @IsUUID('all', { each: true })
   addressedCommentIds?: string[];
+
+  /**
+   * Nháp phòng READY của bản này, gộp vào version mới; thay đổi trong `selections` / `overrides` đè lên nháp theo món.
+   * Không tự áp dụng `addressedCommentIds` của nháp. Id sai → 400 INVALID_ROOM_DRAFTS.
+   */
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(200)
+  @IsUUID('all', { each: true })
+  roomDraftIds?: string[];
+}
+
+/** Thay toàn bộ nháp của một phòng. */
+export class SaveRoomDraftDto {
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(MAX_EDITS)
+  @ValidateNested({ each: true })
+  @Type(() => ElementSelectionDto)
+  selections?: ElementSelectionDto[];
+
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(MAX_EDITS)
+  @ValidateNested({ each: true })
+  @Type(() => ElementOverridesDto)
+  overrides?: ElementOverridesDto[];
+
+  /** Comment gốc OPEN Member cho là đã xử lý: chỉ để Lead tick sẵn khi Merge & save */
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(200)
+  @IsUUID('all', { each: true })
+  addressedCommentIds?: string[];
+}
+
+export class UpdateRoomDraftStatusDto {
+  @IsIn(['READY'])
+  status: 'READY';
 }
 
 export class CreateRevisionRequestDto {

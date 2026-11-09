@@ -5,6 +5,7 @@ import type {
   CommentThread,
   VersionComments,
 } from '../design-comments.service.js';
+import type { RoomDraftList } from '../design-rooms.service.js';
 import type {
   ComparedElement,
   ProductOption,
@@ -42,6 +43,15 @@ import type {
   RevisionRequest,
   RevisionRequestStatus,
 } from '../entities/revision-request.entity.js';
+import type {
+  DraftOverride,
+  DraftSelection,
+  DroppedChangeKind,
+  DroppedChangeReason,
+  DroppedDraftChange,
+  RoomDraftStatus,
+  RoomEditDraft,
+} from '../entities/room-edit-draft.entity.js';
 
 export class UserRefDto {
   id: string;
@@ -232,6 +242,8 @@ export class DesignElementResponseDto {
   id: string;
   /** Tầng chứa món */
   floorId: string;
+  /** Phòng chứa món; null = ngoài phòng hoặc vùng chưa đặt tên (chỉ Lead sửa) */
+  roomId: string | null;
   /** Mã AutoCAD của block, không đổi qua các version; null = file không có handle */
   dxfHandle: string | null;
   blockName: string;
@@ -261,6 +273,7 @@ export class DesignElementResponseDto {
     return Object.assign(new DesignElementResponseDto(), {
       id: element.id,
       floorId: element.floorId,
+      roomId: element.roomId,
       dxfHandle: element.dxfHandle,
       blockName: element.blockName,
       name: element.name,
@@ -536,6 +549,8 @@ export class CommentResponseDto extends CommentReplyDto {
   status: CommentStatus | null;
   /** Tầng của comment: theo món = tầng của món, ghim = tầng ghim; comment chung = null */
   floorId: string | null;
+  /** Phòng của comment (suy từ món, hoặc phòng chứa điểm ghim); comment chung = null */
+  roomId: string | null;
   /** Điểm ghim (mét) */
   pinPosition: PinPosition | null;
   /** Món lúc viết comment */
@@ -558,6 +573,7 @@ export class CommentResponseDto extends CommentReplyDto {
         kind: comment.kind,
         status: comment.isRoot() ? comment.status : null,
         floorId: comment.floorId,
+        roomId: thread.roomId,
         pinPosition: comment.pinPosition,
         element: elementRef(comment.designElement ?? null),
         currentElement: elementRef(thread.currentElement),
@@ -577,6 +593,127 @@ export class CommentListResponseDto {
       items: list.threads.map((t) =>
         CommentResponseDto.fromThread(t, list.labels),
       ),
+    });
+  }
+}
+
+export class RoomDraftResponseDto {
+  id: string;
+  designVersionId: string;
+  roomId: string;
+  roomName: string;
+  designerId: string;
+  designerName: string;
+  status: RoomDraftStatus;
+  selections: DraftSelection[];
+  overrides: DraftOverride[];
+  /** Comment Member cho là đã xử lý: gợi ý để Lead tick sẵn */
+  addressedCommentIds: string[];
+  /** Thay đổi bị bỏ khi nháp chuyển sang version mới; xóa ở lần lưu nháp kế tiếp */
+  droppedChanges: DroppedDraftChange[];
+  updatedAt: Date;
+
+  /** `draft` phải được tải kèm `room`, `designer.user`. */
+  static from(draft: RoomEditDraft): RoomDraftResponseDto {
+    const user = draft.designer?.user;
+    if (!draft.room || !user) {
+      throw new Error(
+        'RoomEditDraft must be loaded with room and designer.user',
+      );
+    }
+    return Object.assign(new RoomDraftResponseDto(), {
+      id: draft.id,
+      designVersionId: draft.designVersionId,
+      roomId: draft.roomId,
+      roomName: draft.room.name,
+      designerId: draft.designerId,
+      designerName: user.fullName,
+      status: draft.status,
+      selections: draft.changes.selections,
+      overrides: draft.changes.overrides,
+      addressedCommentIds: draft.changes.addressedCommentIds,
+      droppedChanges: draft.changes.droppedChanges,
+      updatedAt: draft.updatedAt,
+    });
+  }
+}
+
+/** Sản phẩm trong một thay đổi của nháp. */
+export class RoomDraftProductDto {
+  id: string;
+  name: string;
+  /** VND, giá hiện tại */
+  price: string;
+  /** API tải ảnh sản phẩm; null = chưa có ảnh hoặc sản phẩm đã ngừng bán (không còn tải được) */
+  thumbnailUrl: string | null;
+  /** false = sản phẩm đã ngừng bán hoặc supplier ngừng hợp tác: vẫn hiển thị nhưng không gộp được */
+  available: boolean;
+}
+
+export class RoomDraftSelectionDto {
+  elementId: string;
+  productId: string;
+  /** Sản phẩm của món lúc bắt đầu sửa; null = chưa chọn */
+  baseProductId: string | null;
+  /** Sản phẩm muốn đổi sang; null = không còn trong catalog */
+  product: RoomDraftProductDto | null;
+}
+
+export class RoomDraftDroppedChangeDto {
+  /** SELECTION = đổi sản phẩm, OVERRIDES = chỉnh thuộc tính */
+  kind: DroppedChangeKind;
+  /** Id món ở version cũ */
+  elementId: string;
+  floorId: string;
+  dxfHandle: string | null;
+  productId: string | null;
+  baseProductId: string | null;
+  currentProductId: string | null;
+  /** PRODUCT_CHANGED | ELEMENT_REMOVED | ROOM_CHANGED */
+  reason: DroppedChangeReason;
+  /** Sản phẩm của thay đổi bị bỏ; null với `kind = OVERRIDES` */
+  product: RoomDraftProductDto | null;
+}
+
+/** Một nháp trong `GET room-drafts`: thay đổi kèm thông tin sản phẩm. */
+export class RoomDraftListItemResponseDto extends RoomDraftResponseDto {
+  declare selections: RoomDraftSelectionDto[];
+  declare droppedChanges: RoomDraftDroppedChangeDto[];
+}
+
+export class RoomDraftListResponseDto {
+  items: RoomDraftListItemResponseDto[];
+
+  static from({ drafts, products }: RoomDraftList): RoomDraftListResponseDto {
+    const productOf = (id: string | null): RoomDraftProductDto | null => {
+      const product = id ? products.get(id) : undefined;
+      if (!product) return null;
+      const available = product.isVisibleToBuyers();
+      return {
+        id: product.id,
+        name: product.name,
+        price: product.price,
+        thumbnailUrl:
+          available && product.thumbnailKey
+            ? `/products/${product.id}/thumbnail`
+            : null,
+        available,
+      };
+    };
+    return Object.assign(new RoomDraftListResponseDto(), {
+      items: drafts.map((draft) => {
+        const base = RoomDraftResponseDto.from(draft);
+        return Object.assign(new RoomDraftListItemResponseDto(), base, {
+          selections: base.selections.map((s) => ({
+            ...s,
+            product: productOf(s.productId),
+          })),
+          droppedChanges: base.droppedChanges.map((c) => ({
+            ...c,
+            product: productOf(c.productId),
+          })),
+        });
+      }),
     });
   }
 }

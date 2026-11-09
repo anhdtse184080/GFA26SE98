@@ -121,10 +121,18 @@ export class UsersService {
 
   /** Designer đang hoạt động cho Staff/Admin chọn khi giao dự án; `available` lọc theo `isAvailable`. */
   listDesigners(
-    input: PageRequest & { available?: boolean; keyword?: string },
+    input: PageRequest & {
+      available?: boolean;
+      keyword?: string;
+      excludeIds?: readonly string[];
+    },
   ): Promise<Paginated<User>> {
     return this.users.searchActiveDesigners(
-      { isAvailable: input.available, keyword: input.keyword || undefined },
+      {
+        isAvailable: input.available,
+        keyword: input.keyword || undefined,
+        excludeIds: input.excludeIds,
+      },
       { page: input.page, limit: input.limit },
     );
   }
@@ -135,6 +143,23 @@ export class UsersService {
    * @throws BusinessRuleError `USER_NOT_ACTIVE` | `DESIGNER_NOT_AVAILABLE`
    */
   async getAssignableDesigner(id: string): Promise<User> {
+    const user = await this.getActiveDesigner(id);
+    if (!user.designerProfile?.isAvailable) {
+      throw new BusinessRuleError(
+        'DESIGNER_NOT_AVAILABLE',
+        'Designer đang không nhận dự án mới',
+        { designerId: id },
+      );
+    }
+    return user;
+  }
+
+  /**
+   * Designer đang hoạt động (Lead mời làm Member, không cần `is_available`).
+   * @throws NotFoundError `DESIGNER_NOT_FOUND`
+   * @throws BusinessRuleError `USER_NOT_ACTIVE`
+   */
+  async getActiveDesigner(id: string): Promise<User> {
     const user = await this.users.findByIdWithProfiles(id);
     if (!user || user.roleId !== ROLE_IDS.DESIGNER || !user.designerProfile) {
       throw new NotFoundError('DESIGNER_NOT_FOUND', 'Không tìm thấy designer', {
@@ -146,13 +171,6 @@ export class UsersService {
         'USER_NOT_ACTIVE',
         'Tài khoản designer chưa hoạt động hoặc đã bị khóa',
         { status: user.status },
-      );
-    }
-    if (!user.designerProfile.isAvailable) {
-      throw new BusinessRuleError(
-        'DESIGNER_NOT_AVAILABLE',
-        'Designer đang không nhận dự án mới',
-        { designerId: id },
       );
     }
     return user;

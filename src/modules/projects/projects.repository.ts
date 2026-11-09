@@ -29,7 +29,8 @@ export type NewProject = Pick<
 export interface ProjectSearchFilter {
   customerId?: string;
   staffId?: string;
-  designerId?: string;
+  /** Dự án designer là Lead hoặc Member. */
+  designerOrMemberId?: string;
   status?: ProjectStatus;
   /** Tìm trong mã hoặc tiêu đề dự án (không phân biệt hoa thường). */
   keyword?: string;
@@ -87,10 +88,13 @@ export class ProjectsRepository {
     if (filter.staffId !== undefined) {
       qb.andWhere('p.staffId = :staffId', { staffId: filter.staffId });
     }
-    if (filter.designerId !== undefined) {
-      qb.andWhere('p.designerId = :designerId', {
-        designerId: filter.designerId,
-      });
+    if (filter.designerOrMemberId !== undefined) {
+      qb.andWhere(
+        `(p.designerId = :designerId OR EXISTS (
+           SELECT 1 FROM project_members pm WHERE pm.project_id = p.id AND pm.designer_id = :designerId
+         ))`,
+        { designerId: filter.designerOrMemberId },
+      );
     }
     if (filter.status !== undefined) {
       qb.andWhere('p.status = :status', { status: filter.status });

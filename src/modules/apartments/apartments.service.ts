@@ -39,6 +39,12 @@ export interface CreateRoomInput extends Omit<
 
 export type CreateFloorInput = Omit<NewFloor, 'apartmentId'>;
 
+/** Phòng đọc từ bản vẽ; `reuseRoomId`: dòng `rooms` cũ phải dùng lại (phòng đổi tên giữa các lần upload). */
+export interface DrawingRoomInput extends Pick<Room, 'name' | 'roomType'> {
+  area: string;
+  reuseRoomId?: string;
+}
+
 /**
  * Dự án ở các trạng thái này khóa căn hộ (không sửa thông tin, không thêm phòng): hợp đồng, thiết kế,
  * báo giá đã dựa trên dữ liệu căn. DRAFT còn sửa được; COMPLETED/CANCELLED đã kết thúc.
@@ -209,6 +215,43 @@ export class ApartmentsService {
     );
   }
 
+  /**
+   * Dòng `rooms` cho các phòng đọc từ bản vẽ của một tầng, cùng thứ tự với `inputs`. Có `reuseRoomId` → dùng lại dòng đó
+   * (cập nhật tên, loại, diện tích); không thì tìm theo tên trong các dòng chưa được dùng, không có thì tạo mới.
+   * Không kiểm tra quyền và không chặn theo `APARTMENT_LOCKED` (một phần của thiết kế); caller mở transaction.
+   */
+  async findOrCreateRooms(
+    apartmentId: string,
+    floorId: string,
+    inputs: readonly DrawingRoomInput[],
+  ): Promise<Room[]> {
+    const existing = await this.apartments.findFloorRooms(apartmentId, floorId);
+    const claimed = new Set(inputs.flatMap((i) => i.reuseRoomId ?? []));
+    const rooms: Room[] = [];
+    for (const { reuseRoomId, name, roomType, area } of inputs) {
+      const found = reuseRoomId
+        ? existing.find((r) => r.id === reuseRoomId)
+        : existing.find((r) => r.name === name && !claimed.has(r.id));
+      if (found) {
+        claimed.add(found.id);
+        Object.assign(found, { name, roomType, area });
+        rooms.push(await this.apartments.saveRoom(found));
+      } else {
+        rooms.push(
+          await this.apartments.createRoom({
+            apartmentId,
+            floorId,
+            name,
+            roomType,
+            area,
+            purpose: null,
+          }),
+        );
+      }
+    }
+    return rooms;
+  }
+
   // ---------- Dùng chung với module projects ----------
 
   /**
@@ -266,9 +309,7 @@ export class ApartmentsService {
     if (actor.role === 'CUSTOMER' && apartment.ownerId === actor.id) return;
     if (
       actor.role === 'DESIGNER' &&
-      (await this.apartments.findProjectRefs(apartment.id)).some(
-        (p) => p.designerId === actor.id,
-      )
+      (await this.apartments.isDesignerOnApartment(apartment.id, actor.id))
     ) {
       return;
     }

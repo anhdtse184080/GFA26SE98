@@ -7,6 +7,7 @@ import { ProjectsModule } from '../projects/projects.module.js';
 import { CommentsRepository } from './comments.repository.js';
 import { DesignCommentsService } from './design-comments.service.js';
 import { DesignProductsService } from './design-products.service.js';
+import { DesignRoomsService } from './design-rooms.service.js';
 import { DesignUploadsService } from './design-uploads.service.js';
 import { DesignVersionsRepository } from './design-versions.repository.js';
 import { DesignsController } from './designs.controller.js';
@@ -17,7 +18,9 @@ import { DesignElement } from './entities/design-element.entity.js';
 import { DesignVersion } from './entities/design-version.entity.js';
 import { ProductSelection } from './entities/product-selection.entity.js';
 import { RevisionRequest } from './entities/revision-request.entity.js';
+import { RoomEditDraft } from './entities/room-edit-draft.entity.js';
 import { RevisionRequestsRepository } from './revision-requests.repository.js';
+import { RoomEditDraftsRepository } from './room-edit-drafts.repository.js';
 
 /**
  * `design_versions`, `design_elements`, `design_assets`, `revision_requests`, `comments`.
@@ -33,6 +36,7 @@ import { RevisionRequestsRepository } from './revision-requests.repository.js';
       RevisionRequest,
       Comment,
       ProductSelection,
+      RoomEditDraft,
     ]),
     ProjectsModule,
     ApartmentsModule,
@@ -45,9 +49,11 @@ import { RevisionRequestsRepository } from './revision-requests.repository.js';
     DesignCommentsService,
     DesignProductsService,
     DesignUploadsService,
+    DesignRoomsService,
     DesignVersionsRepository,
     CommentsRepository,
     RevisionRequestsRepository,
+    RoomEditDraftsRepository,
   ],
   exports: [DesignsService],
 })

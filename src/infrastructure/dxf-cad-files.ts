@@ -57,6 +57,10 @@ interface DxfEntity {
   handle?: string | number;
   name?: string;
   position?: DxfPoint;
+  /** TEXT: điểm chèn (MTEXT dùng `position`). */
+  startPoint?: DxfPoint;
+  /** TEXT, MTEXT */
+  text?: string;
   rotation?: number;
   xScale?: number;
   yScale?: number;
@@ -207,6 +211,7 @@ function toDrawing(dxf: ParsedDxf, wallHeight: number): CadDrawing {
       rotationDeg: e.rotation ?? 0,
       widthMm: Math.round(Math.abs((b.maxX - b.minX) * sx) * k * 1000),
       depthMm: Math.round(Math.abs((b.maxY - b.minY) * sy) * k * 1000),
+      roomIndex: null,
     });
   }
   if (blocks.some((b) => b.handle === null)) {
@@ -264,7 +269,17 @@ function toDrawing(dxf: ParsedDxf, wallHeight: number): CadDrawing {
     }
   }
 
-  const rooms = detectRooms(walls, segments, openings, t, blocks);
+  // ----- Chữ tên phòng (layer TEXT) -----
+  const labels = entities.flatMap((e): RoomLabel[] => {
+    if ((e.type !== 'TEXT' && e.type !== 'MTEXT') || !/TEXT/.test(layerOf(e))) {
+      return [];
+    }
+    const at = e.startPoint ?? e.position;
+    const name = roomLabelOf(e.text);
+    return at && name ? [{ name, at: [at.x * k, at.y * k] }] : [];
+  });
+
+  const rooms = detectRooms(walls, segments, openings, t, blocks, labels);
   return {
     scene: {
       unitScale: k,
@@ -470,10 +485,106 @@ const ROOM_KINDS: ReadonlyArray<[RegExp, string]> = [
 ];
 const MIN_ROOM_AREA = 1;
 const MAX_GRID_CELLS = 300_000;
+const ROOM_NAME_MAX_LENGTH = 90;
+const UNNAMED_ROOM = 'Phòng';
+
+interface RoomLabel {
+  name: string;
+  at: PlanPoint;
+}
+
+/** Nội dung TEXT / MTEXT nếu trông giống tên phòng: bỏ mã định dạng MTEXT, số, kích thước, diện tích (`10.5 m2`). */
+function roomLabelOf(raw: string | undefined): string | null {
+  const text = (raw ?? '')
+    .replace(/\\P/g, ' ')
+    .replace(/\\[A-Za-z][^;\\]*;/g, '')
+    .replace(/[{}]/g, '')
+    .trim();
+  if (text.length < 2 || !/\p{L}/u.test(text)) return null;
+  if (/^[\d.,\s]+\s*(mm|cm|m|m2|m²)$/i.test(text)) return null;
+  return text.slice(0, ROOM_NAME_MAX_LENGTH);
+}
+
+/**
+ * Viền ngoài của vùng ô lưới: nối các cạnh ô giáp ngoài thành vòng (bên trong nằm bên trái, gặp điểm chạm thì rẽ trái),
+ * lấy vòng lớn nhất, gộp cạnh thẳng hàng.
+ */
+function outlineOf(
+  cells: readonly number[],
+  patch: number,
+  patchOf: Int32Array,
+  nx: number,
+  corner: (i: number, j: number) => PlanPoint,
+): PlanPoint[] {
+  const cornerId = (i: number, j: number) => j * (nx + 1) + i;
+  const out = new Map<number, number[]>();
+  const edge = (a: number, b: number) => {
+    const list = out.get(a);
+    if (list) list.push(b);
+    else out.set(a, [b]);
+  };
+  for (const c of cells) {
+    const i = c % nx;
+    const j = (c - i) / nx;
+    if (patchOf[c - nx] !== patch) edge(cornerId(i, j), cornerId(i + 1, j));
+    if (patchOf[c + 1] !== patch) {
+      edge(cornerId(i + 1, j), cornerId(i + 1, j + 1));
+    }
+    if (patchOf[c + nx] !== patch) {
+      edge(cornerId(i + 1, j + 1), cornerId(i, j + 1));
+    }
+    if (patchOf[c - 1] !== patch) edge(cornerId(i, j + 1), cornerId(i, j));
+  }
+  const xy = (id: number): [number, number] => [
+    id % (nx + 1),
+    Math.floor(id / (nx + 1)),
+  ];
+  const loopArea = (l: readonly number[]) =>
+    Math.abs(
+      l.reduce((s, id, n) => {
+        const [x1, y1] = xy(id);
+        const [x2, y2] = xy(l[(n + 1) % l.length]);
+        return s + x1 * y2 - x2 * y1;
+      }, 0),
+    );
+  let best: number[] = [];
+  for (const start of out.keys()) {
+    while (out.get(start)?.length) {
+      const loop = [start];
+      let prev = start;
+      let at = (out.get(start) as number[]).pop() as number;
+      while (at !== start) {
+        loop.push(at);
+        const options = out.get(at) as number[];
+        const [px, py] = xy(prev);
+        const [ax, ay] = xy(at);
+        const left = options.findIndex((n) => {
+          const [nx2, ny2] = xy(n);
+          return (ax - px) * (ny2 - ay) - (ay - py) * (nx2 - ax) > 0;
+        });
+        prev = at;
+        at = options.splice(Math.max(left, 0), 1)[0];
+      }
+      if (loopArea(loop) > loopArea(best)) best = loop;
+    }
+  }
+  return best
+    .filter((id, n) => {
+      const [x0, y0] = xy(best[(n + best.length - 1) % best.length]);
+      const [x1, y1] = xy(id);
+      const [x2, y2] = xy(best[(n + 1) % best.length]);
+      return (x1 - x0) * (y2 - y1) - (y1 - y0) * (x2 - x1) !== 0;
+    })
+    .map((id) => {
+      const [x, y] = corner(...xy(id));
+      return [Math.round(x * 1000) / 1000, Math.round(y * 1000) / 1000];
+    });
+}
 
 /**
  * Raster hóa mặt bằng: ô bị tường / đường tim / ô cửa chặn (cửa không nối hai phòng); vùng trống chạm biên là bên ngoài;
- * mỗi vùng trống liền nhau ≥ 1 m² là một phòng. Tên lấy theo đồ bên trong, trùng tên thì đánh số.
+ * mỗi vùng trống liền nhau ≥ 1 m² là một phòng. Tên lấy theo chữ ở layer TEXT nằm trong phòng (gần nhãn nhất),
+ * không có thì theo đồ bên trong, trùng tên thì đánh số. Ghi `roomIndex` vào từng block của `blocks`.
  */
 function detectRooms(
   walls: CadWall[],
@@ -481,6 +592,7 @@ function detectRooms(
   openings: CadOpening[],
   t: number,
   blocks: CadBlock[],
+  labels: readonly RoomLabel[],
 ): CadRoom[] {
   const pts = [...walls.flatMap((w) => w.outer), ...segments.flat()];
   if (!pts.length) return [];
@@ -534,7 +646,11 @@ function detectRooms(
 
   // đánh nhãn từng vùng trống; vùng chạm biên là bên ngoài
   const patchOf = new Int32Array(nx * ny).fill(-1);
-  const rooms: { area: number; label: PlanPoint }[] = [];
+  const rooms: { area: number; label: PlanPoint; boundary: PlanPoint[] }[] = [];
+  const corner = (i: number, j: number): PlanPoint => [
+    x0 + i * cell,
+    y0 + j * cell,
+  ];
   const roomOfPatch = new Map<number, number>();
   let patchCount = 0;
   for (let start = 0; start < nx * ny; start++) {
@@ -580,7 +696,11 @@ function detectRooms(
       }
     }
     roomOfPatch.set(patch, rooms.length);
-    rooms.push({ area: Math.round(area * 100) / 100, label });
+    rooms.push({
+      area: Math.round(area * 100) / 100,
+      label,
+      boundary: outlineOf(cells, patch, patchOf, nx, corner),
+    });
   }
 
   const roomAt = ([x, y]: PlanPoint) => {
@@ -589,6 +709,47 @@ function detectRooms(
     if (i < 0 || j < 0 || i >= nx || j >= ny) return -1;
     return roomOfPatch.get(patchOf[j * nx + i]) ?? -1;
   };
+  /** Điểm nằm trong ô tường (đồ treo tường): lấy phòng của ô trống gần nhất, trong khoảng bề dày tường. */
+  const roomNear = (p: PlanPoint) => {
+    const found = roomAt(p);
+    const i = Math.floor((p[0] - x0) / cell);
+    const j = Math.floor((p[1] - y0) / cell);
+    if (found >= 0 || i < 0 || j < 0 || i >= nx || j >= ny) return found;
+    if (!blocked[j * nx + i]) return -1;
+    const reach = Math.ceil(t / cell) + 2;
+    let best = { room: -1, d: Infinity };
+    for (
+      let b = Math.max(0, j - reach);
+      b <= Math.min(ny - 1, j + reach);
+      b++
+    ) {
+      for (
+        let a = Math.max(0, i - reach);
+        a <= Math.min(nx - 1, i + reach);
+        a++
+      ) {
+        const room = roomOfPatch.get(patchOf[b * nx + a]) ?? -1;
+        const d = (a - i) ** 2 + (b - j) ** 2;
+        if (room >= 0 && d < best.d) best = { room, d };
+      }
+    }
+    return best.room;
+  };
+  for (const b of blocks) {
+    const r = roomNear([b.x, b.y]);
+    b.roomIndex = r >= 0 ? r : null;
+  }
+
+  const texts = rooms.map((): RoomLabel | null => null);
+  for (const l of labels) {
+    const r = roomAt(l.at);
+    if (r < 0) continue;
+    const dist = (q: RoomLabel) =>
+      (q.at[0] - rooms[r].label[0]) ** 2 + (q.at[1] - rooms[r].label[1]) ** 2;
+    const current = texts[r];
+    if (!current || dist(l) < dist(current)) texts[r] = l;
+  }
+
   const votes = rooms.map(() => new Map<number, number>());
   for (const b of blocks.filter((x) => x.layerKind === 'FURNITURE')) {
     const r = roomAt([b.x, b.y]);
@@ -596,9 +757,12 @@ function detectRooms(
     const kind = ROOM_KINDS.findIndex(([re]) => re.test(b.blockName));
     if (kind >= 0) votes[r].set(kind, (votes[r].get(kind) ?? 0) + 1);
   }
-  const names = votes.map((v) => {
+  const names = votes.map((v, r) => {
     const first = [...v.keys()].sort((a, b) => a - b)[0];
-    return first === undefined ? 'Phòng' : ROOM_KINDS[first][1];
+    return (
+      texts[r]?.name ??
+      (first === undefined ? UNNAMED_ROOM : ROOM_KINDS[first][1])
+    );
   });
   const total: Record<string, number> = {};
   const seen: Record<string, number> = {};
@@ -606,6 +770,12 @@ function detectRooms(
   return rooms.map((room, r) => {
     const n = names[r];
     const name = total[n] > 1 ? `${n} ${(seen[n] = (seen[n] ?? 0) + 1)}` : n;
-    return { name, area: room.area, label: room.label };
+    return {
+      name,
+      area: room.area,
+      label: room.label,
+      boundary: room.boundary,
+      hasName: n !== UNNAMED_ROOM,
+    };
   });
 }

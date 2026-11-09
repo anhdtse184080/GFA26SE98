@@ -28,13 +28,19 @@ export interface CadOpening {
   wallIndex: number | null;
 }
 
-/** Phòng tự nhận từ tường + cửa (không phải bảng `rooms`). */
+/** Phòng tự nhận từ tường + cửa; `roomId` nối với bảng `rooms` (gán lúc upload). */
 export interface CadRoom {
   name: string;
   /** m² */
   area: number;
   /** Điểm đặt nhãn, luôn nằm trong phòng. */
   label: PlanPoint;
+  /** Viền ngoài của phòng, mét (theo lưới, gộp cạnh thẳng hàng); version cũ không có. */
+  boundary?: PlanPoint[];
+  /** `false` = không có chữ ở layer TEXT và không có đồ để đặt tên. */
+  hasName: boolean;
+  /** Dòng `rooms` của phòng; `null` = vùng chưa đặt tên; version cũ không có. */
+  roomId?: string | null;
 }
 
 /** Phần bản vẽ không phải vật thể: lưu vào `design_versions.scene_json`. */
@@ -69,6 +75,8 @@ export interface CadBlock {
   rotationDeg: number;
   widthMm: number;
   depthMm: number;
+  /** Chỉ số trong `CadScene.rooms` của phòng chứa món; ngoài mọi phòng → `null`. */
+  roomIndex: number | null;
 }
 
 export interface CadDrawing {

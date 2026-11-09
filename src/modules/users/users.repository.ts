@@ -50,6 +50,8 @@ export interface DesignerSearchFilter {
   isAvailable?: boolean;
   /** Tìm trong email hoặc họ tên, không phân biệt hoa thường. */
   keyword?: string;
+  /** Loại các designer này khỏi kết quả. */
+  excludeIds?: readonly string[];
 }
 
 export interface UserSearchFilter {
@@ -158,6 +160,11 @@ export class UsersRepository {
     if (filter.keyword) {
       qb.andWhere('(u.email ILIKE :keyword OR u.fullName ILIKE :keyword)', {
         keyword: `%${escapeLike(filter.keyword)}%`,
+      });
+    }
+    if (filter.excludeIds?.length) {
+      qb.andWhere('u.id NOT IN (:...excludeIds)', {
+        excludeIds: [...filter.excludeIds],
       });
     }
     const [items, total] = await qb

@@ -1,0 +1,157 @@
+import { Injectable } from '@nestjs/common';
+import { In } from 'typeorm';
+import { isUniqueViolation } from '../../database/postgres/unique-violation.js';
+import { TransactionContext } from '../../database/transaction-context.js';
+import { ProjectMember } from './entities/project-member.entity.js';
+import { RoomAssignment } from './entities/room-assignment.entity.js';
+
+export type NewProjectMember = Pick<
+  ProjectMember,
+  'projectId' | 'designerId' | 'addedById'
+>;
+export type NewRoomAssignment = Pick<
+  RoomAssignment,
+  'projectId' | 'roomId' | 'designerId' | 'assignedById'
+>;
+
+/** `project_members` + `room_assignments`. */
+@Injectable()
+export class ProjectMembersRepository {
+  constructor(private readonly tx: TransactionContext) {}
+
+  private get members() {
+    return this.tx.manager.getRepository(ProjectMember);
+  }
+
+  private get assignments() {
+    return this.tx.manager.getRepository(RoomAssignment);
+  }
+
+  isMember(projectId: string, designerId: string): Promise<boolean> {
+    return this.members.existsBy({ projectId, designerId });
+  }
+
+  /** Kèm tên designer, người vào trước đứng trước. */
+  findMembers(projectId: string): Promise<ProjectMember[]> {
+    return this.members.find({
+      where: { projectId },
+      relations: { designer: { user: true } },
+      order: { createdAt: 'ASC', id: 'ASC' },
+    });
+  }
+
+  /** Các dự án (trong `projectIds`) mà designer là Member. */
+  async findMemberProjectIds(
+    designerId: string,
+    projectIds: readonly string[],
+  ): Promise<Set<string>> {
+    if (!projectIds.length) return new Set();
+    const rows = await this.members.find({
+      where: { designerId, projectId: In([...projectIds]) },
+    });
+    return new Set(rows.map((r) => r.projectId));
+  }
+
+  /** Đã là Member (`uq_project_members_project_id_designer_id`) → `null`. */
+  async addMember(member: NewProjectMember): Promise<ProjectMember | null> {
+    try {
+      return await this.members.save(this.members.create(member));
+    } catch (error) {
+      if (
+        isUniqueViolation(error, 'uq_project_members_project_id_designer_id')
+      ) {
+        return null;
+      }
+      throw error;
+    }
+  }
+
+  /** @returns có dòng nào bị xóa không. */
+  async removeMember(projectId: string, designerId: string): Promise<boolean> {
+    const result = await this.members.delete({ projectId, designerId });
+    return (result.affected ?? 0) > 0;
+  }
+
+  /** Kèm phòng và tên designer. */
+  findAssignments(projectId: string): Promise<RoomAssignment[]> {
+    return this.assignments.find({
+      where: { projectId },
+      relations: { room: true, designer: { user: true } },
+      order: { createdAt: 'ASC', id: 'ASC' },
+    });
+  }
+
+  async findAssignedRoomIds(
+    projectId: string,
+    designerId: string,
+  ): Promise<string[]> {
+    const rows = await this.assignments.find({
+      where: { projectId, designerId },
+    });
+    return rows.map((r) => r.roomId);
+  }
+
+  /** Phòng designer được giao trong các dự án `projectIds`, kèm thông tin phòng. */
+  findAssignmentsOfDesigner(
+    designerId: string,
+    projectIds: readonly string[],
+  ): Promise<RoomAssignment[]> {
+    if (!projectIds.length) return Promise.resolve([]);
+    return this.assignments.find({
+      where: { designerId, projectId: In([...projectIds]) },
+      relations: { room: true },
+      order: { createdAt: 'ASC', id: 'ASC' },
+    });
+  }
+
+  addAssignment(assignment: NewRoomAssignment): Promise<RoomAssignment> {
+    return this.assignments.save(this.assignments.create(assignment));
+  }
+
+  /** Bỏ quan hệ đã tải để `designer_id` lấy theo cột. */
+  saveAssignment(assignment: RoomAssignment): Promise<RoomAssignment> {
+    return this.assignments.save(
+      Object.assign(new RoomAssignment(), assignment, {
+        designer: undefined,
+        room: undefined,
+      }),
+    );
+  }
+
+  async removeAssignment(projectId: string, roomId: string): Promise<void> {
+    await this.assignments.delete({ projectId, roomId });
+  }
+
+  async removeAssignmentsOfDesigner(
+    projectId: string,
+    designerId: string,
+  ): Promise<void> {
+    await this.assignments.delete({ projectId, designerId });
+  }
+
+  /**
+   * Xóa nháp của designer trong dự án. Ghi bảng `room_edit_drafts` theo tên bảng (không import entity)
+   * vì module designs phụ thuộc projects, không được phụ thuộc ngược.
+   */
+  async removeDraftsOfDesigner(
+    projectId: string,
+    designerId: string,
+  ): Promise<void> {
+    await this.tx.manager.query(
+      `DELETE FROM room_edit_drafts
+       WHERE designer_id = $2
+         AND design_version_id IN (SELECT id FROM design_versions WHERE project_id = $1)`,
+      [projectId, designerId],
+    );
+  }
+
+  /** Xóa nháp của một phòng khi phòng đổi người phụ trách (ghi theo tên bảng, xem `removeDraftsOfDesigner`). */
+  async removeDraftsOfRoom(projectId: string, roomId: string): Promise<void> {
+    await this.tx.manager.query(
+      `DELETE FROM room_edit_drafts
+       WHERE room_id = $2
+         AND design_version_id IN (SELECT id FROM design_versions WHERE project_id = $1)`,
+      [projectId, roomId],
+    );
+  }
+}

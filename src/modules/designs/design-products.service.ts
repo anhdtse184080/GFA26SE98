@@ -22,6 +22,7 @@ import type { Project } from '../projects/entities/project.entity.js';
 import { ProjectsService } from '../projects/projects.service.js';
 import { CommentsRepository } from './comments.repository.js';
 import { DesignCommentsService } from './design-comments.service.js';
+import { DesignRoomsService } from './design-rooms.service.js';
 import {
   DesignVersionsRepository,
   type NewVersionAsset,
@@ -74,6 +75,8 @@ export interface SaveEditInput {
   chooseAllRemaining: boolean;
   /** Comment gốc OPEN đang hiện ở bản đang sửa (kể cả chuyển từ bản trước) đã xử lý trong lần lưu này. */
   addressedCommentIds: string[];
+  /** Nháp phòng READY của bản đang sửa, gộp vào version mới (thay đổi của Lead đè theo món). */
+  roomDraftIds: string[];
 }
 
 /** Món của một version khi so sánh: dữ liệu so + bản ghi gốc để trả về API. */
@@ -111,6 +114,7 @@ export class DesignProductsService {
     private readonly comments: CommentsRepository,
     private readonly designs: DesignsService,
     private readonly designComments: DesignCommentsService,
+    private readonly rooms: DesignRoomsService,
     private readonly projects: ProjectsService,
     private readonly products: ProductsService,
     private readonly uow: UnitOfWork,
@@ -242,11 +246,12 @@ export class DesignProductsService {
   /**
    * Designer lưu chỉnh sửa trên bản RENDER_3D hiện tại → version RENDER_3D `EDIT` mới (một transaction):
    * bản cha → SUPERSEDED, chép món + lựa chọn, áp đổi mẫu / overrides / "Choose all remaining",
-   * yêu cầu sửa đang mở của bản cha → RESOLVED, `addressedCommentIds` → ADDRESSED. Minor / Major và giới hạn Major
-   * tính riêng cho RENDER_3D.
-   * @throws ForbiddenError `NOT_PROJECT_DESIGNER`
-   * @throws BadRequestError `INVALID_ADDRESSED_COMMENTS`
-   * @throws BusinessRuleError `VERSION_NOT_EDITABLE` | `PROJECT_NOT_IN_PRODUCT_SELECTION` | `VERSION_NOT_CURRENT`
+   * yêu cầu sửa đang mở của bản cha → RESOLVED, `addressedCommentIds` → ADDRESSED, gộp nháp `roomDraftIds` rồi xóa,
+   * nháp còn lại chuyển sang version mới. Minor / Major và giới hạn Major tính riêng cho RENDER_3D.
+   * @throws ForbiddenError `NOT_PROJECT_DESIGNER` (chỉ Lead)
+   * @throws BadRequestError `INVALID_ADDRESSED_COMMENTS` | `INVALID_ROOM_DRAFTS`
+   * @throws ConflictError `VERSION_NOT_CURRENT`
+   * @throws BusinessRuleError `VERSION_NOT_EDITABLE` | `PROJECT_NOT_IN_PRODUCT_SELECTION` | `ROOM_DRAFT_NOT_READY`
    *   | `STAGE_ALREADY_APPROVED` | `REVISION_LIMIT_REACHED` | `ELEMENT_NOT_IN_VERSION` | `PRODUCT_NOT_AVAILABLE`
    *   | `PRODUCT_CATEGORY_MISMATCH` | `NO_CHANGES`
    */
@@ -280,14 +285,28 @@ export class DesignProductsService {
         RENDER,
       );
       this.designs.assertCanAddRevision(stage, input.revisionType);
+      if (stage.at(-1)?.id !== versionId) {
+        throw new ConflictError(
+          'VERSION_NOT_CURRENT',
+          'Chỉ lưu được trên version hiện tại của giai đoạn',
+          {
+            designVersionId: versionId,
+            currentVersionId: stage.at(-1)?.id ?? null,
+          },
+        );
+      }
       const parent = this.designs.currentOf(stage, versionId);
       await this.designComments.assertOpenRootsVisibleAt(
         input.addressedCommentIds,
         parent,
       );
+      const merged = await this.rooms.mergeDrafts(parent, input.roomDraftIds, {
+        selections: input.selections,
+        overrides: input.overrides,
+      });
       const elements = await this.versions.findElements(parent.id);
       const products = await this.products.findChoosable({
-        ids: input.selections.map((s) => s.productId),
+        ids: merged.selections.map((s) => s.productId),
         blockCodes: input.chooseAllRemaining
           ? [...new Set(elements.map((e) => e.blockName))]
           : [],
@@ -295,12 +314,13 @@ export class DesignProductsService {
       const choosable = products.map(toChoosable);
       const plan = ProductSelection.planEdit({
         elements: elements.map(toEditable),
-        selections: input.selections,
-        overrides: input.overrides,
+        selections: merged.selections,
+        overrides: merged.overrides,
         chooseAllRemaining: input.chooseAllRemaining,
         products: new Map(choosable.map((p) => [p.id, p])),
         productsByBlockCode: new Map(choosable.map((p) => [p.blockCode, p])),
         actorId: actor.id,
+        selectedByOf: merged.selectedByOf,
       });
       if (plan.changed === 0) {
         throw new BusinessRuleError(
@@ -337,6 +357,8 @@ export class DesignProductsService {
         input.addressedCommentIds,
         saved,
       );
+      await this.rooms.removeDrafts(merged.draftIds);
+      await this.rooms.carryForward(parent.id, saved);
       return saved.id;
     });
     return this.designs.getVersion(id, actor);

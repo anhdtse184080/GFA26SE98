@@ -1,6 +1,7 @@
 import {
   Body,
   Controller,
+  Delete,
   Get,
   HttpCode,
   HttpStatus,
@@ -15,23 +16,34 @@ import { ApiTags } from '@nestjs/swagger';
 import type { AuthUser } from '../../common/auth/auth-user.js';
 import { CurrentUser, Roles } from '../../common/auth/decorators.js';
 import {
+  AddProjectMemberDto,
   AssignDesignerDto,
   CreateProjectDto,
+  InvitableDesignersQueryDto,
   ListProjectsQueryDto,
   UpdateProjectDto,
+  UpdateRoomAssignmentsDto,
 } from './dto/projects.dto.js';
 import {
+  InvitableDesignerListResponseDto,
   ProjectDetailResponseDto,
+  ProjectMemberListResponseDto,
+  ProjectMemberResponseDto,
   ProjectPageResponseDto,
   ProjectResponseDto,
+  RoomAssignmentListResponseDto,
 } from './dto/projects.response.dto.js';
+import { ProjectTeamService } from './project-team.service.js';
 import { ProjectsService } from './projects.service.js';
 
 /** `/projects`. Supplier không có quyền nào (DB_CONTEXT §6 quy tắc 2). */
 @ApiTags('projects')
 @Controller('projects')
 export class ProjectsController {
-  constructor(private readonly projects: ProjectsService) {}
+  constructor(
+    private readonly projects: ProjectsService,
+    private readonly team: ProjectTeamService,
+  ) {}
 
   /** Danh sách dự án của tôi (Customer/Staff/Designer) hoặc tất cả (Admin); lọc theo trạng thái, từ khóa; có phân trang. */
   @Roles('ADMIN', 'STAFF', 'CUSTOMER', 'DESIGNER')
@@ -117,6 +129,87 @@ export class ProjectsController {
   ): Promise<ProjectResponseDto> {
     return ProjectResponseDto.from(
       await this.projects.kickOffDesign(id, actor),
+    );
+  }
+
+  /** Member của dự án (Lead ở field `designer` của dự án). */
+  @Roles('ADMIN', 'STAFF', 'CUSTOMER', 'DESIGNER')
+  @Get(':id/members')
+  async listMembers(
+    @Param('id', new ParseUUIDPipe()) id: string,
+    @CurrentUser() actor: AuthUser,
+  ): Promise<ProjectMemberListResponseDto> {
+    return ProjectMemberListResponseDto.from(
+      await this.team.listMembers(id, actor),
+    );
+  }
+
+  /**
+   * Lead tìm designer ACTIVE chưa thuộc đội để mời (`q`: tên hoặc email; sắp theo tên, tối đa 20).
+   * Không phải Lead → 403 NOT_PROJECT_DESIGNER; dự án đã kết thúc → 422 PROJECT_CLOSED.
+   */
+  @Roles('DESIGNER')
+  @Get(':id/invitable-designers')
+  async listInvitableDesigners(
+    @Param('id', new ParseUUIDPipe()) id: string,
+    @Query() query: InvitableDesignersQueryDto,
+    @CurrentUser() actor: AuthUser,
+  ): Promise<InvitableDesignerListResponseDto> {
+    return InvitableDesignerListResponseDto.from(
+      await this.team.listInvitableDesigners(id, actor, query.q),
+    );
+  }
+
+  /** Lead mời designer ACTIVE làm Member. Đã thuộc đội → 409 PROJECT_MEMBER_EXISTS; không phải Lead → 403 NOT_PROJECT_DESIGNER. */
+  @Roles('DESIGNER')
+  @Post(':id/members')
+  async addMember(
+    @Param('id', new ParseUUIDPipe()) id: string,
+    @Body() dto: AddProjectMemberDto,
+    @CurrentUser() actor: AuthUser,
+  ): Promise<ProjectMemberResponseDto> {
+    return ProjectMemberResponseDto.from(
+      await this.team.addMember(id, actor, dto.designerId),
+    );
+  }
+
+  /** Lead xóa Member, kèm phân công phòng và nháp chưa gộp của người đó. */
+  @Roles('DESIGNER')
+  @Delete(':id/members/:designerId')
+  @HttpCode(HttpStatus.NO_CONTENT)
+  async removeMember(
+    @Param('id', new ParseUUIDPipe()) id: string,
+    @Param('designerId', new ParseUUIDPipe()) designerId: string,
+    @CurrentUser() actor: AuthUser,
+  ): Promise<void> {
+    await this.team.removeMember(id, actor, designerId);
+  }
+
+  /** Phòng đã giao và người phụ trách. */
+  @Roles('ADMIN', 'STAFF', 'CUSTOMER', 'DESIGNER')
+  @Get(':id/room-assignments')
+  async listRoomAssignments(
+    @Param('id', new ParseUUIDPipe()) id: string,
+    @CurrentUser() actor: AuthUser,
+  ): Promise<RoomAssignmentListResponseDto> {
+    return RoomAssignmentListResponseDto.from(
+      await this.team.listRoomAssignments(id, actor),
+    );
+  }
+
+  /**
+   * Lead giao phòng cho Lead hoặc Member (`designerId` null = bỏ giao); phòng không liệt kê giữ nguyên.
+   * Phòng đổi người thì nháp của phòng bị xóa. 422 ROOM_NOT_IN_APARTMENT | DESIGNER_NOT_IN_PROJECT.
+   */
+  @Roles('DESIGNER')
+  @Put(':id/room-assignments')
+  async updateRoomAssignments(
+    @Param('id', new ParseUUIDPipe()) id: string,
+    @Body() dto: UpdateRoomAssignmentsDto,
+    @CurrentUser() actor: AuthUser,
+  ): Promise<RoomAssignmentListResponseDto> {
+    return RoomAssignmentListResponseDto.from(
+      await this.team.updateRoomAssignments(id, actor, dto.assignments),
     );
   }
 

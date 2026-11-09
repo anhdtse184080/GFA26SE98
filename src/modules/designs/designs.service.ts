@@ -380,15 +380,9 @@ export class DesignsService {
     await this.revisions.saveAll(pending);
   }
 
-  /** @throws ForbiddenError `NOT_PROJECT_DESIGNER` */
+  /** Chỉ Lead (Member bị chặn). @throws ForbiddenError `NOT_PROJECT_DESIGNER` */
   assertProjectDesigner(project: Project, actor: AuthUser): void {
-    if (actor.role !== 'DESIGNER' || project.designerId !== actor.id) {
-      throw new ForbiddenError(
-        'NOT_PROJECT_DESIGNER',
-        'Chỉ Designer được giao dự án mới thực hiện được thao tác này',
-        { projectId: project.id },
-      );
-    }
+    this.projects.assertProjectLead(project, actor);
   }
 
   /** @throws ForbiddenError `NOT_PROJECT_CUSTOMER` */
@@ -405,7 +399,7 @@ export class DesignsService {
   // ---------- Private ----------
 
   /**
-   * File bản vẽ gốc (DXF) chỉ cho Designer (đã qua `getAccessibleProject` = Designer được giao) và Admin.
+   * File bản vẽ gốc (DXF) chỉ cho Designer (đã qua `getAccessibleProject` = Lead hoặc Member) và Admin.
    * TODO(handover): mở cho CUSTOMER khi dự án COMPLETED và đợt cuối đã thanh toán (hồ sơ bàn giao).
    * @throws ForbiddenError `DOWNLOAD_FORBIDDEN`
    */

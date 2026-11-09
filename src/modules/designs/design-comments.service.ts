@@ -11,12 +11,14 @@ import { DesignVersionsRepository } from './design-versions.repository.js';
 import { DesignsService } from './designs.service.js';
 import { Comment, type PinPosition } from './entities/comment.entity.js';
 import { DesignElement } from './entities/design-element.entity.js';
-import type { DesignVersion } from './entities/design-version.entity.js';
+import { DesignVersion } from './entities/design-version.entity.js';
 
 export interface CommentThread {
   comment: Comment;
   /** Món ở version đang xem (tìm theo `(floor_id, dxf_handle)`); `null` = comment không theo món hoặc món đã bị xóa. */
   currentElement: DesignElement | null;
+  /** Phòng của comment: suy từ món, hoặc từ phòng chứa điểm ghim. */
+  roomId: string | null;
   replies: Comment[];
 }
 
@@ -73,11 +75,15 @@ export class DesignCommentsService {
     const replies = await this.comments.findReplies(roots.map((c) => c.id));
     const current = await this.elementsByKey(version.id);
     return {
-      threads: roots.map((comment) => ({
-        comment,
-        currentElement: this.elementAtVersion(comment, version.id, current),
-        replies: replies.filter((r) => r.parentCommentId === comment.id),
-      })),
+      threads: roots.map((comment) => {
+        const element = this.elementAtVersion(comment, version.id, current);
+        return {
+          comment,
+          currentElement: element,
+          roomId: this.roomIdOf(comment, element, version),
+          replies: replies.filter((r) => r.parentCommentId === comment.id),
+        };
+      }),
       labels: await this.designs.labelsOfStage(version),
     };
   }
@@ -156,12 +162,11 @@ export class DesignCommentsService {
   }
 
   /**
-   * Đổi trạng thái comment gốc (quy tắc 14): Designer ADDRESS (kèm version đã xử lý),
-   * khách ACCEPT → RESOLVED hoặc REOPEN ("Not yet", kèm câu trả lời) → OPEN.
+   * Đổi trạng thái comment gốc (quy tắc 14): Designer ADDRESS (ở bản hiện tại của giai đoạn, có thể chính là bản của
+   * comment; bỏ trống `addressedInVersionId` = bản hiện tại), khách ACCEPT → RESOLVED hoặc REOPEN ("Not yet", kèm câu trả lời) → OPEN.
    * @throws NotFoundError `COMMENT_NOT_FOUND` | `DESIGN_VERSION_NOT_FOUND`
    * @throws ForbiddenError `NOT_PROJECT_DESIGNER` | `NOT_PROJECT_CUSTOMER`
-   * @throws BusinessRuleError `INVALID_COMMENT_STATUS_TRANSITION` | `ADDRESSED_VERSION_REQUIRED`
-   *   | `INVALID_ADDRESSED_VERSION` | `REPLY_REQUIRED`
+   * @throws BusinessRuleError `INVALID_COMMENT_STATUS_TRANSITION` | `INVALID_ADDRESSED_VERSION` | `REPLY_REQUIRED`
    */
   async changeCommentStatus(
     commentId: string,
@@ -176,19 +181,10 @@ export class DesignCommentsService {
     switch (change.action) {
       case 'ADDRESS': {
         this.designs.assertProjectDesigner(project, actor);
-        if (change.addressedInVersionId === undefined) {
-          throw new BusinessRuleError(
-            'ADDRESSED_VERSION_REQUIRED',
-            'Cần chọn version đã xử lý comment (addressedInVersionId)',
-          );
-        }
-        const target = await this.versions.findById(
+        const target = await this.addressTargetOf(
+          version,
           change.addressedInVersionId,
         );
-        if (!target) {
-          throw this.invalidAddressedVersion(change.addressedInVersionId);
-        }
-        this.assertAddressableIn(version, target);
         comment.markAddressed(target.id);
         await this.comments.save(comment);
         break;
@@ -241,19 +237,7 @@ export class DesignCommentsService {
     version: DesignVersion,
   ): Promise<void> {
     const ids = [...new Set(commentIds)];
-    if (!ids.length) return;
-    const valid = new Set(
-      (await this.comments.findByIds(ids))
-        .filter(
-          (c) =>
-            c.isRoot() &&
-            c.status === 'OPEN' &&
-            c.designVersion?.projectId === version.projectId &&
-            c.designVersion.versionType === version.versionType &&
-            c.designVersion.versionNo <= version.versionNo,
-        )
-        .map((c) => c.id),
-    );
+    const valid = new Set(await this.openRootIdsVisibleAt(ids, version));
     const invalidCommentIds = ids.filter((id) => !valid.has(id));
     if (invalidCommentIds.length) {
       throw new BadRequestError(
@@ -262,6 +246,25 @@ export class DesignCommentsService {
         { invalidCommentIds },
       );
     }
+  }
+
+  /** Trong `commentIds`, các comment gốc OPEN đang hiện ở `version`. */
+  async openRootIdsVisibleAt(
+    commentIds: readonly string[],
+    version: DesignVersion,
+  ): Promise<string[]> {
+    const ids = [...new Set(commentIds)];
+    if (!ids.length) return [];
+    return (await this.comments.findByIds(ids))
+      .filter(
+        (c) =>
+          c.isRoot() &&
+          c.status === 'OPEN' &&
+          c.designVersion?.projectId === version.projectId &&
+          c.designVersion.versionType === version.versionType &&
+          c.designVersion.versionNo <= version.versionNo,
+      )
+      .map((c) => c.id);
   }
 
   /**
@@ -289,6 +292,35 @@ export class DesignCommentsService {
   }
 
   // ---------- Private ----------
+
+  /**
+   * Version ghi nhận ADDRESS: bản hiện tại (mới nhất, chưa SUPERSEDED / APPROVED) trong giai đoạn của comment, nên luôn
+   * cùng dự án, cùng giai đoạn và không cũ hơn bản của comment. `requestedId` bỏ trống = bản hiện tại.
+   * @throws BusinessRuleError `INVALID_ADDRESSED_VERSION`
+   */
+  private async addressTargetOf(
+    commentVersion: DesignVersion,
+    requestedId?: string,
+  ): Promise<DesignVersion> {
+    const latest = (
+      await this.versions.findByStage(
+        commentVersion.projectId,
+        commentVersion.versionType,
+      )
+    ).at(-1);
+    const current = latest?.isAwaitingReview() ? latest : null;
+    if (!current || (requestedId !== undefined && requestedId !== current.id)) {
+      throw new BusinessRuleError(
+        'INVALID_ADDRESSED_VERSION',
+        'Version đã xử lý phải là bản hiện tại của giai đoạn',
+        {
+          addressedInVersionId: requestedId ?? null,
+          currentVersionId: current?.id ?? null,
+        },
+      );
+    }
+    return current;
+  }
 
   /**
    * Comment viết ở `commentVersion` được đánh dấu "đã xử lý ở" `target`: cùng dự án, cùng giai đoạn, mới hơn.
@@ -412,6 +444,22 @@ export class DesignCommentsService {
     return key ? (current.get(key) ?? null) : null;
   }
 
+  /** Phòng của comment nhìn từ `version`: theo món, không thì theo điểm ghim; comment chung → `null`. */
+  private roomIdOf(
+    comment: Comment,
+    currentElement: DesignElement | null,
+    version: DesignVersion,
+  ): string | null {
+    const element = currentElement ?? comment.designElement ?? null;
+    if (element) return element.roomId;
+    return comment.pinPosition && comment.floorId
+      ? DesignVersion.roomIdAt(version.sceneJson, comment.floorId, [
+          comment.pinPosition.x,
+          comment.pinPosition.y,
+        ])
+      : null;
+  }
+
   /** Một comment (gốc kèm các câu trả lời, hoặc một câu trả lời), nhìn từ `version`. */
   private async threadOf(
     commentId: string,
@@ -420,11 +468,13 @@ export class DesignCommentsService {
     const comment = await this.comments.findDetailById(commentId);
     if (!comment) throw this.commentNotFound(commentId);
     const current = await this.elementsByKey(version.id);
+    const element = this.elementAtVersion(comment, version.id, current);
     return {
       threads: [
         {
           comment,
-          currentElement: this.elementAtVersion(comment, version.id, current),
+          currentElement: element,
+          roomId: this.roomIdOf(comment, element, version),
           replies: comment.isRoot()
             ? await this.comments.findReplies([comment.id])
             : [],

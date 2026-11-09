@@ -307,6 +307,11 @@ export class ProductsService {
     return this.products.findChoosableByCategory(categoryId, page);
   }
 
+  /** Sản phẩm theo id, kể cả đã ngừng bán (hiển thị lại lựa chọn cũ); kèm supplier. */
+  findByIdsWithSupplier(ids: readonly string[]): Promise<Product[]> {
+    return this.products.findByIdsWithSupplier(ids);
+  }
+
   /** Sản phẩm chọn được theo id / `block_code`; không có hoặc đang ngừng bán → không có trong kết quả. */
   findChoosable(filter: {
     ids?: readonly string[];

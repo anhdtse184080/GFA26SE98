@@ -59,6 +59,15 @@ export class ProductsRepository {
     });
   }
 
+  /** Sản phẩm theo id, kể cả đã ngừng bán; kèm supplier. */
+  findByIdsWithSupplier(ids: readonly string[]): Promise<Product[]> {
+    if (!ids.length) return Promise.resolve([]);
+    return this.repo.find({
+      where: { id: In([...ids]) },
+      relations: { supplier: true },
+    });
+  }
+
   /** Sản phẩm chọn được (ACTIVE, supplier đang hợp tác) của một danh mục, rẻ trước; kèm supplier. */
   async findChoosableByCategory(
     categoryId: string,

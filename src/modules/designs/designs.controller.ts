@@ -8,6 +8,7 @@ import {
   ParseUUIDPipe,
   Patch,
   Post,
+  Put,
   Query,
   StreamableFile,
   UploadedFiles,
@@ -23,6 +24,7 @@ import {
 import type { ProductFile } from '../products/products.service.js';
 import { DesignCommentsService } from './design-comments.service.js';
 import { DesignProductsService } from './design-products.service.js';
+import { DesignRoomsService } from './design-rooms.service.js';
 import {
   DesignUploadsService,
   invalidDxfFile,
@@ -39,7 +41,9 @@ import {
   ListDesignVersionsQueryDto,
   ProductOptionsQueryDto,
   SaveDesignEditDto,
+  SaveRoomDraftDto,
   UpdateCommentStatusDto,
+  UpdateRoomDraftStatusDto,
   UploadDesignVersionDto,
 } from './dto/designs.dto.js';
 import {
@@ -49,6 +53,8 @@ import {
   DesignVersionListResponseDto,
   ProductOptionPageResponseDto,
   RevisionRequestResponseDto,
+  RoomDraftListResponseDto,
+  RoomDraftResponseDto,
   VersionComparisonResponseDto,
 } from './dto/designs.response.dto.js';
 
@@ -97,6 +103,7 @@ export class DesignsController {
     private readonly designUploads: DesignUploadsService,
     private readonly designComments: DesignCommentsService,
     private readonly designProducts: DesignProductsService,
+    private readonly designRooms: DesignRoomsService,
   ) {}
 
   /**
@@ -237,7 +244,60 @@ export class DesignsController {
         overrides: dto.overrides ?? [],
         chooseAllRemaining: dto.chooseAllRemaining ?? false,
         addressedCommentIds: dto.addressedCommentIds ?? [],
+        roomDraftIds: dto.roomDraftIds ?? [],
       }),
+    );
+  }
+
+  // ---------- Nháp theo phòng ----------
+
+  /**
+   * Lead thấy mọi nháp của version, Member chỉ thấy nháp của mình; kèm `droppedChanges`. Mỗi thay đổi đổi sản phẩm và
+   * mỗi dòng `droppedChanges` có `product` (sản phẩm ngừng bán vẫn trả, `available: false`).
+   */
+  @Roles('DESIGNER')
+  @Get('design-versions/:id/room-drafts')
+  async listRoomDrafts(
+    @Param('id', new ParseUUIDPipe()) id: string,
+    @CurrentUser() actor: AuthUser,
+  ): Promise<RoomDraftListResponseDto> {
+    return RoomDraftListResponseDto.from(
+      await this.designRooms.listDrafts(id, actor),
+    );
+  }
+
+  /**
+   * Người được giao phòng lưu (thay toàn bộ) nháp của phòng, về DRAFT. Món ngoài phòng / phòng không được giao → 403
+   * ROOM_NOT_ASSIGNED. Version không phải bản mới nhất → 409 VERSION_NOT_CURRENT.
+   */
+  @Roles('DESIGNER')
+  @Put('design-versions/:id/room-drafts/:roomId')
+  async saveRoomDraft(
+    @Param('id', new ParseUUIDPipe()) id: string,
+    @Param('roomId', new ParseUUIDPipe()) roomId: string,
+    @Body() dto: SaveRoomDraftDto,
+    @CurrentUser() actor: AuthUser,
+  ): Promise<RoomDraftResponseDto> {
+    return RoomDraftResponseDto.from(
+      await this.designRooms.saveDraft(id, roomId, actor, {
+        selections: dto.selections ?? [],
+        overrides: dto.overrides ?? [],
+        addressedCommentIds: dto.addressedCommentIds ?? [],
+      }),
+    );
+  }
+
+  /** Chủ nháp đánh dấu READY để Lead gộp. Chưa có nháp → 404; nháp rỗng → 422 ROOM_DRAFT_EMPTY. */
+  @Roles('DESIGNER')
+  @Patch('design-versions/:id/room-drafts/:roomId')
+  async markRoomDraftReady(
+    @Param('id', new ParseUUIDPipe()) id: string,
+    @Param('roomId', new ParseUUIDPipe()) roomId: string,
+    @Body() _dto: UpdateRoomDraftStatusDto,
+    @CurrentUser() actor: AuthUser,
+  ): Promise<RoomDraftResponseDto> {
+    return RoomDraftResponseDto.from(
+      await this.designRooms.markDraftReady(id, roomId, actor),
     );
   }
 
@@ -347,7 +407,7 @@ export class DesignsController {
   }
 
   /**
-   * Đổi trạng thái comment gốc: `ADDRESS` (Designer, kèm `addressedInVersionId`), `ACCEPT` / `REOPEN` (khách;
+   * Đổi trạng thái comment gốc: `ADDRESS` (Designer, ở bản hiện tại; `addressedInVersionId` bỏ trống = bản hiện tại, bản khác → 422 INVALID_ADDRESSED_VERSION), `ACCEPT` / `REOPEN` (khách;
    * REOPEN kèm `reply`). Sai chuyển trạng thái → 422 INVALID_COMMENT_STATUS_TRANSITION.
    */
   @Roles('CUSTOMER', 'DESIGNER')

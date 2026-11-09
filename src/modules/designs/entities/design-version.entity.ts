@@ -10,7 +10,7 @@ import {
   Unique,
 } from 'typeorm';
 import { BusinessRuleError } from '../../../common/errors/index.js';
-import type { CadScene } from '../../../common/ports/cad-files.js';
+import type { CadScene, PlanPoint } from '../../../common/ports/cad-files.js';
 import { sqlIn } from '../../../database/postgres/sql-check.js';
 import { PaymentMilestone } from '../../contracts/entities/payment-milestone.entity.js';
 import { Project } from '../../projects/entities/project.entity.js';
@@ -259,6 +259,31 @@ export class DesignVersion {
     floorId: string,
   ): CadScene | null {
     return sceneJson?.floors.find((f) => f.floorId === floorId)?.scene ?? null;
+  }
+
+  /** Điểm trong vòng kín (chẵn-lẻ). */
+  static pointInLoop([x, y]: PlanPoint, loop: readonly PlanPoint[]): boolean {
+    let inside = false;
+    for (let i = 0, j = loop.length - 1; i < loop.length; j = i++) {
+      const [xi, yi] = loop[i];
+      const [xj, yj] = loop[j];
+      if (yi > y !== yj > y && x < ((xj - xi) * (y - yi)) / (yj - yi) + xi) {
+        inside = !inside;
+      }
+    }
+    return inside;
+  }
+
+  /** `rooms.id` của phòng chứa điểm trên một tầng; ngoài mọi phòng, hoặc version cũ chưa có `boundary` → `null`. */
+  static roomIdAt(
+    sceneJson: SceneJson | null,
+    floorId: string,
+    point: PlanPoint,
+  ): string | null {
+    const room = DesignVersion.sceneOf(sceneJson, floorId)?.rooms.find(
+      (r) => r.boundary?.length && DesignVersion.pointInLoop(point, r.boundary),
+    );
+    return room?.roomId ?? null;
   }
 
   /**

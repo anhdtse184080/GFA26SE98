@@ -30,6 +30,7 @@ import { ProductsService } from '../products/products.service.js';
 import type { Project } from '../projects/entities/project.entity.js';
 import { ProjectsService } from '../projects/projects.service.js';
 import { DesignCommentsService } from './design-comments.service.js';
+import { DesignRoomsService } from './design-rooms.service.js';
 import {
   DesignVersionsRepository,
   type NewVersionAsset,
@@ -128,6 +129,7 @@ export class DesignUploadsService {
     private readonly versions: DesignVersionsRepository,
     private readonly designs: DesignsService,
     private readonly comments: DesignCommentsService,
+    private readonly rooms: DesignRoomsService,
     private readonly apartments: ApartmentsService,
     private readonly projects: ProjectsService,
     private readonly catalog: CatalogService,
@@ -391,25 +393,43 @@ export class DesignUploadsService {
       await this.versions.saveStatuses([parent]);
     }
 
-    const newScenes: FloorScene[] = drawings.map((d) => ({
-      floorId: floorOf(d).id,
-      scene: {
-        ...d.drawing.scene,
-        warnings: [...d.drawing.scene.warnings, ...d.categoryWarnings],
-      },
-    }));
-    const keptFloorIds = new Set(plan.keptFloors.map((f) => f.floorId));
-    const elements: NewVersionElement[] = [
-      ...plan.keptElements.map((e) => copyElement(e)),
-      ...drawings.flatMap((d) =>
-        this.toElements(
+    const newScenes: FloorScene[] = [];
+    const newElements: NewVersionElement[] = [];
+    for (const d of drawings) {
+      const floorId = floorOf(d).id;
+      const attached = await this.rooms.attachRooms(
+        project.apartmentId,
+        floorId,
+        d.drawing,
+        DesignVersion.sceneOf(parent?.sceneJson ?? null, floorId)?.rooms ?? [],
+      );
+      newScenes.push({
+        floorId,
+        scene: {
+          ...d.drawing.scene,
+          rooms: attached.rooms,
+          warnings: [
+            ...d.drawing.scene.warnings,
+            ...d.categoryWarnings,
+            ...attached.warnings,
+          ],
+        },
+      });
+      newElements.push(
+        ...this.toElements(
           d.drawing.blocks,
-          floorOf(d).id,
+          floorId,
           d.categories,
           previous,
           versionType === RENDER,
+          attached.roomIds,
         ),
-      ),
+      );
+    }
+    const keptFloorIds = new Set(plan.keptFloors.map((f) => f.floorId));
+    const elements: NewVersionElement[] = [
+      ...plan.keptElements.map((e) => copyElement(e)),
+      ...newElements,
     ];
     const assets: NewVersionAsset[] = [
       ...(parent
@@ -465,6 +485,7 @@ export class DesignUploadsService {
       await this.designs.resolvePendingRevisions(parent.id, saved.id, now);
     }
     await this.comments.markAddressedIn(input.addressedCommentIds, saved);
+    if (parent) await this.rooms.carryForward(parent.id, saved);
     return saved.id;
   }
 
@@ -518,6 +539,7 @@ export class DesignUploadsService {
     categoryOf: Map<string, string | null>,
     previous: Map<string, DesignElement>,
     keepSelections: boolean,
+    roomIds: readonly (string | null)[],
   ): NewVersionElement[] {
     const seen = new Set<string>();
     return blocks.map((b) => {
@@ -540,7 +562,7 @@ export class DesignUploadsService {
       const positive = (mm: number) => (mm > 0 ? mm : null);
       return {
         floorId,
-        roomId: null,
+        roomId: b.roomIndex === null ? null : roomIds[b.roomIndex],
         categoryId,
         name: b.blockName.slice(0, 150),
         elementType: ELEMENT_TYPE_BY_LAYER[b.layerKind],

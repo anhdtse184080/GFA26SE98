@@ -1,5 +1,7 @@
-import { Transform } from 'class-transformer';
+import { Transform, Type } from 'class-transformer';
 import {
+  ArrayMaxSize,
+  IsArray,
   IsIn,
   IsInt,
   IsNotEmpty,
@@ -11,6 +13,8 @@ import {
   Max,
   MaxLength,
   Min,
+  ValidateIf,
+  ValidateNested,
 } from 'class-validator';
 import { PaginationQueryDto } from '../../../common/pagination/pagination-query.dto.js';
 import { IsOptionalNotNull } from '../../../common/validation/optional.js';
@@ -106,6 +110,40 @@ export class AssignDesignerDto {
   /** `user_id` của designer (ACTIVE, đang nhận dự án) */
   @IsUUID()
   designerId: string;
+}
+
+export class InvitableDesignersQueryDto {
+  /** Tìm theo tên hoặc email, không phân biệt hoa thường */
+  @IsOptional()
+  @Transform(trim)
+  @IsString()
+  @MaxLength(100)
+  q?: string;
+}
+
+export class AddProjectMemberDto {
+  /** `user_id` của designer (ACTIVE) */
+  @IsUUID()
+  designerId: string;
+}
+
+export class RoomAssignmentItemDto {
+  @IsUUID()
+  roomId: string;
+
+  /** `user_id` của Lead hoặc Member; null = bỏ giao */
+  @ValidateIf((o: RoomAssignmentItemDto) => o.designerId !== null)
+  @IsUUID()
+  designerId: string | null;
+}
+
+/** Chỉ các phòng được liệt kê thay đổi. */
+export class UpdateRoomAssignmentsDto {
+  @IsArray()
+  @ArrayMaxSize(200)
+  @ValidateNested({ each: true })
+  @Type(() => RoomAssignmentItemDto)
+  assignments: RoomAssignmentItemDto[];
 }
 
 export class UpdateProjectDto {

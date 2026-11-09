@@ -38,7 +38,6 @@ export type NewFloor = Pick<
 export interface ApartmentProjectRef {
   id: string;
   staffId: string;
-  designerId: string | null;
   status: string;
 }
 
@@ -143,11 +142,27 @@ export class ApartmentsRepository {
       .createQueryBuilder()
       .select('p.id', 'id')
       .addSelect('p.staff_id', 'staffId')
-      .addSelect('p.designer_id', 'designerId')
       .addSelect('p.status', 'status')
       .from('projects', 'p')
       .where('p.apartment_id = :apartmentId', { apartmentId })
       .getRawMany<ApartmentProjectRef>();
+  }
+
+  /** Designer là Lead hoặc Member của một dự án trên căn (đọc theo tên bảng, xem `findProjectRefs`). */
+  async isDesignerOnApartment(
+    apartmentId: string,
+    designerId: string,
+  ): Promise<boolean> {
+    const rows: unknown[] = await this.tx.manager.query(
+      `SELECT 1 FROM projects p
+       WHERE p.apartment_id = $1
+         AND (p.designer_id = $2 OR EXISTS (
+           SELECT 1 FROM project_members pm WHERE pm.project_id = p.id AND pm.designer_id = $2
+         ))
+       LIMIT 1`,
+      [apartmentId, designerId],
+    );
+    return rows.length > 0;
   }
 
   findRooms(apartmentId: string): Promise<Room[]> {
@@ -155,6 +170,17 @@ export class ApartmentsRepository {
       where: { apartmentId },
       order: { name: 'ASC', id: 'ASC' },
     });
+  }
+
+  findFloorRooms(apartmentId: string, floorId: string): Promise<Room[]> {
+    return this.roomRepo.find({
+      where: { apartmentId, floorId },
+      order: { name: 'ASC', id: 'ASC' },
+    });
+  }
+
+  saveRoom(room: Room): Promise<Room> {
+    return this.roomRepo.save(room);
   }
 
   /** Đọc lại sau khi lưu để `area` có đúng định dạng NUMERIC(8,2). */

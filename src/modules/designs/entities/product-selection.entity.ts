@@ -57,6 +57,8 @@ export interface EditInput {
   products: ReadonlyMap<string, ChoosableProduct>;
   productsByBlockCode: ReadonlyMap<string, ChoosableProduct>;
   actorId: string;
+  /** Món đổi mẫu theo nháp của Member → người chọn; món khác ghi `actorId`. */
+  selectedByOf?: ReadonlyMap<string, string>;
 }
 
 export interface PlannedElement {
@@ -252,7 +254,10 @@ export class ProductSelection {
       let selection = source.selection;
       const pick = chosen.get(source.id);
       if (pick && pick.id !== selection?.productId) {
-        selection = ProductSelection.choose(pick, input.actorId);
+        selection = ProductSelection.choose(
+          pick,
+          input.selectedByOf?.get(source.id) ?? input.actorId,
+        );
       } else if (!selection && input.chooseAllRemaining && source.categoryId) {
         const same = input.productsByBlockCode.get(source.blockName);
         if (same && same.categoryId === source.categoryId) {

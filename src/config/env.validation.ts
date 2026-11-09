@@ -90,6 +90,13 @@ export class EnvironmentVariables {
   SEED_DESIGNER_PASSWORD: string = 'Demo@12345';
 
   @IsEmail()
+  SEED_DESIGNER2_EMAIL: string = 'designer2@fa26se095.local';
+
+  @IsString()
+  @MinLength(8)
+  SEED_DESIGNER2_PASSWORD: string = 'Demo@12345';
+
+  @IsEmail()
   SEED_SUPPLIER_EMAIL: string = 'supplier@fa26se095.local';
 
   @IsString()

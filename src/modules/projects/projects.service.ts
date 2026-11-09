@@ -15,15 +15,19 @@ import type {
 } from '../../common/pagination/paginated.js';
 import { CLOCK, type Clock } from '../../common/ports/clock.js';
 import type { EnvironmentVariables } from '../../config/env.validation.js';
+import { UnitOfWork } from '../../database/unit-of-work.js';
 import { ApartmentsService } from '../apartments/apartments.service.js';
 import type { Apartment } from '../apartments/entities/apartment.entity.js';
+import type { Room } from '../apartments/entities/room.entity.js';
 import { DesignStylesService } from '../design-styles/design-styles.service.js';
 import { UsersService } from '../users/users.service.js';
+import type { ProjectMember } from './entities/project-member.entity.js';
 import type {
   Project,
   ProjectPatch,
   ProjectStatus,
 } from './entities/project.entity.js';
+import { ProjectMembersRepository } from './project-members.repository.js';
 import { ProjectsRepository } from './projects.repository.js';
 
 const CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
@@ -62,10 +66,34 @@ export interface ListProjectsInput extends PageRequest {
   keyword?: string;
 }
 
+/** Vai của designer trong dự án: Lead = `projects.designer_id`, Member = `project_members`. */
+export type ProjectRole = 'LEAD' | 'MEMBER';
+
+export interface ProjectAccess {
+  isLead: boolean;
+  isMember: boolean;
+  /** Các phòng actor được giao. */
+  roomIds: string[];
+}
+
 export interface ProjectDetail {
   project: Project;
   /** Kèm `owner` và `rooms`. */
   apartment: Apartment;
+  /** Kèm `designer.user`. */
+  members: ProjectMember[];
+  myProjectRole: ProjectRole | null;
+}
+
+export interface ProjectListItem {
+  project: Project;
+  myProjectRole: ProjectRole | null;
+  myRooms: Room[];
+}
+
+function roleOf(access: ProjectAccess): ProjectRole | null {
+  if (access.isLead) return 'LEAD';
+  return access.isMember ? 'MEMBER' : null;
 }
 
 /**
@@ -78,9 +106,11 @@ export class ProjectsService {
 
   constructor(
     private readonly projects: ProjectsRepository,
+    private readonly members: ProjectMembersRepository,
     private readonly apartments: ApartmentsService,
     private readonly users: UsersService,
     private readonly styles: DesignStylesService,
+    private readonly uow: UnitOfWork,
     @Inject(CLOCK) private readonly clock: Clock,
     config: ConfigService<EnvironmentVariables, true>,
   ) {
@@ -92,8 +122,11 @@ export class ProjectsService {
   // ---------- Đọc ----------
 
   /** Mỗi role chỉ thấy dự án của mình: Customer, Staff phụ trách, Designer được giao; Admin thấy tất cả. */
-  list(actor: AuthUser, input: ListProjectsInput): Promise<Paginated<Project>> {
-    return this.projects.search(
+  async list(
+    actor: AuthUser,
+    input: ListProjectsInput,
+  ): Promise<Paginated<ProjectListItem>> {
+    const page = await this.projects.search(
       {
         ...this.scopeOf(actor),
         status: input.status,
@@ -101,13 +134,39 @@ export class ProjectsService {
       },
       { page: input.page, limit: input.limit },
     );
+    const ids = page.items.map((p) => p.id);
+    const isDesigner = actor.role === 'DESIGNER';
+    const memberOf = isDesigner
+      ? await this.members.findMemberProjectIds(actor.id, ids)
+      : new Set<string>();
+    const assignments = isDesigner
+      ? await this.members.findAssignmentsOfDesigner(actor.id, ids)
+      : [];
+    return {
+      ...page,
+      items: page.items.map((project) => ({
+        project,
+        myProjectRole: this.isProjectLead(project, actor)
+          ? 'LEAD'
+          : memberOf.has(project.id)
+            ? 'MEMBER'
+            : null,
+        myRooms: assignments.flatMap((a) =>
+          a.projectId === project.id && a.room ? [a.room] : [],
+        ),
+      })),
+    };
   }
 
   /** @throws NotFoundError `PROJECT_NOT_FOUND` */
   async getDetail(id: string, actor: AuthUser): Promise<ProjectDetail> {
     const project = await this.getAccessibleProject(id, actor);
     const apartment = await this.apartments.getWithRooms(project.apartmentId);
-    return { project, apartment };
+    const [members, access] = await Promise.all([
+      this.members.findMembers(id),
+      this.getProjectAccess(project, actor),
+    ]);
+    return { project, apartment, members, myProjectRole: roleOf(access) };
   }
 
   // ---------- Ghi ----------
@@ -198,8 +257,15 @@ export class ProjectsService {
   ): Promise<Project> {
     const project = await this.getManagedProject(id, actor);
     const designer = await this.users.getAssignableDesigner(designerId);
-    project.assignDesigner(designer.id, this.clock.now());
-    await this.projects.save(project);
+    const previousLead = project.designerId;
+    await this.uow.run(async () => {
+      project.assignDesigner(designer.id, this.clock.now());
+      await this.projects.save(project);
+      if (previousLead === designer.id) return;
+      // Member được lên Lead giữ phòng đã giao; Lead cũ rời dự án, phân công và nháp của họ không còn hiệu lực.
+      await this.members.removeMember(id, designer.id);
+      if (previousLead) await this.removeDesignerWork(id, previousLead);
+    });
     return this.getProjectOrThrow(id);
   }
 
@@ -226,14 +292,63 @@ export class ProjectsService {
 
   // ---------- Dùng chung với module khác ----------
 
+  /** Xóa phân công phòng và nháp chưa gộp của designer rời đội thiết kế (gọi trong transaction). */
+  async removeDesignerWork(id: string, designerId: string): Promise<void> {
+    await this.members.removeDraftsOfDesigner(id, designerId);
+    await this.members.removeAssignmentsOfDesigner(id, designerId);
+  }
+
   /**
    * Quyền xem dự án (DB_CONTEXT §6 quy tắc 2): Admin mọi dự án; Staff `staff_id`; Customer `customer_id`;
-   * Designer `designer_id`. Supplier và mọi trường hợp khác → 404 (không lộ dự án tồn tại).
+   * Designer là Lead hoặc Member. Supplier và mọi trường hợp khác → 404 (không lộ dự án tồn tại).
    * @throws NotFoundError `PROJECT_NOT_FOUND`
    */
   async getAccessibleProject(id: string, actor: AuthUser): Promise<Project> {
     const project = await this.getProjectOrThrow(id);
-    if (!this.canView(project, actor)) throw this.projectNotFound(id);
+    if (!(await this.canView(project, actor))) throw this.projectNotFound(id);
+    return project;
+  }
+
+  /** Actor là Lead của dự án (`projects.designer_id`). */
+  isProjectLead(project: Project, actor: AuthUser): boolean {
+    return actor.role === 'DESIGNER' && project.designerId === actor.id;
+  }
+
+  /** Vai của actor trong đội thiết kế và các phòng được giao; không phải designer của dự án → không có quyền nào. */
+  async getProjectAccess(
+    project: Project,
+    actor: AuthUser,
+  ): Promise<ProjectAccess> {
+    if (actor.role !== 'DESIGNER') {
+      return { isLead: false, isMember: false, roomIds: [] };
+    }
+    const isLead = this.isProjectLead(project, actor);
+    const [isMember, roomIds] = await Promise.all([
+      isLead ? false : this.members.isMember(project.id, actor.id),
+      this.members.findAssignedRoomIds(project.id, actor.id),
+    ]);
+    return { isLead, isMember, roomIds };
+  }
+
+  /** @throws ForbiddenError `NOT_PROJECT_DESIGNER` (Member cũng bị chặn) */
+  assertProjectLead(project: Project, actor: AuthUser): void {
+    if (!this.isProjectLead(project, actor)) {
+      throw new ForbiddenError(
+        'NOT_PROJECT_DESIGNER',
+        'Chỉ Designer chính (Lead) của dự án mới thực hiện được thao tác này',
+        { projectId: project.id },
+      );
+    }
+  }
+
+  /**
+   * Dự án actor là Lead. Khác `getAccessibleProject`: designer ngoài dự án cũng nhận 403, không phải 404.
+   * @throws NotFoundError `PROJECT_NOT_FOUND`
+   * @throws ForbiddenError `NOT_PROJECT_DESIGNER`
+   */
+  async getLedProject(id: string, actor: AuthUser): Promise<Project> {
+    const project = await this.getProjectOrThrow(id);
+    this.assertProjectLead(project, actor);
     return project;
   }
 
@@ -296,7 +411,7 @@ export class ProjectsService {
     });
   }
 
-  private canView(project: Project, actor: AuthUser): boolean {
+  private async canView(project: Project, actor: AuthUser): Promise<boolean> {
     switch (actor.role) {
       case 'ADMIN':
         return true;
@@ -305,7 +420,10 @@ export class ProjectsService {
       case 'CUSTOMER':
         return project.customerId === actor.id;
       case 'DESIGNER':
-        return project.designerId === actor.id;
+        return (
+          this.isProjectLead(project, actor) ||
+          this.members.isMember(project.id, actor.id)
+        );
       default:
         return false;
     }
@@ -315,7 +433,7 @@ export class ProjectsService {
   private scopeOf(actor: AuthUser): {
     customerId?: string;
     staffId?: string;
-    designerId?: string;
+    designerOrMemberId?: string;
   } {
     switch (actor.role) {
       case 'ADMIN':
@@ -325,7 +443,7 @@ export class ProjectsService {
       case 'CUSTOMER':
         return { customerId: actor.id };
       case 'DESIGNER':
-        return { designerId: actor.id };
+        return { designerOrMemberId: actor.id };
       default:
         return { customerId: NO_MATCH_ID };
     }

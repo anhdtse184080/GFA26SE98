@@ -174,6 +174,17 @@ export class Project {
   @Column({ name: 'completed_at', type: 'timestamptz', nullable: true })
   completedAt: Date | null;
 
+  /** @throws BusinessRuleError `PROJECT_CLOSED` (dự án COMPLETED / CANCELLED) */
+  assertNotClosed(): void {
+    if (this.status === 'COMPLETED' || this.status === 'CANCELLED') {
+      throw new BusinessRuleError(
+        'PROJECT_CLOSED',
+        'Dự án đã kết thúc, không thay đổi được đội thiết kế và bản nháp',
+        { status: this.status },
+      );
+    }
+  }
+
   /** `undefined` = giữ nguyên, `null` = xóa (cột nullable). Chỉ các field Staff được sửa khi DRAFT. */
   update(patch: ProjectPatch): void {
     for (const [key, value] of Object.entries(patch)) {
@@ -184,13 +195,7 @@ export class Project {
 
   /** Staff giao designer (quy tắc 3; service đã kiểm designer ACTIVE + `is_available`). Đổi designer thì ghi lại thời điểm. */
   assignDesigner(designerId: string, at: Date): void {
-    if (this.status === 'COMPLETED' || this.status === 'CANCELLED') {
-      throw new BusinessRuleError(
-        'PROJECT_CLOSED',
-        'Dự án đã kết thúc, không giao designer được',
-        { status: this.status },
-      );
-    }
+    this.assertNotClosed();
     this.designerId = designerId;
     this.designerAssignedAt = at;
     this.designer = undefined;

@@ -26,6 +26,8 @@ export interface SeedOptions {
   adminPassword: string;
   /** `null` = không seed tài khoản demo (production). */
   demoAccounts: Record<DemoRole, SeedCredentials> | null;
+  /** Designer demo thứ hai (Member của dự án dev); bỏ trống = không tạo. */
+  secondDesigner?: SeedCredentials;
 }
 
 export interface DemoUserResult {
@@ -82,6 +84,14 @@ const DEMO_USERS: readonly DemoUser[] = [
   },
 ];
 
+const SECOND_DESIGNER: DemoUser & { employeeCode: string } = {
+  role: 'DESIGNER',
+  fullName: 'Demo Designer 2',
+  phone: '0900000005',
+  createdByAdmin: true,
+  employeeCode: 'DS0002',
+};
+
 /**
  * Seed idempotent: upsert 5 roles; tạo Admin đầu tiên nếu email chưa tồn tại
  * (đã tồn tại thì giữ nguyên, không ghi đè mật khẩu). Ngoài production còn tạo
@@ -108,8 +118,16 @@ export async function seedDatabase(
   const demoAccounts = options.demoAccounts;
   const demos = demoAccounts
     ? await Promise.all(
-        DEMO_USERS.map(async (demo) => {
-          const credentials = demoAccounts[demo.role];
+        [
+          ...DEMO_USERS.map((demo) => ({
+            ...demo,
+            employeeCode: undefined as string | undefined,
+            credentials: demoAccounts[demo.role],
+          })),
+          ...(options.secondDesigner
+            ? [{ ...SECOND_DESIGNER, credentials: options.secondDesigner }]
+            : []),
+        ].map(async ({ credentials, ...demo }) => {
           const demoEmail = credentials.email.trim().toLowerCase();
           const hash = (await users.existsBy({ email: demoEmail }))
             ? null
@@ -163,7 +181,7 @@ export async function seedDatabase(
               createdById: demo.createdByAdmin ? admin.id : null,
             });
       if (userId !== null) {
-        await insertProfile(manager, demo.role, userId);
+        await insertProfile(manager, demo.role, userId, demo.employeeCode);
       }
       demoUsers.push({
         role: demo.role,
@@ -206,11 +224,12 @@ async function insertProfile(
   manager: EntityManager,
   role: RoleCode,
   userId: string,
+  employeeCode = 'DS0001',
 ): Promise<void> {
   if (role === 'DESIGNER') {
     await manager.getRepository(DesignerProfile).insert({
       userId,
-      employeeCode: 'DS0001',
+      employeeCode,
       title: 'KTS',
       specialization: 'Thiết kế nội thất căn hộ chung cư',
       yearsOfExperience: 3,
@@ -351,6 +370,8 @@ export interface DevSeedEmails {
   staff: string;
   designer: string;
   supplier: string;
+  /** Designer thứ hai: Member của dự án `DEV-DEMO-V4`. */
+  secondDesigner?: string;
 }
 
 export interface DevSeedResult {
@@ -737,6 +758,9 @@ export async function seedDevData(
     const staffId = await userId(emails.staff, 'STAFF');
     const designerId = await userId(emails.designer, 'DESIGNER');
     const supplierId = await userId(emails.supplier, 'SUPPLIER');
+    const memberId = emails.secondDesigner
+      ? await userId(emails.secondDesigner, 'DESIGNER')
+      : null;
 
     const result: DevSeedResult = {
       apartmentsCreated: 0,
@@ -798,6 +822,13 @@ export async function seedDevData(
           ],
         )) as { id: string }[];
         result.projectsCreated += 1;
+      }
+      if (memberId && a.project.code === DEV_TEAM_PROJECT_CODE) {
+        await manager.query(
+          `INSERT INTO project_members (project_id, designer_id, added_by) VALUES ($1, $2, $3)
+           ON CONFLICT (project_id, designer_id) DO NOTHING`,
+          [project.id, memberId, designerId],
+        );
       }
       result.projects.push({
         code: a.project.code,
@@ -943,6 +974,84 @@ async function nextBlockCode(
     [code],
   );
   return `${code}-${String((rows[0]?.seq ?? 0) + 1).padStart(4, '0')}`;
+}
+
+/** Dự án dev có đội thiết kế: Lead, một Member được giao một phòng. */
+export const DEV_TEAM_PROJECT_CODE = 'DEV-DEMO-V4';
+/** Chữ ở layer TEXT của `demo-v4.dxf`; dòng `rooms` do luồng upload tạo. */
+const DEV_MEMBER_ROOM = 'Bedroom 1';
+
+export interface DevDrawingFlow {
+  /** Upload DXF dưới tên Lead qua `DesignUploadsService`; trả id version mới. */
+  upload: (revisionType: 'MINOR' | null) => Promise<string>;
+  /** Khách duyệt qua `DesignProductsService`. */
+  approve: (versionId: string) => Promise<void>;
+}
+
+export interface DevDrawingResult {
+  uploaded: boolean;
+  /** Lý do khách chưa duyệt được; `null` = đã duyệt hoặc không cần. */
+  approvalBlocked: string | null;
+  roomAssigned: boolean;
+}
+
+/**
+ * Bản vẽ của `DEV-DEMO-V4` tạo bằng đúng luồng upload (món có `room_id`, `scene.rooms` có `roomId` / `boundary`), rồi khách
+ * duyệt mặt bằng để dự án sang Products. Bản mới nhất chưa có `roomId` thì upload thêm một bản MINOR nếu giai đoạn còn mở.
+ * Giao phòng `Bedroom 1` cho Member. Gọi sau khi commit dữ liệu dev, ngoài transaction (upload ghi file).
+ */
+export async function seedDevDrawing(
+  dataSource: DataSource,
+  projectId: string,
+  memberEmail: string,
+  flow: DevDrawingFlow,
+): Promise<DevDrawingResult> {
+  const [project] = (await dataSource.query(
+    `SELECT apartment_id, designer_id, status FROM projects WHERE id = $1`,
+    [projectId],
+  )) as { apartment_id: string; designer_id: string; status: string }[];
+  const [latest] = (await dataSource.query(
+    `SELECT id, status, scene_json::text LIKE '%"roomId"%' AS has_rooms FROM design_versions
+     WHERE project_id = $1 AND version_type <> 'CONCEPT'
+     ORDER BY CASE version_type WHEN 'RENDER_3D' THEN 1 ELSE 0 END DESC, version_no DESC LIMIT 1`,
+    [projectId],
+  )) as ({ id: string; status: string; has_rooms: boolean } | undefined)[];
+  const result: DevDrawingResult = {
+    uploaded: false,
+    approvalBlocked: null,
+    roomAssigned: false,
+  };
+  const stageOpen =
+    ['IN_DESIGN', 'PRODUCT_SELECTION'].includes(project.status) &&
+    latest?.status !== 'APPROVED';
+  if (!latest || (!latest.has_rooms && stageOpen)) {
+    const versionId = await flow.upload(latest ? 'MINOR' : null);
+    result.uploaded = true;
+    if (project.status === 'IN_DESIGN') {
+      try {
+        await flow.approve(versionId);
+      } catch (error) {
+        result.approvalBlocked =
+          error instanceof Error ? error.message : String(error);
+      }
+    }
+  }
+  const assigned = (await dataSource.query(
+    `INSERT INTO room_assignments (project_id, room_id, designer_id, assigned_by)
+     SELECT $1, r.id, u.id, $2
+     FROM rooms r, users u
+     WHERE r.apartment_id = $3 AND r.name = $4 AND u.email = $5
+     ON CONFLICT (project_id, room_id) DO NOTHING RETURNING id`,
+    [
+      projectId,
+      project.designer_id,
+      project.apartment_id,
+      DEV_MEMBER_ROOM,
+      memberEmail.trim().toLowerCase(),
+    ],
+  )) as unknown[];
+  result.roomAssigned = assigned.length > 0;
+  return result;
 }
 
 /** Tải model 3D lên cho một sản phẩm, qua đúng service của `PUT /products/:id/model-3d`. */
