@@ -310,6 +310,18 @@ export class SaveDesignEditDto {
   @IsOptional()
   @IsBoolean()
   chooseAllRemaining?: boolean;
+
+  /**
+   * Id các comment gốc OPEN đang hiện ở bản đang sửa (kể cả chuyển từ bản trước) đã xử lý trong lần lưu này
+   * → ADDRESSED ("đã xử lý ở" = version mới).
+   * Id sai → 400 INVALID_ADDRESSED_COMMENTS.
+   * @example ["0b6e2f4a-3c1d-4e8b-9a7f-2d5c8e1b4a60"]
+   */
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(200)
+  @IsUUID('all', { each: true })
+  addressedCommentIds?: string[];
 }
 
 export class CreateRevisionRequestDto {

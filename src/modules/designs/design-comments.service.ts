@@ -1,6 +1,10 @@
 import { Injectable } from '@nestjs/common';
 import type { AuthUser } from '../../common/auth/auth-user.js';
-import { BusinessRuleError, NotFoundError } from '../../common/errors/index.js';
+import {
+  BadRequestError,
+  BusinessRuleError,
+  NotFoundError,
+} from '../../common/errors/index.js';
 import { UnitOfWork } from '../../database/unit-of-work.js';
 import { CommentsRepository } from './comments.repository.js';
 import { DesignVersionsRepository } from './design-versions.repository.js';
@@ -228,7 +232,40 @@ export class DesignCommentsService {
   }
 
   /**
-   * Designer gửi kèm khi upload bản sửa: đánh dấu ADDRESSED các comment gốc, "đã xử lý ở" = version mới `target`.
+   * Lưu bản sửa trên web chỉ nhận comment gốc OPEN đang hiện ở bản đang sửa: viết ở bản đó hoặc chuyển từ bản trước
+   * cùng dự án, cùng giai đoạn.
+   * @throws BadRequestError `INVALID_ADDRESSED_COMMENTS` (kèm `invalidCommentIds`)
+   */
+  async assertOpenRootsVisibleAt(
+    commentIds: readonly string[],
+    version: DesignVersion,
+  ): Promise<void> {
+    const ids = [...new Set(commentIds)];
+    if (!ids.length) return;
+    const valid = new Set(
+      (await this.comments.findByIds(ids))
+        .filter(
+          (c) =>
+            c.isRoot() &&
+            c.status === 'OPEN' &&
+            c.designVersion?.projectId === version.projectId &&
+            c.designVersion.versionType === version.versionType &&
+            c.designVersion.versionNo <= version.versionNo,
+        )
+        .map((c) => c.id),
+    );
+    const invalidCommentIds = ids.filter((id) => !valid.has(id));
+    if (invalidCommentIds.length) {
+      throw new BadRequestError(
+        'INVALID_ADDRESSED_COMMENTS',
+        'Chỉ đánh dấu đã xử lý được comment gốc đang OPEN hiện ở bản đang sửa',
+        { invalidCommentIds },
+      );
+    }
+  }
+
+  /**
+   * Designer gửi kèm khi tạo bản sửa (upload hoặc lưu trên web): đánh dấu ADDRESSED các comment gốc, "đã xử lý ở" = version mới `target`.
    * Cùng quy tắc với ADDRESS của `changeCommentStatus`; gọi trong transaction tạo version (caller đã kiểm Designer).
    * @throws NotFoundError `COMMENT_NOT_FOUND`
    * @throws BusinessRuleError `INVALID_ADDRESSED_VERSION` | `INVALID_COMMENT_STATUS_TRANSITION`
