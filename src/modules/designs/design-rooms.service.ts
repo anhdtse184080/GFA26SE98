@@ -289,9 +289,42 @@ export class DesignRoomsService {
   // ---------- Gộp, chuyển nháp khi có version mới (gọi trong transaction đã khóa stage) ----------
 
   /**
-   * Trộn nháp READY của `parent` với thay đổi của Lead (Lead đè theo món).
+   * Mỗi phòng một người sửa: Lead không tự sửa món trong phòng đang giao cho Member (`elementIds` = món Lead sửa trực tiếp,
+   * không tính thay đổi đến từ nháp).
+   * @throws ForbiddenError `ROOM_ASSIGNED_TO_MEMBER`
+   */
+  async assertNotInMemberRooms(
+    project: Project,
+    elements: readonly DesignElement[],
+    elementIds: readonly string[],
+  ): Promise<void> {
+    if (!elementIds.length) return;
+    const memberRooms =
+      await this.projects.findRoomIdsAssignedToMembers(project);
+    const touched = new Set(elementIds);
+    const roomIds = [
+      ...new Set(
+        elements.flatMap((e) =>
+          touched.has(e.id) && e.roomId && memberRooms.has(e.roomId)
+            ? [e.roomId]
+            : [],
+        ),
+      ),
+    ];
+    if (roomIds.length) {
+      throw new ForbiddenError(
+        'ROOM_ASSIGNED_TO_MEMBER',
+        'Phòng đang giao cho Member, Lead muốn tự sửa thì giao phòng cho chính mình',
+        { roomIds },
+      );
+    }
+  }
+
+  /**
+   * Trộn nháp READY của `parent` với thay đổi của Lead; một món không được có mặt ở cả hai.
    * @throws BadRequestError `INVALID_ROOM_DRAFTS`
    * @throws BusinessRuleError `ROOM_DRAFT_NOT_READY`
+   * @throws ConflictError `ROOM_DRAFT_CONFLICT`
    */
   async mergeDrafts(
     parent: DesignVersion,
@@ -319,6 +352,23 @@ export class DesignRoomsService {
         { draftIds: notReady.map((d) => d.id) },
       );
     }
+    const inDrafts = new Set(
+      found.flatMap((d) =>
+        [...d.changes.selections, ...d.changes.overrides].map(
+          (c) => c.elementId,
+        ),
+      ),
+    );
+    const conflicts = [...lead.selections, ...lead.overrides]
+      .map((c) => c.elementId)
+      .filter((id) => inDrafts.has(id));
+    if (conflicts.length) {
+      throw new ConflictError(
+        'ROOM_DRAFT_CONFLICT',
+        'Món vừa có trong nháp đang gộp vừa được Lead sửa trực tiếp',
+        { elementIds: [...new Set(conflicts)] },
+      );
+    }
     const selections = new Map<string, string>();
     const overrides = new Map<string, Record<string, unknown>>();
     const selectedByOf = new Map<string, string>();
@@ -331,10 +381,7 @@ export class DesignRoomsService {
         overrides.set(o.elementId, o.overrides);
       }
     }
-    for (const s of lead.selections) {
-      selections.set(s.elementId, s.productId);
-      selectedByOf.delete(s.elementId);
-    }
+    for (const s of lead.selections) selections.set(s.elementId, s.productId);
     for (const o of lead.overrides) overrides.set(o.elementId, o.overrides);
     return {
       selections: [...selections].map(([elementId, productId]) => ({
@@ -504,6 +551,7 @@ export class DesignRoomsService {
     ProductSelection.planEdit({
       elements: elements.map((e) => ({
         id: e.id,
+        roomId: e.roomId,
         categoryId: e.categoryId,
         blockName: e.blockName,
         overrides: e.overrides,

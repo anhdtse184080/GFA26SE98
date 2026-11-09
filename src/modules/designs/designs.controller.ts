@@ -50,6 +50,7 @@ import {
   CommentListResponseDto,
   CommentResponseDto,
   DesignVersionDetailResponseDto,
+  SavedEditResponseDto,
   DesignVersionListResponseDto,
   ProductOptionPageResponseDto,
   RevisionRequestResponseDto,
@@ -227,6 +228,9 @@ export class DesignsController {
    * thuộc tính (`overrides`), `chooseAllRemaining`. Sai danh mục → 422 PRODUCT_CATEGORY_MISMATCH.
    * `addressedCommentIds` (comment gốc OPEN đang hiện ở bản đang sửa, kể cả chuyển từ bản trước) → ADDRESSED ở version mới;
    * id sai → 400 INVALID_ADDRESSED_COMMENTS.
+   * Lead không sửa trực tiếp món trong phòng đang giao cho Member → 403 ROOM_ASSIGNED_TO_MEMBER (`details.roomIds`);
+   * thay đổi đến từ `roomDraftIds` vẫn gộp. Một món vừa trong nháp đang gộp vừa được Lead sửa → 409 ROOM_DRAFT_CONFLICT.
+   * `chooseAllRemaining` bỏ qua món trong phòng đang giao cho Member, trả các phòng đó ở `skippedRoomIds`.
    */
   @Roles('DESIGNER')
   @Post('design-versions/:id/edits')
@@ -234,8 +238,8 @@ export class DesignsController {
     @Param('id', new ParseUUIDPipe()) id: string,
     @Body() dto: SaveDesignEditDto,
     @CurrentUser() actor: AuthUser,
-  ): Promise<DesignVersionDetailResponseDto> {
-    return DesignVersionDetailResponseDto.fromDetail(
+  ): Promise<SavedEditResponseDto> {
+    return SavedEditResponseDto.fromSaved(
       await this.designProducts.saveEdit(id, actor, {
         title: dto.title,
         description: dto.description ?? null,

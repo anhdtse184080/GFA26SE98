@@ -330,6 +330,16 @@ export class ProjectsService {
     return { isLead, isMember, roomIds };
   }
 
+  /** Phòng đang giao cho Member (không tính phòng giao cho Lead). */
+  async findRoomIdsAssignedToMembers(project: Project): Promise<Set<string>> {
+    const assignments = await this.members.findAssignments(project.id);
+    return new Set(
+      assignments
+        .filter((a) => a.designerId !== project.designerId)
+        .map((a) => a.roomId),
+    );
+  }
+
   /** @throws ForbiddenError `NOT_PROJECT_DESIGNER` (Member cũng bị chặn) */
   assertProjectLead(project: Project, actor: AuthUser): void {
     if (!this.isProjectLead(project, actor)) {

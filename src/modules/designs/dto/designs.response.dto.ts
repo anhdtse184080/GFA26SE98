@@ -7,6 +7,7 @@ import type {
 } from '../design-comments.service.js';
 import type { RoomDraftList } from '../design-rooms.service.js';
 import type {
+  SavedEdit,
   ComparedElement,
   ProductOption,
   ProductOptions,
@@ -336,6 +337,19 @@ export class DesignVersionDetailResponseDto extends DesignVersionResponseDto {
         provisionalTotal: detail.provisionalTotal,
         unchosenCount: detail.unchosenCount,
       },
+    );
+  }
+}
+
+export class SavedEditResponseDto extends DesignVersionDetailResponseDto {
+  /** Phòng "Choose all remaining" đã bỏ qua vì đang giao cho Member; rỗng nếu không bỏ qua phòng nào */
+  skippedRoomIds: string[];
+
+  static fromSaved(saved: SavedEdit): SavedEditResponseDto {
+    return Object.assign(
+      new SavedEditResponseDto(),
+      DesignVersionDetailResponseDto.fromDetail(saved),
+      { skippedRoomIds: saved.skippedRoomIds },
     );
   }
 }

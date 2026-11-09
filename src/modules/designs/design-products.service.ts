@@ -96,6 +96,11 @@ export interface VersionComparison {
   totals: { from: string; to: string; delta: string } | null;
 }
 
+/** Version vừa lưu, kèm phòng "Choose all remaining" đã bỏ qua vì đang giao cho Member. */
+export interface SavedEdit extends VersionDetail {
+  skippedRoomIds: string[];
+}
+
 /**
  * Duyệt giai đoạn (Layout, Products), Core 4 – chọn sản phẩm thật, Compare 2 version (DB_CONTEXT §4.5, §4.6,
  * §6 quy tắc 5, 6, 7, 9). Tách khỏi `DesignsService` vì service đó đã ~600 dòng; dùng lại các kiểm tra chung của nó.
@@ -248,9 +253,9 @@ export class DesignProductsService {
    * bản cha → SUPERSEDED, chép món + lựa chọn, áp đổi mẫu / overrides / "Choose all remaining",
    * yêu cầu sửa đang mở của bản cha → RESOLVED, `addressedCommentIds` → ADDRESSED, gộp nháp `roomDraftIds` rồi xóa,
    * nháp còn lại chuyển sang version mới. Minor / Major và giới hạn Major tính riêng cho RENDER_3D.
-   * @throws ForbiddenError `NOT_PROJECT_DESIGNER` (chỉ Lead)
+   * @throws ForbiddenError `NOT_PROJECT_DESIGNER` (chỉ Lead) | `ROOM_ASSIGNED_TO_MEMBER`
    * @throws BadRequestError `INVALID_ADDRESSED_COMMENTS` | `INVALID_ROOM_DRAFTS`
-   * @throws ConflictError `VERSION_NOT_CURRENT`
+   * @throws ConflictError `VERSION_NOT_CURRENT` | `ROOM_DRAFT_CONFLICT`
    * @throws BusinessRuleError `VERSION_NOT_EDITABLE` | `PROJECT_NOT_IN_PRODUCT_SELECTION` | `ROOM_DRAFT_NOT_READY`
    *   | `STAGE_ALREADY_APPROVED` | `REVISION_LIMIT_REACHED` | `ELEMENT_NOT_IN_VERSION` | `PRODUCT_NOT_AVAILABLE`
    *   | `PRODUCT_CATEGORY_MISMATCH` | `NO_CHANGES`
@@ -259,7 +264,7 @@ export class DesignProductsService {
     versionId: string,
     actor: AuthUser,
     input: SaveEditInput,
-  ): Promise<VersionDetail> {
+  ): Promise<SavedEdit> {
     const { version, project } = await this.designs.getAccessibleVersion(
       versionId,
       actor,
@@ -279,7 +284,7 @@ export class DesignProductsService {
         { status: project.status },
       );
     }
-    const id = await this.uow.run(async () => {
+    const { id, skippedRoomIds } = await this.uow.run(async () => {
       const stage = await this.versions.findByStageForUpdate(
         project.id,
         RENDER,
@@ -300,11 +305,16 @@ export class DesignProductsService {
         input.addressedCommentIds,
         parent,
       );
+      const elements = await this.versions.findElements(parent.id);
+      await this.rooms.assertNotInMemberRooms(
+        project,
+        elements,
+        [...input.selections, ...input.overrides].map((c) => c.elementId),
+      );
       const merged = await this.rooms.mergeDrafts(parent, input.roomDraftIds, {
         selections: input.selections,
         overrides: input.overrides,
       });
-      const elements = await this.versions.findElements(parent.id);
       const products = await this.products.findChoosable({
         ids: merged.selections.map((s) => s.productId),
         blockCodes: input.chooseAllRemaining
@@ -317,6 +327,9 @@ export class DesignProductsService {
         selections: merged.selections,
         overrides: merged.overrides,
         chooseAllRemaining: input.chooseAllRemaining,
+        chooseAllSkipRoomIds: input.chooseAllRemaining
+          ? await this.projects.findRoomIdsAssignedToMembers(project)
+          : undefined,
         products: new Map(choosable.map((p) => [p.id, p])),
         productsByBlockCode: new Map(choosable.map((p) => [p.blockCode, p])),
         actorId: actor.id,
@@ -326,7 +339,7 @@ export class DesignProductsService {
         throw new BusinessRuleError(
           'NO_CHANGES',
           'Không có thay đổi nào so với bản hiện tại',
-          { unchosen: plan.unchosen },
+          { unchosen: plan.unchosen, skippedRoomIds: plan.skippedRoomIds },
         );
       }
       const now = this.clock.now();
@@ -359,9 +372,9 @@ export class DesignProductsService {
       );
       await this.rooms.removeDrafts(merged.draftIds);
       await this.rooms.carryForward(parent.id, saved);
-      return saved.id;
+      return { id: saved.id, skippedRoomIds: plan.skippedRoomIds };
     });
-    return this.designs.getVersion(id, actor);
+    return { ...(await this.designs.getVersion(id, actor)), skippedRoomIds };
   }
 
   // ---------- Compare ----------
@@ -617,6 +630,7 @@ function toChoosable(p: Product): ChoosableProduct {
 function toEditable(e: DesignElement): EditableElement {
   return {
     id: e.id,
+    roomId: e.roomId,
     categoryId: e.categoryId,
     blockName: e.blockName,
     overrides: e.overrides,

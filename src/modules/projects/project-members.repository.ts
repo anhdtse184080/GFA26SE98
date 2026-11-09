@@ -145,6 +145,21 @@ export class ProjectMembersRepository {
     );
   }
 
+  /** Chuyển nháp của phòng sang Lead và về DRAFT, để Lead xem lại trước khi gộp (ghi theo tên bảng, xem `removeDraftsOfDesigner`). */
+  async transferDraftsOfRoomToLead(
+    projectId: string,
+    roomId: string,
+    leadId: string,
+  ): Promise<void> {
+    await this.tx.manager.query(
+      `UPDATE room_edit_drafts
+       SET designer_id = $3, status = 'DRAFT', updated_at = now()
+       WHERE room_id = $2
+         AND design_version_id IN (SELECT id FROM design_versions WHERE project_id = $1)`,
+      [projectId, roomId, leadId],
+    );
+  }
+
   /** Xóa nháp của một phòng khi phòng đổi người phụ trách (ghi theo tên bảng, xem `removeDraftsOfDesigner`). */
   async removeDraftsOfRoom(projectId: string, roomId: string): Promise<void> {
     await this.tx.manager.query(

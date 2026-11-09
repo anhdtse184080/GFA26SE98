@@ -20,6 +20,7 @@ import { DesignElement } from './design-element.entity.js';
 /** Món trong bản đang sửa: chỉ những gì cần để dựng bản mới. */
 export interface EditableElement {
   id: string;
+  roomId: string | null;
   categoryId: string | null;
   blockName: string;
   overrides: Record<string, unknown> | null;
@@ -53,6 +54,8 @@ export interface EditInput {
   }[];
   /** "Choose all remaining": món có danh mục chưa chọn mà block trùng `block_code` một sản phẩm → chọn sản phẩm đó. */
   chooseAllRemaining: boolean;
+  /** Phòng đang giao cho Member: "Choose all remaining" bỏ qua món trong các phòng này. */
+  chooseAllSkipRoomIds?: ReadonlySet<string>;
   /** Sản phẩm chọn được, tra theo id và theo `block_code`. */
   products: ReadonlyMap<string, ChoosableProduct>;
   productsByBlockCode: ReadonlyMap<string, ChoosableProduct>;
@@ -74,6 +77,8 @@ export interface EditPlan {
   changed: number;
   /** Số món có danh mục còn chưa chọn mẫu. */
   unchosen: number;
+  /** Phòng có món "Choose all remaining" lẽ ra đã chọn nhưng bỏ qua vì phòng đang giao cho Member. */
+  skippedRoomIds: string[];
 }
 
 /**
@@ -250,6 +255,7 @@ export class ProductSelection {
 
     let changed = 0;
     let unchosen = 0;
+    const skippedRoomIds = new Set<string>();
     const items = input.elements.map((source): PlannedElement => {
       let selection = source.selection;
       const pick = chosen.get(source.id);
@@ -261,7 +267,11 @@ export class ProductSelection {
       } else if (!selection && input.chooseAllRemaining && source.categoryId) {
         const same = input.productsByBlockCode.get(source.blockName);
         if (same && same.categoryId === source.categoryId) {
-          selection = ProductSelection.choose(same, input.actorId);
+          if (source.roomId && input.chooseAllSkipRoomIds?.has(source.roomId)) {
+            skippedRoomIds.add(source.roomId);
+          } else {
+            selection = ProductSelection.choose(same, input.actorId);
+          }
         }
       }
       const nextOverrides = overrides.has(source.id)
@@ -276,6 +286,6 @@ export class ProductSelection {
       if (source.categoryId && !selection) unchosen += 1;
       return { source, overrides: nextOverrides, selection };
     });
-    return { items, changed, unchosen };
+    return { items, changed, unchosen, skippedRoomIds: [...skippedRoomIds] };
   }
 }

@@ -199,7 +199,8 @@ export class ProjectsController {
 
   /**
    * Lead giao phòng cho Lead hoặc Member (`designerId` null = bỏ giao); phòng không liệt kê giữ nguyên.
-   * Phòng đổi người thì nháp của phòng bị xóa. 422 ROOM_NOT_IN_APARTMENT | DESIGNER_NOT_IN_PROJECT.
+   * Phòng đổi người thì nháp của phòng bị xóa; giao cho chính Lead thì nháp chuyển sang Lead và về DRAFT.
+   * 422 ROOM_NOT_IN_APARTMENT | DESIGNER_NOT_IN_PROJECT.
    */
   @Roles('DESIGNER')
   @Put(':id/room-assignments')

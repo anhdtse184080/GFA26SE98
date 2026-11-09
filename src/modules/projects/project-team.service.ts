@@ -135,7 +135,8 @@ export class ProjectTeamService {
   }
 
   /**
-   * Lead giao phòng: `designerId` null = bỏ giao; phòng không liệt kê giữ nguyên. Phòng đổi người thì nháp của phòng bị xóa.
+   * Lead giao phòng: `designerId` null = bỏ giao; phòng không liệt kê giữ nguyên. Phòng đổi người thì nháp của phòng bị xóa,
+   * trừ khi giao cho chính Lead: nháp chuyển sang Lead và về DRAFT.
    * @throws NotFoundError `PROJECT_NOT_FOUND`
    * @throws ForbiddenError `NOT_PROJECT_DESIGNER`
    * @throws RequestValidationError một phòng xuất hiện hai lần
@@ -180,7 +181,11 @@ export class ProjectTeamService {
       for (const { roomId, designerId } of items) {
         const assigned = current.find((a) => a.roomId === roomId);
         if ((assigned?.designerId ?? null) === designerId) continue;
-        await this.members.removeDraftsOfRoom(id, roomId);
+        if (designerId !== null && designerId === project.designerId) {
+          await this.members.transferDraftsOfRoomToLead(id, roomId, designerId);
+        } else {
+          await this.members.removeDraftsOfRoom(id, roomId);
+        }
         if (designerId === null) {
           await this.members.removeAssignment(id, roomId);
         } else if (assigned) {
