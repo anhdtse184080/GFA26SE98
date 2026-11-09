@@ -1,4 +1,5 @@
 export {
+  BadRequestError,
   BusinessRuleError,
   ConflictError,
   DomainError,

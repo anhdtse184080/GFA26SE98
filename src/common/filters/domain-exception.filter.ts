@@ -8,6 +8,7 @@ import {
 } from '@nestjs/common';
 import type { Response } from 'express';
 import {
+  BadRequestError,
   BusinessRuleError,
   ConflictError,
   DomainError,
@@ -29,6 +30,7 @@ type DomainErrorClass = abstract new (...args: never[]) => DomainError;
 /** Thêm loại lỗi domain mới = thêm một dòng ở đây. */
 const DOMAIN_STATUS: ReadonlyArray<[DomainErrorClass, HttpStatus]> = [
   [RequestValidationError, HttpStatus.BAD_REQUEST],
+  [BadRequestError, HttpStatus.BAD_REQUEST],
   [UnauthorizedError, HttpStatus.UNAUTHORIZED],
   [ForbiddenError, HttpStatus.FORBIDDEN],
   [NotFoundError, HttpStatus.NOT_FOUND],

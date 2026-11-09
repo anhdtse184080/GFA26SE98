@@ -218,6 +218,8 @@ export class DesignsController {
   /**
    * Designer lưu chỉnh sửa trên bản RENDER_3D hiện tại thành version mới: đổi mẫu cùng danh mục (`selections`),
    * thuộc tính (`overrides`), `chooseAllRemaining`. Sai danh mục → 422 PRODUCT_CATEGORY_MISMATCH.
+   * `addressedCommentIds` (comment gốc OPEN đang hiện ở bản đang sửa, kể cả chuyển từ bản trước) → ADDRESSED ở version mới;
+   * id sai → 400 INVALID_ADDRESSED_COMMENTS.
    */
   @Roles('DESIGNER')
   @Post('design-versions/:id/edits')
@@ -234,6 +236,7 @@ export class DesignsController {
         selections: dto.selections ?? [],
         overrides: dto.overrides ?? [],
         chooseAllRemaining: dto.chooseAllRemaining ?? false,
+        addressedCommentIds: dto.addressedCommentIds ?? [],
       }),
     );
   }

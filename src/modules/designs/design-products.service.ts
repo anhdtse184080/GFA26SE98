@@ -21,6 +21,7 @@ import {
 import type { Project } from '../projects/entities/project.entity.js';
 import { ProjectsService } from '../projects/projects.service.js';
 import { CommentsRepository } from './comments.repository.js';
+import { DesignCommentsService } from './design-comments.service.js';
 import {
   DesignVersionsRepository,
   type NewVersionAsset,
@@ -71,6 +72,8 @@ export interface SaveEditInput {
   selections: { elementId: string; productId: string }[];
   overrides: { elementId: string; overrides: Record<string, unknown> }[];
   chooseAllRemaining: boolean;
+  /** Comment gốc OPEN đang hiện ở bản đang sửa (kể cả chuyển từ bản trước) đã xử lý trong lần lưu này. */
+  addressedCommentIds: string[];
 }
 
 /** Món của một version khi so sánh: dữ liệu so + bản ghi gốc để trả về API. */
@@ -107,6 +110,7 @@ export class DesignProductsService {
     private readonly versions: DesignVersionsRepository,
     private readonly comments: CommentsRepository,
     private readonly designs: DesignsService,
+    private readonly designComments: DesignCommentsService,
     private readonly projects: ProjectsService,
     private readonly products: ProductsService,
     private readonly uow: UnitOfWork,
@@ -238,8 +242,10 @@ export class DesignProductsService {
   /**
    * Designer lưu chỉnh sửa trên bản RENDER_3D hiện tại → version RENDER_3D `EDIT` mới (một transaction):
    * bản cha → SUPERSEDED, chép món + lựa chọn, áp đổi mẫu / overrides / "Choose all remaining",
-   * yêu cầu sửa đang mở của bản cha → RESOLVED. Minor / Major và giới hạn Major tính riêng cho RENDER_3D.
+   * yêu cầu sửa đang mở của bản cha → RESOLVED, `addressedCommentIds` → ADDRESSED. Minor / Major và giới hạn Major
+   * tính riêng cho RENDER_3D.
    * @throws ForbiddenError `NOT_PROJECT_DESIGNER`
+   * @throws BadRequestError `INVALID_ADDRESSED_COMMENTS`
    * @throws BusinessRuleError `VERSION_NOT_EDITABLE` | `PROJECT_NOT_IN_PRODUCT_SELECTION` | `VERSION_NOT_CURRENT`
    *   | `STAGE_ALREADY_APPROVED` | `REVISION_LIMIT_REACHED` | `ELEMENT_NOT_IN_VERSION` | `PRODUCT_NOT_AVAILABLE`
    *   | `PRODUCT_CATEGORY_MISMATCH` | `NO_CHANGES`
@@ -275,6 +281,10 @@ export class DesignProductsService {
       );
       this.designs.assertCanAddRevision(stage, input.revisionType);
       const parent = this.designs.currentOf(stage, versionId);
+      await this.designComments.assertOpenRootsVisibleAt(
+        input.addressedCommentIds,
+        parent,
+      );
       const elements = await this.versions.findElements(parent.id);
       const products = await this.products.findChoosable({
         ids: input.selections.map((s) => s.productId),
@@ -323,6 +333,10 @@ export class DesignProductsService {
         await this.designs.drawingCopies(parent.id),
       );
       await this.designs.resolvePendingRevisions(parent.id, saved.id, now);
+      await this.designComments.markAddressedIn(
+        input.addressedCommentIds,
+        saved,
+      );
       return saved.id;
     });
     return this.designs.getVersion(id, actor);

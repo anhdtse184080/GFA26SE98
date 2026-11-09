@@ -18,6 +18,9 @@ export abstract class DomainError extends Error {
   }
 }
 
+/** Dữ liệu request sai theo trạng thái hiện có (validate tĩnh ở DTO không phát hiện được), có mã lỗi riêng. */
+export class BadRequestError extends DomainError {}
+
 export class NotFoundError extends DomainError {}
 
 export class ConflictError extends DomainError {}
