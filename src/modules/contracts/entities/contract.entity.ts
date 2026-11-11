@@ -15,6 +15,7 @@ import { BusinessRuleError } from '../../../common/errors/index.js';
 import { sqlIn } from '../../../database/postgres/sql-check.js';
 import { Project } from '../../projects/entities/project.entity.js';
 import { User } from '../../users/entities/user.entity.js';
+import { ContractSignature } from './contract-signature.entity.js';
 import { PaymentMilestone } from './payment-milestone.entity.js';
 
 export const CONTRACT_STATUSES = [
@@ -38,18 +39,19 @@ export const CONTRACT_STATUS_TRANSITIONS: Readonly<
 export const ESIGN_STATUSES = [
   'NOT_SENT',
   'AWAITING_CUSTOMER',
-  'AWAITING_COMPANY',
   'SIGNED',
 ] as const;
 export type EsignStatus = (typeof ESIGN_STATUSES)[number];
 
-/** Luồng ký (độc lập với `status`): gửi ký → customer ký → đại diện công ty ký; rút lại khi chưa ai ký. */
+/**
+ * Luồng ký (độc lập với `status`): Staff gửi ký → customer ký; Staff rút lại khi customer chưa ký.
+ * Đại diện công ty ký sẵn trên PDF ngoài hệ thống, không có bước công ty ký.
+ */
 export const ESIGN_STATUS_TRANSITIONS: Readonly<
   Record<EsignStatus, readonly EsignStatus[]>
 > = {
   NOT_SENT: ['AWAITING_CUSTOMER'],
-  AWAITING_CUSTOMER: ['AWAITING_COMPANY', 'NOT_SENT'],
-  AWAITING_COMPANY: ['SIGNED'],
+  AWAITING_CUSTOMER: ['SIGNED', 'NOT_SENT'],
   SIGNED: [],
 };
 
@@ -135,7 +137,7 @@ export class Contract {
   @Column({ name: 'file_name', type: 'varchar', length: 255, nullable: true })
   signedFileName: string | null;
 
-  /** Ngày người ký cuối cùng ký (giờ Việt Nam), `YYYY-MM-DD`. */
+  /** Ngày customer ký (giờ Việt Nam), `YYYY-MM-DD`. */
   @Column({ name: 'signed_date', type: 'date', nullable: true })
   signedDate: string | null;
 
@@ -191,6 +193,10 @@ export class Contract {
   @OneToMany(() => PaymentMilestone, (m) => m.contract)
   milestones?: Relation<PaymentMilestone>[];
 
+  /** Chỉ đọc, tối đa 1 dòng (chữ ký customer). Ghi qua `ContractsRepository.insertSignature`. */
+  @OneToMany(() => ContractSignature, (s) => s.contract)
+  signatures?: Relation<ContractSignature>[];
+
   /** Điều khoản, lịch thanh toán, file chưa ký chỉ sửa khi DRAFT và chưa gửi ký. */
   isEditable(): boolean {
     return this.status === 'DRAFT' && this.esignStatus === 'NOT_SENT';
@@ -218,6 +224,51 @@ export class Contract {
     return previous;
   }
 
+  /** Staff gửi ký: NOT_SENT → AWAITING_CUSTOMER. @throws BusinessRuleError `INVALID_ESIGN_STATUS_TRANSITION` */
+  requestSigning(now: Date): void {
+    this.assertDraft();
+    this.transitionEsign('AWAITING_CUSTOMER');
+    this.esignSentAt = now;
+  }
+
+  /** Staff rút yêu cầu ký khi customer chưa ký: AWAITING_CUSTOMER → NOT_SENT. */
+  withdrawSigning(): void {
+    this.assertDraft();
+    if (this.esignStatus !== 'AWAITING_CUSTOMER') {
+      throw this.invalidEsignTransition('NOT_SENT');
+    }
+    this.transitionEsign('NOT_SENT');
+    this.esignSentAt = null;
+  }
+
+  /** Customer ký xong, gắn PDF đã ký do hệ thống sinh: AWAITING_CUSTOMER → SIGNED. */
+  markSigned(file: {
+    key: string;
+    name: string;
+    signedDate: string;
+    now: Date;
+  }): void {
+    this.assertDraft();
+    this.transitionEsign('SIGNED');
+    this.signedFileKey = file.key;
+    this.signedFileName = file.name;
+    this.signedDate = file.signedDate;
+    this.esignCompletedAt = file.now;
+  }
+
+  /** Staff kích hoạt: DRAFT → ACTIVE; chỉ khi customer đã ký và đã có PDF đã ký. */
+  activate(now: Date): void {
+    if (this.esignStatus !== 'SIGNED' || !this.signedFileKey) {
+      throw new BusinessRuleError(
+        'CONTRACT_NOT_SIGNED',
+        'Hợp đồng chưa được customer ký',
+        { esignStatus: this.esignStatus },
+      );
+    }
+    this.transitionStatus('ACTIVE');
+    this.activatedAt = now;
+  }
+
   /** @throws BusinessRuleError `CONTRACT_NOT_EDITABLE` */
   assertEditable(): void {
     if (!this.isEditable()) {
@@ -227,6 +278,43 @@ export class Contract {
         { status: this.status, esignStatus: this.esignStatus },
       );
     }
+  }
+
+  /** Gửi ký / rút / ký chỉ khi hợp đồng còn DRAFT. */
+  private assertDraft(): void {
+    if (this.status !== 'DRAFT') {
+      throw new BusinessRuleError(
+        'CONTRACT_NOT_DRAFT',
+        'Chỉ thao tác ký được trên hợp đồng DRAFT',
+        { status: this.status },
+      );
+    }
+  }
+
+  private transitionStatus(next: ContractStatus): void {
+    if (!CONTRACT_STATUS_TRANSITIONS[this.status].includes(next)) {
+      throw new BusinessRuleError(
+        'INVALID_CONTRACT_STATUS_TRANSITION',
+        `Không thể chuyển hợp đồng từ ${this.status} sang ${next}`,
+        { from: this.status, to: next },
+      );
+    }
+    this.status = next;
+  }
+
+  private transitionEsign(next: EsignStatus): void {
+    if (!ESIGN_STATUS_TRANSITIONS[this.esignStatus].includes(next)) {
+      throw this.invalidEsignTransition(next);
+    }
+    this.esignStatus = next;
+  }
+
+  private invalidEsignTransition(next: EsignStatus): BusinessRuleError {
+    return new BusinessRuleError(
+      'INVALID_ESIGN_STATUS_TRANSITION',
+      `Không thể chuyển trạng thái ký từ ${this.esignStatus} sang ${next}`,
+      { from: this.esignStatus, to: next },
+    );
   }
 }
 

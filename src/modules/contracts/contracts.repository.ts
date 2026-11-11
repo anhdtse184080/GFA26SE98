@@ -1,6 +1,7 @@
 import { Injectable } from '@nestjs/common';
 import { isUniqueViolation } from '../../database/postgres/unique-violation.js';
 import { TransactionContext } from '../../database/transaction-context.js';
+import { ContractSignature } from './entities/contract-signature.entity.js';
 import { Contract } from './entities/contract.entity.js';
 import { PaymentMilestone } from './entities/payment-milestone.entity.js';
 
@@ -15,6 +16,11 @@ export type NewContract = Pick<
   | 'createdById'
   | 'status'
   | 'esignStatus'
+>;
+
+export type NewSignature = Omit<
+  ContractSignature,
+  'id' | 'contract' | 'signer'
 >;
 
 export type NewMilestone = Pick<
@@ -42,20 +48,24 @@ export class ContractsRepository {
     return this.tx.manager.getRepository(PaymentMilestone);
   }
 
-  /** Kèm `milestones` theo `seq_no` tăng dần. */
+  private get signatureRepo() {
+    return this.tx.manager.getRepository(ContractSignature);
+  }
+
+  /** Kèm `milestones` theo `seq_no` tăng dần và `signatures`. */
   findById(id: string): Promise<Contract | null> {
     return this.repo.findOne({
       where: { id },
-      relations: { milestones: true },
+      relations: { milestones: true, signatures: true },
       order: { milestones: { seqNo: 'ASC' } },
     });
   }
 
-  /** Kèm `milestones` theo `seq_no` tăng dần. */
+  /** Kèm `milestones` theo `seq_no` tăng dần và `signatures`. */
   findByProjectId(projectId: string): Promise<Contract | null> {
     return this.repo.findOne({
       where: { projectId },
-      relations: { milestones: true },
+      relations: { milestones: true, signatures: true },
       order: { milestones: { seqNo: 'ASC' } },
     });
   }
@@ -124,6 +134,51 @@ export class ContractsRepository {
         unsignedFileHash: contract.unsignedFileHash,
       },
     );
+  }
+
+  /** Ghi các cột ký (gửi ký / rút / customer ký xong). */
+  async saveEsign(contract: Contract): Promise<void> {
+    await this.repo.update(
+      { id: contract.id },
+      {
+        esignStatus: contract.esignStatus,
+        esignSentAt: contract.esignSentAt,
+        esignCompletedAt: contract.esignCompletedAt,
+        signedFileKey: contract.signedFileKey,
+        signedFileName: contract.signedFileName,
+        signedDate: contract.signedDate,
+      },
+    );
+  }
+
+  /** Ghi kích hoạt hợp đồng và trạng thái các đợt thanh toán đã đổi. */
+  async saveActivation(
+    contract: Contract,
+    milestones: readonly PaymentMilestone[],
+  ): Promise<void> {
+    await this.repo.update(
+      { id: contract.id },
+      { status: contract.status, activatedAt: contract.activatedAt },
+    );
+    for (const m of milestones) {
+      await this.milestoneRepo.update(
+        { id: m.id },
+        { status: m.status, invoicedAt: m.invoicedAt },
+      );
+    }
+  }
+
+  /** Chỉ thêm mới. Trùng `contract_id` (đã có chữ ký) → `false`. */
+  async insertSignature(signature: NewSignature): Promise<boolean> {
+    try {
+      await this.signatureRepo.insert(signature);
+      return true;
+    } catch (error) {
+      if (isUniqueViolation(error, 'uq_contract_signatures_contract_id')) {
+        return false;
+      }
+      throw error;
+    }
   }
 
   private async insertMilestones(

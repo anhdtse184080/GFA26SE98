@@ -140,3 +140,13 @@ export class UpdateContractDto {
   @Type(() => PaymentMilestoneDto)
   milestones?: PaymentMilestoneDto[];
 }
+
+export class SignContractDto {
+  /**
+   * OTP `CONTRACT_SIGNING` gửi qua email (`POST /contracts/:id/signature-otps`)
+   * @example 123456
+   */
+  @IsString()
+  @Matches(/^\d{6}$/, { message: 'otp phải gồm 6 chữ số' })
+  otp: string;
+}

@@ -1,3 +1,4 @@
+import type { ContractSignature } from '../entities/contract-signature.entity.js';
 import type {
   Contract,
   ContractStatus,
@@ -58,6 +59,33 @@ export class UnsignedContractFileInfoDto extends ContractFileInfoDto {
   hash: string;
 }
 
+/** Bằng chứng customer ký (không có chữ ký công ty: công ty ký sẵn trên PDF). */
+export class ContractSignatureResponseDto {
+  signerId: string;
+  signerName: string;
+  signerEmail: string;
+  /** SHA-256 (hex) của PDF chưa ký tại thời điểm ký */
+  documentHash: string;
+  ipAddress: string | null;
+  signedAt: Date;
+
+  static from(s: ContractSignature): ContractSignatureResponseDto {
+    return Object.assign(new ContractSignatureResponseDto(), {
+      signerId: s.signerId,
+      signerName: s.signerNameSnapshot,
+      signerEmail: s.signerEmailSnapshot,
+      documentHash: s.documentHash,
+      ipAddress: s.ipAddress,
+      signedAt: s.signedAt,
+    });
+  }
+}
+
+export class ContractSignatureOtpResponseDto {
+  /** Thời hạn của OTP vừa gửi (phút) */
+  expiresInMinutes: number;
+}
+
 export class ContractResponseDto {
   id: string;
   projectId: string;
@@ -85,6 +113,8 @@ export class ContractResponseDto {
   cancelReason: string | null;
   createdAt: Date;
   updatedAt: Date;
+  /** Chữ ký của customer; null = chưa ký */
+  signature: ContractSignatureResponseDto | null;
   /** Theo `seqNo` tăng dần */
   milestones: PaymentMilestoneResponseDto[];
 
@@ -123,6 +153,9 @@ export class ContractResponseDto {
       cancelReason: contract.cancelReason,
       createdAt: contract.createdAt,
       updatedAt: contract.updatedAt,
+      signature: contract.signatures?.[0]
+        ? ContractSignatureResponseDto.from(contract.signatures[0])
+        : null,
       milestones: contract.milestones.map((m) =>
         PaymentMilestoneResponseDto.from(m),
       ),

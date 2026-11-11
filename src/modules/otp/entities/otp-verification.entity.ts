@@ -12,7 +12,12 @@ import {
 import { sqlIn } from '../../../database/postgres/sql-check.js';
 import { User } from '../../users/entities/user.entity.js';
 
-export const OTP_PURPOSES = ['ACCOUNT_ACTIVATION', 'PASSWORD_RESET'] as const;
+/** `CONTRACT_SIGNING`: OTP gắn với một hợp đồng (id hợp đồng đưa vào hash qua `scope`, không lưu cột riêng). */
+export const OTP_PURPOSES = [
+  'ACCOUNT_ACTIVATION',
+  'PASSWORD_RESET',
+  'CONTRACT_SIGNING',
+] as const;
 
 export type OtpPurpose = (typeof OTP_PURPOSES)[number];
 

@@ -18,7 +18,9 @@ const MS_PER_SECOND = 1_000;
 const MINUTES_PER_HOUR = 60;
 
 /**
- * OTP dùng chung cho kích hoạt tài khoản (tự đăng ký, nhận lời mời) và đặt lại mật khẩu.
+ * OTP dùng chung cho kích hoạt tài khoản (tự đăng ký, nhận lời mời), đặt lại mật khẩu và ký hợp đồng.
+ * OTP ký hợp đồng truyền `scope` = id hợp đồng: scope nằm trong HMAC nên mã của hợp đồng này
+ * không dùng được cho hợp đồng khác.
  * Service gọi `issue` rồi tự gửi mã qua `Mailer` sau khi commit.
  *
  * DB chỉ lưu HMAC-SHA256 của mã, gắn với user và mục đích: lộ DB mà không có khóa thì không
@@ -62,7 +64,7 @@ export class OtpService {
   async issue(
     userId: string,
     purpose: OtpPurpose,
-    options: { invitation?: boolean } = {},
+    options: { invitation?: boolean; scope?: string } = {},
   ): Promise<string> {
     // CSPRNG (`crypto.randomInt`), giữ số 0 ở đầu.
     const code = randomInt(OTP_CODE_SPACE)
@@ -78,7 +80,7 @@ export class OtpService {
         userId,
         purpose,
         channel: 'EMAIL',
-        codeHash: this.hashCode(userId, purpose, code),
+        codeHash: this.hashCode(userId, purpose, code, options.scope),
         expiresAt: new Date(now.getTime() + ttlMinutes * MS_PER_MINUTE),
         createdAt: now,
       });
@@ -100,6 +102,7 @@ export class OtpService {
     userId: string,
     purpose: OtpPurpose,
     code: string,
+    scope?: string,
   ): Promise<void> {
     const now = this.clock.now();
     const otp = await this.otps.findLatestUnverified(userId, purpose);
@@ -119,7 +122,7 @@ export class OtpService {
       );
     }
 
-    if (!this.codeMatches(userId, purpose, code, otp.codeHash)) {
+    if (!this.codeMatches(userId, purpose, code, otp.codeHash, scope)) {
       const attempts =
         (await this.otps.incrementAttempts(otp.id)) ?? otp.attemptCount + 1;
       throw new BusinessRuleError('OTP_INVALID', 'Mã OTP không đúng', {
@@ -156,10 +159,17 @@ export class OtpService {
     }
   }
 
-  private hashCode(userId: string, purpose: OtpPurpose, code: string): string {
-    return createHmac('sha256', this.hashKey)
-      .update(`${userId}:${purpose}:${code}`)
-      .digest('hex');
+  /** Không có `scope` thì giữ định dạng cũ, OTP đã phát trước đó vẫn hợp lệ. */
+  private hashCode(
+    userId: string,
+    purpose: OtpPurpose,
+    code: string,
+    scope?: string,
+  ): string {
+    const subject = scope
+      ? `${userId}:${purpose}:${scope}:${code}`
+      : `${userId}:${purpose}:${code}`;
+    return createHmac('sha256', this.hashKey).update(subject).digest('hex');
   }
 
   /** So sánh thời gian hằng (`timingSafeEqual`). */
@@ -168,9 +178,13 @@ export class OtpService {
     purpose: OtpPurpose,
     code: string,
     codeHash: string,
+    scope?: string,
   ): boolean {
     const expected = Buffer.from(codeHash, 'hex');
-    const actual = Buffer.from(this.hashCode(userId, purpose, code), 'hex');
+    const actual = Buffer.from(
+      this.hashCode(userId, purpose, code, scope),
+      'hex',
+    );
     return (
       expected.length === actual.length && timingSafeEqual(expected, actual)
     );

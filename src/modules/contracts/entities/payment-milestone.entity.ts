@@ -8,6 +8,7 @@ import {
   type Relation,
   Unique,
 } from 'typeorm';
+import { BusinessRuleError } from '../../../common/errors/index.js';
 import { sqlIn } from '../../../database/postgres/sql-check.js';
 import { DesignVersion } from '../../designs/entities/design-version.entity.js';
 import { Contract } from './contract.entity.js';
@@ -123,4 +124,17 @@ export class PaymentMilestone {
 
   @Column({ name: 'paid_at', type: 'timestamptz', nullable: true })
   paidAt: Date | null;
+
+  /** Phát hành yêu cầu thanh toán: PENDING → INVOICED. */
+  invoice(now: Date): void {
+    if (!MILESTONE_STATUS_TRANSITIONS[this.status].includes('INVOICED')) {
+      throw new BusinessRuleError(
+        'INVALID_MILESTONE_STATUS_TRANSITION',
+        `Không thể chuyển đợt thanh toán từ ${this.status} sang INVOICED`,
+        { milestoneId: this.id, from: this.status, to: 'INVOICED' },
+      );
+    }
+    this.status = 'INVOICED';
+    this.invoicedAt = now;
+  }
 }

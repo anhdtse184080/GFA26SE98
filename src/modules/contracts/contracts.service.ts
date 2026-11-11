@@ -81,7 +81,7 @@ export function invalidPdfFile(
 }
 
 /**
- * Hợp đồng thiết kế – phần soạn (DB_CONTEXT §4.3, §4.4, §6 quy tắc 4):
+ * Hợp đồng thiết kế – phần soạn (luồng ký, kích hoạt ở `ContractSigningService`) (DB_CONTEXT §4.3, §4.4, §6 quy tắc 4):
  * - Staff phụ trách tạo hợp đồng `DRAFT` kèm lịch thanh toán (dự án → `CONTRACT_PENDING`), sửa điều khoản,
  *   upload PDF chưa ký; chỉ khi `DRAFT` và `esign_status = NOT_SENT`.
  * - Ai xem được dự án thì xem được hợp đồng; riêng Customer chỉ thấy sau khi Staff gửi ký.
@@ -265,13 +265,10 @@ export class ContractsService {
     return this.getContractOrThrow(id);
   }
 
-  // ---------- Private ----------
+  // ---------- Dùng chung với ContractSigningService ----------
 
   /** Người không xem được dự án / Customer khi chưa gửi ký → 404 (không lộ hợp đồng tồn tại). */
-  private async getViewableContract(
-    id: string,
-    actor: AuthUser,
-  ): Promise<Contract> {
+  async getViewableContract(id: string, actor: AuthUser): Promise<Contract> {
     const contract = await this.getContractOrThrow(id);
     try {
       await this.projects.getAccessibleProject(contract.projectId, actor);
@@ -288,10 +285,7 @@ export class ContractsService {
   }
 
   /** Staff phụ trách dự án của hợp đồng; không xem được dự án → 404, xem được nhưng không phụ trách → 403. */
-  private async getManagedContract(
-    id: string,
-    actor: AuthUser,
-  ): Promise<Contract> {
+  async getManagedContract(id: string, actor: AuthUser): Promise<Contract> {
     const contract = await this.getContractOrThrow(id);
     try {
       await this.projects.getManagedProject(contract.projectId, actor);
@@ -304,15 +298,11 @@ export class ContractsService {
     return contract;
   }
 
-  private async getContractOrThrow(id: string): Promise<Contract> {
+  /** Kèm `milestones`, `signatures`. @throws NotFoundError `CONTRACT_NOT_FOUND` */
+  async getContractOrThrow(id: string): Promise<Contract> {
     const contract = await this.contracts.findById(id);
     if (!contract) throw this.contractNotFound({ contractId: id });
     return contract;
-  }
-
-  /** Customer chỉ thấy hợp đồng sau khi Staff gửi ký; các role khác theo quyền xem dự án. */
-  private isVisibleTo(contract: Contract, actor: AuthUser): boolean {
-    return actor.role !== 'CUSTOMER' || contract.esignStatus !== 'NOT_SENT';
   }
 
   /**
@@ -321,7 +311,7 @@ export class ContractsService {
    * tổng `amount` = `totalDesignFee`.
    * @throws BusinessRuleError `INVALID_MILESTONES` | `MILESTONE_TOTAL_MISMATCH`
    */
-  private assertValidMilestones(
+  assertValidMilestones(
     totalDesignFee: string,
     milestones: readonly Pick<
       MilestoneInput,
@@ -372,6 +362,24 @@ export class ContractsService {
     }
   }
 
+  /** Xóa file trên FileStorage, lỗi chỉ ghi log (file mồ côi không ảnh hưởng dữ liệu). */
+  async deleteFileQuietly(key: string): Promise<void> {
+    try {
+      await this.storage.delete(key);
+    } catch (error) {
+      this.logger.warn(
+        `Không xóa được file ${key}: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
+  }
+
+  // ---------- Private ----------
+
+  /** Customer chỉ thấy hợp đồng sau khi Staff gửi ký; các role khác theo quyền xem dự án. */
+  private isVisibleTo(contract: Contract, actor: AuthUser): boolean {
+    return actor.role !== 'CUSTOMER' || contract.esignStatus !== 'NOT_SENT';
+  }
+
   private toNewMilestones(
     milestones: readonly MilestoneInput[],
   ): NewMilestone[] {
@@ -398,16 +406,6 @@ export class ContractsService {
   private normalizeFileName(originalName: string): string {
     const name = Buffer.from(originalName, 'latin1').toString('utf8').trim();
     return (name || 'contract.pdf').slice(0, MAX_FILE_NAME_LENGTH);
-  }
-
-  private async deleteFileQuietly(key: string): Promise<void> {
-    try {
-      await this.storage.delete(key);
-    } catch (error) {
-      this.logger.warn(
-        `Không xóa được file ${key}: ${error instanceof Error ? error.message : String(error)}`,
-      );
-    }
   }
 
   /** `HD-YYMMDD-XXXX`, ngày theo giờ Việt Nam. */

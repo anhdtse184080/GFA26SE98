@@ -1,5 +1,4 @@
 import {
-  Check,
   Column,
   Entity,
   Index,
@@ -9,27 +8,16 @@ import {
   type Relation,
   Unique,
 } from 'typeorm';
-import { sqlIn } from '../../../database/postgres/sql-check.js';
 import { User } from '../../users/entities/user.entity.js';
 import { Contract } from './contract.entity.js';
 
-export const SIGNER_ROLES = ['CUSTOMER', 'COMPANY'] as const;
-export type SignerRole = (typeof SIGNER_ROLES)[number];
-
 /**
- * Bằng chứng một bên đã ký hợp đồng (mỗi bên tối đa 1 dòng). Chỉ thêm mới, không sửa, không xóa.
- * `CUSTOMER` = `projects.customer_id`; `COMPANY` = Staff phụ trách dự án ký thay công ty.
+ * Bằng chứng customer đã ký hợp đồng (mỗi hợp đồng tối đa 1 dòng). Chỉ thêm mới, không sửa, không xóa.
+ * `signer_id` = `projects.customer_id`. Chữ ký công ty nằm sẵn trong file PDF, không có dòng ở bảng này.
  */
 @Entity({ name: 'contract_signatures' })
-@Unique('uq_contract_signatures_contract_id_signer_role', [
-  'contractId',
-  'signerRole',
-])
+@Unique('uq_contract_signatures_contract_id', ['contractId'])
 @Index('idx_contract_signatures_signer_id', ['signerId'])
-@Check(
-  'chk_contract_signatures_signer_role',
-  sqlIn('signer_role', SIGNER_ROLES),
-)
 export class ContractSignature {
   @PrimaryGeneratedColumn('uuid', {
     primaryKeyConstraintName: 'pk_contract_signatures',
@@ -39,7 +27,7 @@ export class ContractSignature {
   @Column({ name: 'contract_id', type: 'uuid' })
   contractId: string;
 
-  @ManyToOne(() => Contract, { nullable: false })
+  @ManyToOne(() => Contract, (c) => c.signatures, { nullable: false })
   @JoinColumn({
     name: 'contract_id',
     foreignKeyConstraintName: 'fk_contract_signatures_contract_id',
@@ -56,16 +44,13 @@ export class ContractSignature {
   })
   signer?: Relation<User>;
 
-  @Column({ name: 'signer_role', type: 'varchar', length: 10 })
-  signerRole: SignerRole;
-
   @Column({ name: 'signer_name_snapshot', type: 'varchar', length: 150 })
   signerNameSnapshot: string;
 
   @Column({ name: 'signer_email_snapshot', type: 'varchar', length: 255 })
   signerEmailSnapshot: string;
 
-  /** SHA-256 (hex) của PDF chưa ký tại thời điểm ký. */
+  /** SHA-256 (hex) của PDF chưa ký tính lại tại thời điểm ký; bằng `contracts.unsigned_file_hash`. */
   @Column({ name: 'document_hash', type: 'varchar', length: 64 })
   documentHash: string;
 
