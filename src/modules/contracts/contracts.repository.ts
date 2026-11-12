@@ -168,6 +168,30 @@ export class ContractsRepository {
     }
   }
 
+  /** Đợt thanh toán kèm `contract`. */
+  findMilestoneById(id: string): Promise<PaymentMilestone | null> {
+    return this.milestoneRepo.findOne({
+      where: { id },
+      relations: { contract: true },
+    });
+  }
+
+  /** Khóa dòng đợt thanh toán đến hết transaction; không kèm quan hệ. */
+  findMilestoneByIdForUpdate(id: string): Promise<PaymentMilestone | null> {
+    return this.milestoneRepo.findOne({
+      where: { id },
+      lock: { mode: 'pessimistic_write' },
+    });
+  }
+
+  /** Ghi trạng thái thanh toán của đợt. */
+  async saveMilestonePayment(milestone: PaymentMilestone): Promise<void> {
+    await this.milestoneRepo.update(
+      { id: milestone.id },
+      { status: milestone.status, paidAt: milestone.paidAt },
+    );
+  }
+
   /** Chỉ thêm mới. Trùng `contract_id` (đã có chữ ký) → `false`. */
   async insertSignature(signature: NewSignature): Promise<boolean> {
     try {

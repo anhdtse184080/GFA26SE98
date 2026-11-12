@@ -270,8 +270,8 @@ export class ProjectsService {
   }
 
   /**
-   * Đường tạm đưa dự án sang IN_DESIGN khi chưa có luồng ký / kích hoạt hợp đồng và thanh toán đợt cọc.
-   * TODO(contract): bỏ route `POST /projects/:id/design-kickoff` và method này khi có luồng thật (quy tắc 4).
+   * Staff phụ trách / Admin đưa dự án REQUIREMENT_ANALYSIS (đã ký hợp đồng + trả cọc) sang IN_DESIGN.
+   * TODO(ai): bỏ route `POST /projects/:id/design-kickoff` khi AI phân tích yêu cầu tự chuyển giai đoạn.
    * @throws NotFoundError `PROJECT_NOT_FOUND`
    * @throws ForbiddenError `NOT_PROJECT_STAFF`
    * @throws BusinessRuleError `DESIGNER_NOT_ASSIGNED` | `INVALID_PROJECT_STATUS_TRANSITION`
@@ -285,7 +285,7 @@ export class ProjectsService {
         { projectId: id },
       );
     }
-    project.startDesignWithoutContract();
+    project.startDesign();
     await this.projects.save(project);
     return this.getProjectOrThrow(id);
   }
@@ -392,6 +392,19 @@ export class ProjectsService {
   }
 
   /**
+   * CONTRACT_PENDING → REQUIREMENT_ANALYSIS khi đợt DEPOSIT được thanh toán. Không kiểm tra quyền
+   * (webhook cổng thanh toán); gọi trong transaction của module thanh toán / hợp đồng.
+   * @throws NotFoundError `PROJECT_NOT_FOUND`
+   * @throws BusinessRuleError `INVALID_PROJECT_STATUS_TRANSITION`
+   */
+  async startRequirementAnalysis(id: string): Promise<Project> {
+    const project = await this.getProjectOrThrow(id);
+    project.startRequirementAnalysis();
+    await this.projects.save(project);
+    return project;
+  }
+
+  /**
    * Chuyển giai đoạn dự án theo thiết kế được duyệt (module designs gọi trong transaction của nó):
    * duyệt mặt bằng → PRODUCT_SELECTION, duyệt sản phẩm → QUOTING.
    * @throws NotFoundError `PROJECT_NOT_FOUND`
@@ -409,7 +422,8 @@ export class ProjectsService {
 
   // ---------- Private ----------
 
-  private async getProjectOrThrow(id: string): Promise<Project> {
+  /** Không kiểm tra quyền: chỉ dùng cho thao tác hệ thống (webhook thanh toán, email). @throws NotFoundError `PROJECT_NOT_FOUND` */
+  async getProjectOrThrow(id: string): Promise<Project> {
     const project = await this.projects.findById(id);
     if (!project) throw this.projectNotFound(id);
     return project;

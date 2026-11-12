@@ -9,7 +9,11 @@ import {
 import { contractSignedEmail } from '../../common/mail-templates/contract-signed.template.js';
 import { contractSigningOtpEmail } from '../../common/mail-templates/contract-signing-otp.template.js';
 import { contractSigningRequestEmail } from '../../common/mail-templates/contract-signing-request.template.js';
-import type { MailContent } from '../../common/mail-templates/mail-layout.js';
+import {
+  formatVnd,
+  type MailContent,
+} from '../../common/mail-templates/mail-layout.js';
+import { paymentRequestEmail } from '../../common/mail-templates/payment-request.template.js';
 import { CLOCK, type Clock } from '../../common/ports/clock.js';
 import {
   CONTRACT_PDF_RENDERER,
@@ -28,6 +32,7 @@ import { UsersService } from '../users/users.service.js';
 import { ContractsRepository } from './contracts.repository.js';
 import { ContractsService } from './contracts.service.js';
 import type { Contract } from './entities/contract.entity.js';
+import type { PaymentMilestone } from './entities/payment-milestone.entity.js';
 
 /** IP, user agent của request ký (bằng chứng ở `contract_signatures`). */
 export interface SigningClient {
@@ -41,12 +46,13 @@ const MAX_IP_LENGTH = 45;
 const MAX_USER_AGENT_LENGTH = 500;
 
 /**
- * Ký hợp đồng trong hệ thống và kích hoạt (DB_CONTEXT §4.3, §6 quy tắc 4; ARCHITECTURE §5):
+ * Ký hợp đồng trong hệ thống, ký xong tự kích hoạt (DB_CONTEXT §4.3, §6 quy tắc 4; ARCHITECTURE §5):
  * - Đại diện công ty ký sẵn trên PDF ngoài hệ thống; trong hệ thống **chỉ customer ký**.
  * - Staff phụ trách gửi ký (cần file chưa ký + tổng các đợt = phí thiết kế), rút lại khi customer chưa ký.
  * - Customer của dự án nhận OTP `CONTRACT_SIGNING` (gắn id hợp đồng) rồi ký; hệ thống đối chiếu SHA-256 file
  *   chưa ký, sinh PDF đã ký (thêm trang chứng nhận), ghi `contract_signatures`.
- * - Staff kích hoạt hợp đồng đã ký: DRAFT → ACTIVE, đợt DEPOSIT → INVOICED (cùng transaction).
+ * - Ký xong hợp đồng tự kích hoạt trong cùng transaction: DRAFT → ACTIVE, đợt DEPOSIT → INVOICED
+ *   (không có bước Staff kích hoạt). Khách trả cọc (module payments) → dự án sang REQUIREMENT_ANALYSIS.
  */
 @Injectable()
 export class ContractSigningService {
@@ -151,9 +157,11 @@ export class ContractSigningService {
 
   /**
    * Customer ký bằng OTP. Thứ tự (ARCHITECTURE §5): kiểm OTP + SHA-256 file chưa ký → sinh PDF đã ký và upload
-   * → transaction ghi chữ ký + file đã ký → commit xong email báo Staff phụ trách.
+   * → transaction ghi chữ ký + file đã ký + kích hoạt hợp đồng (DRAFT → ACTIVE, đợt `ON_CONTRACT_ACTIVE` → INVOICED)
+   * → commit xong email báo Staff phụ trách và yêu cầu customer thanh toán đợt cọc.
    * @throws NotFoundError `CONTRACT_NOT_FOUND`
    * @throws BusinessRuleError `CONTRACT_NOT_AWAITING_SIGNATURE` | `OTP_INVALID` | `OTP_EXPIRED` | `CONTRACT_FILE_TAMPERED`
+   *   | `MILESTONE_TOTAL_MISMATCH` | `INVALID_MILESTONES`
    * @throws TooManyRequestsError `OTP_TOO_MANY_ATTEMPTS`
    * @throws ConflictError `CONTRACT_ALREADY_SIGNED`
    */
@@ -205,9 +213,10 @@ export class ContractSigningService {
     const key = `contracts/${id}/signed-${now.getTime()}.pdf`;
     await this.storage.save(key, signedPdf, 'application/pdf');
 
-    // 3. Transaction: ghi chữ ký + file đã ký; lỗi thì bỏ file vừa upload.
+    // 3. Transaction: ghi chữ ký + file đã ký, kích hoạt hợp đồng, phát hành đợt cọc; lỗi thì bỏ file vừa upload.
+    let invoiced: PaymentMilestone[];
     try {
-      await this.uow.run(async () => {
+      invoiced = await this.uow.run(async () => {
         const current = await this.lockContract(id);
         if (current.unsignedFileHash !== documentHash) {
           throw new BusinessRuleError(
@@ -240,13 +249,14 @@ export class ContractSigningService {
           );
         }
         await this.contracts.saveEsign(current);
+        return this.activate(current, now);
       });
     } catch (error) {
       await this.contractsService.deleteFileQuietly(key);
       throw error;
     }
 
-    // 4. Commit xong: báo Staff phụ trách.
+    // 4. Commit xong: báo Staff phụ trách, yêu cầu customer thanh toán đợt vừa phát hành.
     const staff = await this.users.findById(project.staffId);
     if (staff) {
       await this.sendQuietly(
@@ -259,38 +269,47 @@ export class ContractSigningService {
         }),
       );
     }
-    return this.contractsService.getContractOrThrow(id);
-  }
-
-  /**
-   * Staff kích hoạt: chỉ khi customer đã ký (có PDF đã ký) và tổng các đợt = phí thiết kế.
-   * DRAFT → ACTIVE, các đợt `ON_CONTRACT_ACTIVE` (DEPOSIT) → INVOICED, cùng transaction.
-   * Dự án giữ CONTRACT_PENDING đến khi đợt cọc PAID (module payments).
-   * @throws NotFoundError `CONTRACT_NOT_FOUND`
-   * @throws ForbiddenError `NOT_PROJECT_STAFF`
-   * @throws BusinessRuleError `CONTRACT_NOT_SIGNED` | `MILESTONE_TOTAL_MISMATCH` | `INVALID_CONTRACT_STATUS_TRANSITION`
-   */
-  async activate(id: string, actor: AuthUser): Promise<Contract> {
-    await this.contractsService.getManagedContract(id, actor);
-    await this.uow.run(async () => {
-      const contract = await this.lockContract(id);
-      const now = this.clock.now();
-      contract.activate(now);
-      const milestones = contract.milestones ?? [];
-      this.contractsService.assertValidMilestones(
-        contract.totalDesignFee,
-        milestones,
+    for (const milestone of invoiced) {
+      await this.sendQuietly(
+        customer,
+        paymentRequestEmail({
+          fullName: customer.fullName,
+          contractNo: contract.contractNo,
+          projectTitle: project.title,
+          milestoneName: milestone.name,
+          amount: formatVnd(milestone.amount),
+        }),
       );
-      const invoiced = milestones.filter(
-        (m) => m.dueTrigger === 'ON_CONTRACT_ACTIVE',
-      );
-      for (const m of invoiced) m.invoice(now);
-      await this.contracts.saveActivation(contract, invoiced);
-    });
+    }
     return this.contractsService.getContractOrThrow(id);
   }
 
   // ---------- Private ----------
+
+  /**
+   * Kích hoạt hợp đồng vừa ký (trong transaction ký): tổng các đợt = phí thiết kế, DRAFT → ACTIVE,
+   * các đợt `ON_CONTRACT_ACTIVE` (DEPOSIT) → INVOICED. Dự án giữ CONTRACT_PENDING đến khi đợt cọc PAID.
+   * Trả các đợt vừa phát hành.
+   * @throws BusinessRuleError `CONTRACT_NOT_SIGNED` | `MILESTONE_TOTAL_MISMATCH` | `INVALID_MILESTONES`
+   *   | `INVALID_CONTRACT_STATUS_TRANSITION`
+   */
+  private async activate(
+    contract: Contract,
+    now: Date,
+  ): Promise<PaymentMilestone[]> {
+    const milestones = contract.milestones ?? [];
+    this.contractsService.assertValidMilestones(
+      contract.totalDesignFee,
+      milestones,
+    );
+    contract.activate(now);
+    const invoiced = milestones.filter(
+      (m) => m.dueTrigger === 'ON_CONTRACT_ACTIVE',
+    );
+    for (const m of invoiced) m.invoice(now);
+    await this.contracts.saveActivation(contract, invoiced);
+    return invoiced;
+  }
 
   /** Khóa dòng hợp đồng đến hết transaction rồi đọc lại kèm `milestones`. */
   private async lockContract(id: string): Promise<Contract> {

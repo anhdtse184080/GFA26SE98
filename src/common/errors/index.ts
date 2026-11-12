@@ -6,6 +6,7 @@ export {
   ForbiddenError,
   NotFoundError,
   RequestValidationError,
+  ServiceUnavailableError,
   TooManyRequestsError,
   UnauthorizedError,
   type FieldError,

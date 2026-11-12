@@ -18,6 +18,7 @@ import {
 } from '../../common/ports/file-storage.js';
 import type { UploadedFileData } from '../../common/upload/single-file-upload.js';
 import { UnitOfWork } from '../../database/unit-of-work.js';
+import type { Project } from '../projects/entities/project.entity.js';
 import { ProjectsService } from '../projects/projects.service.js';
 import {
   ContractsRepository,
@@ -30,6 +31,7 @@ import type {
 import type {
   MilestoneDueTrigger,
   MilestoneStageType,
+  PaymentMilestone,
 } from './entities/payment-milestone.entity.js';
 
 export interface MilestoneInput {
@@ -53,6 +55,13 @@ export interface CreateContractInput {
 export type UpdateContractInput = ContractTermsPatch & {
   milestones?: MilestoneInput[];
 };
+
+/** Đợt thanh toán kèm hợp đồng và dự án (module payments dùng). */
+export interface MilestoneContext {
+  milestone: PaymentMilestone;
+  contract: Contract;
+  project: Project;
+}
 
 /** File tải về: nội dung + metadata để controller dựng response. */
 export interface ContractFile {
@@ -81,7 +90,7 @@ export function invalidPdfFile(
 }
 
 /**
- * Hợp đồng thiết kế – phần soạn (luồng ký, kích hoạt ở `ContractSigningService`) (DB_CONTEXT §4.3, §4.4, §6 quy tắc 4):
+ * Hợp đồng thiết kế – phần soạn (luồng ký + tự kích hoạt ở `ContractSigningService`) (DB_CONTEXT §4.3, §4.4, §6 quy tắc 4):
  * - Staff phụ trách tạo hợp đồng `DRAFT` kèm lịch thanh toán (dự án → `CONTRACT_PENDING`), sửa điều khoản,
  *   upload PDF chưa ký; chỉ khi `DRAFT` và `esign_status = NOT_SENT`.
  * - Ai xem được dự án thì xem được hợp đồng; riêng Customer chỉ thấy sau khi Staff gửi ký.
@@ -362,6 +371,86 @@ export class ContractsService {
     }
   }
 
+  // ---------- Dùng chung với module payments ----------
+
+  /**
+   * Đợt customer của dự án được thanh toán: hợp đồng ACTIVE, đợt INVOICED | OVERDUE.
+   * Không phải customer của dự án → 404 (không lộ đợt tồn tại).
+   * @throws NotFoundError `MILESTONE_NOT_FOUND`
+   * @throws BusinessRuleError `MILESTONE_NOT_PAYABLE`
+   */
+  async getPayableMilestone(
+    milestoneId: string,
+    actor: AuthUser,
+  ): Promise<MilestoneContext> {
+    const context = await this.getViewableMilestone(milestoneId, actor);
+    const { milestone, contract, project } = context;
+    if (actor.role !== 'CUSTOMER' || project.customerId !== actor.id) {
+      throw this.milestoneNotFound(milestoneId);
+    }
+    if (contract.status !== 'ACTIVE' || !milestone.isPayable()) {
+      throw new BusinessRuleError(
+        'MILESTONE_NOT_PAYABLE',
+        'Đợt thanh toán chưa được phát hành hoặc đã thanh toán',
+        {
+          milestoneId,
+          milestoneStatus: milestone.status,
+          contractStatus: contract.status,
+        },
+      );
+    }
+    return context;
+  }
+
+  /**
+   * Đợt thanh toán actor xem được (theo quyền xem hợp đồng / dự án).
+   * @throws NotFoundError `MILESTONE_NOT_FOUND`
+   */
+  async getViewableMilestone(
+    milestoneId: string,
+    actor: AuthUser,
+  ): Promise<MilestoneContext> {
+    const milestone = await this.getMilestoneOrThrow(milestoneId);
+    let contract: Contract;
+    try {
+      contract = await this.getViewableContract(milestone.contractId, actor);
+    } catch (error) {
+      if (error instanceof NotFoundError) {
+        throw this.milestoneNotFound(milestoneId);
+      }
+      throw error;
+    }
+    const project = await this.projects.getProjectOrThrow(contract.projectId);
+    return { milestone, contract, project };
+  }
+
+  /**
+   * Ghi nhận đợt đã thanh toán (gọi trong transaction của module payments, không kiểm tra quyền):
+   * INVOICED | OVERDUE → PAID; đợt DEPOSIT và dự án đang CONTRACT_PENDING → REQUIREMENT_ANALYSIS.
+   * Đợt không còn chờ thanh toán (đã PAID / CANCELLED) → `null` (khách trả trùng, Staff xử lý hoàn tiền).
+   * @throws NotFoundError `MILESTONE_NOT_FOUND` | `CONTRACT_NOT_FOUND` | `PROJECT_NOT_FOUND`
+   */
+  async markMilestonePaid(
+    milestoneId: string,
+    now: Date,
+  ): Promise<MilestoneContext | null> {
+    const locked = await this.contracts.findMilestoneByIdForUpdate(milestoneId);
+    if (!locked) throw this.milestoneNotFound(milestoneId);
+    if (!locked.isPayable()) return null;
+    locked.markPaid(now);
+    await this.contracts.saveMilestonePayment(locked);
+
+    const contract = await this.getContractOrThrow(locked.contractId);
+    let project = await this.projects.getProjectOrThrow(contract.projectId);
+    if (
+      locked.stageType === 'DEPOSIT' &&
+      project.status === 'CONTRACT_PENDING'
+    ) {
+      project = await this.projects.startRequirementAnalysis(project.id);
+    }
+    return { milestone: locked, contract, project };
+  }
+
   /** Xóa file trên FileStorage, lỗi chỉ ghi log (file mồ côi không ảnh hưởng dữ liệu). */
   async deleteFileQuietly(key: string): Promise<void> {
     try {
@@ -419,6 +508,20 @@ export class ContractsService {
       suffix += CONTRACT_NO_ALPHABET[randomInt(CONTRACT_NO_ALPHABET.length)];
     }
     return `HD-${yy}${mm}${dd}-${suffix}`;
+  }
+
+  private async getMilestoneOrThrow(id: string): Promise<PaymentMilestone> {
+    const milestone = await this.contracts.findMilestoneById(id);
+    if (!milestone) throw this.milestoneNotFound(id);
+    return milestone;
+  }
+
+  private milestoneNotFound(milestoneId: string): NotFoundError {
+    return new NotFoundError(
+      'MILESTONE_NOT_FOUND',
+      'Không tìm thấy đợt thanh toán',
+      { milestoneId },
+    );
   }
 
   private contractNotFound(details: Record<string, unknown>): NotFoundError {

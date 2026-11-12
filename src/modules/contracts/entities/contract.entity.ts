@@ -256,7 +256,7 @@ export class Contract {
     this.esignCompletedAt = file.now;
   }
 
-  /** Staff kích hoạt: DRAFT → ACTIVE; chỉ khi customer đã ký và đã có PDF đã ký. */
+  /** Tự kích hoạt khi customer ký xong (cùng transaction ký): DRAFT → ACTIVE; chỉ khi đã ký và đã có PDF đã ký. */
   activate(now: Date): void {
     if (this.esignStatus !== 'SIGNED' || !this.signedFileKey) {
       throw new BusinessRuleError(

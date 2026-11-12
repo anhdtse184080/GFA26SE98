@@ -6,6 +6,7 @@ import {
   IsIn,
   IsInt,
   IsNotEmpty,
+  IsOptional,
   IsString,
   IsUrl,
   Max,
@@ -194,6 +195,31 @@ export class EnvironmentVariables {
   /** JSON key của service account (quyền đọc/ghi object trên bucket), mã hóa base64 trên một dòng. */
   @IsGcsCredentials()
   GCS_CREDENTIALS_BASE64: string;
+
+  /**
+   * Khóa kênh thanh toán PayOS (my.payos.vn → Kênh thanh toán). Không khai báo thì app vẫn chạy,
+   * tạo link thanh toán trả 503 PAYMENT_GATEWAY_NOT_CONFIGURED.
+   */
+  @IsOptional()
+  @IsString()
+  @IsNotEmpty()
+  PAYOS_CLIENT_ID?: string;
+
+  @IsOptional()
+  @IsString()
+  @IsNotEmpty()
+  PAYOS_API_KEY?: string;
+
+  @IsOptional()
+  @IsString()
+  @IsNotEmpty()
+  PAYOS_CHECKSUM_KEY?: string;
+
+  /** Thời hạn link / mã QR thanh toán (phút). */
+  @IsInt()
+  @Min(1)
+  @Max(1440)
+  PAYMENT_LINK_TTL_MINUTES: number = 15;
 
   /** Bật Swagger UI tại `/docs` (mặc định bật). Chuyển tay như `MAIL_SECURE`. */
   @Transform(({ obj }: { obj: Record<string, unknown> }) =>

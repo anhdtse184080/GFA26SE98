@@ -34,6 +34,9 @@ export class BusinessRuleError extends DomainError {}
 /** Vượt giới hạn tần suất (gửi lại OTP quá sớm, nhập sai quá số lần). */
 export class TooManyRequestsError extends DomainError {}
 
+/** Dịch vụ ngoài (cổng thanh toán…) chưa cấu hình hoặc đang lỗi. */
+export class ServiceUnavailableError extends DomainError {}
+
 export interface FieldError {
   field: string;
   errors: string[];

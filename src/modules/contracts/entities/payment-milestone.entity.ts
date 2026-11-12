@@ -137,4 +137,22 @@ export class PaymentMilestone {
     this.status = 'INVOICED';
     this.invoicedAt = now;
   }
+
+  /** Khách thanh toán thành công: INVOICED | OVERDUE → PAID. */
+  markPaid(now: Date): void {
+    if (!MILESTONE_STATUS_TRANSITIONS[this.status].includes('PAID')) {
+      throw new BusinessRuleError(
+        'INVALID_MILESTONE_STATUS_TRANSITION',
+        `Không thể chuyển đợt thanh toán từ ${this.status} sang PAID`,
+        { milestoneId: this.id, from: this.status, to: 'PAID' },
+      );
+    }
+    this.status = 'PAID';
+    this.paidAt = now;
+  }
+
+  /** Customer chỉ thanh toán được đợt đã phát hành, chưa trả. */
+  isPayable(): boolean {
+    return this.status === 'INVOICED' || this.status === 'OVERDUE';
+  }
 }

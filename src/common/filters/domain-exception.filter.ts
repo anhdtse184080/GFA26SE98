@@ -15,6 +15,7 @@ import {
   ForbiddenError,
   NotFoundError,
   RequestValidationError,
+  ServiceUnavailableError,
   TooManyRequestsError,
   UnauthorizedError,
 } from '../errors/index.js';
@@ -37,6 +38,7 @@ const DOMAIN_STATUS: ReadonlyArray<[DomainErrorClass, HttpStatus]> = [
   [ConflictError, HttpStatus.CONFLICT],
   [BusinessRuleError, HttpStatus.UNPROCESSABLE_ENTITY],
   [TooManyRequestsError, HttpStatus.TOO_MANY_REQUESTS],
+  [ServiceUnavailableError, HttpStatus.SERVICE_UNAVAILABLE],
 ];
 
 /** Chuyển mọi lỗi sang `{ code, message, details }`. Lỗi không xác định → 500, không lộ stack. */

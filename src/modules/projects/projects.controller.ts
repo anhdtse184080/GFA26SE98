@@ -116,9 +116,9 @@ export class ProjectsController {
   }
 
   /**
-   * TẠM (TODO(contract)): Staff phụ trách / Admin đưa dự án DRAFT | CONTRACT_PENDING | REQUIREMENT_ANALYSIS đã có designer
-   * sang IN_DESIGN, không qua ký hợp đồng và thanh toán đợt cọc. Chưa giao designer → 422 DESIGNER_NOT_ASSIGNED.
-   * Bỏ khi có luồng hợp đồng thật.
+   * TẠM (TODO(ai)): Staff phụ trách / Admin đưa dự án REQUIREMENT_ANALYSIS (khách đã ký hợp đồng và trả cọc) đã có
+   * designer sang IN_DESIGN. Chưa giao designer → 422 DESIGNER_NOT_ASSIGNED; dự án ở trạng thái khác (vd CONTRACT_PENDING
+   * chưa trả cọc) → 422 INVALID_PROJECT_STATUS_TRANSITION. Bỏ khi AI phân tích yêu cầu tự chuyển giai đoạn.
    */
   @Roles('STAFF', 'ADMIN')
   @Post(':id/design-kickoff')

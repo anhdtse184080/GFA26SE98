@@ -9,6 +9,7 @@ import {
   GcsFileStorage,
 } from '../infrastructure/gcs-file-storage.js';
 import { createMailer } from '../infrastructure/mail/create-mailer.js';
+import { PayosPaymentGateway } from '../infrastructure/payos-payment-gateway.js';
 import { PdfLibContractRenderer } from '../infrastructure/pdf/pdf-lib-contract-renderer.js';
 import { SystemClock } from '../infrastructure/system-clock.js';
 import { DomainExceptionFilter } from './filters/domain-exception.filter.js';
@@ -18,6 +19,7 @@ import { CONTRACT_PDF_RENDERER } from './ports/contract-pdf-renderer.js';
 import { FILE_STORAGE } from './ports/file-storage.js';
 import { MAILER } from './ports/mailer.js';
 import { PASSWORD_HASHER } from './ports/password-hasher.js';
+import { PAYMENT_GATEWAY } from './ports/payment-gateway.js';
 import { createValidationPipe } from './validation/validation.pipe.js';
 
 @Global()
@@ -53,6 +55,21 @@ import { createValidationPipe } from './validation/validation.pipe.js';
         ),
     },
     { provide: CAD_FILES, useClass: DxfCadFiles },
+    {
+      provide: PAYMENT_GATEWAY,
+      inject: [ConfigService],
+      // Thiếu một trong ba khóa → gateway "chưa cấu hình", app vẫn khởi động.
+      useFactory: (config: ConfigService<EnvironmentVariables, true>) => {
+        const clientId = config.get('PAYOS_CLIENT_ID', { infer: true });
+        const apiKey = config.get('PAYOS_API_KEY', { infer: true });
+        const checksumKey = config.get('PAYOS_CHECKSUM_KEY', { infer: true });
+        return new PayosPaymentGateway(
+          clientId && apiKey && checksumKey
+            ? { clientId, apiKey, checksumKey }
+            : null,
+        );
+      },
+    },
     { provide: APP_FILTER, useClass: DomainExceptionFilter },
     { provide: APP_PIPE, useFactory: createValidationPipe },
   ],
@@ -63,6 +80,7 @@ import { createValidationPipe } from './validation/validation.pipe.js';
     FILE_STORAGE,
     CAD_FILES,
     CONTRACT_PDF_RENDERER,
+    PAYMENT_GATEWAY,
   ],
 })
 export class CommonModule {}

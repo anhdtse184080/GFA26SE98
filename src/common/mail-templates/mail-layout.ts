@@ -30,3 +30,9 @@ ${body}
 export function renderOtp(otp: string): string {
   return `<p style="font-size:28px;font-weight:bold;letter-spacing:6px;text-align:center;margin:24px 0">${escapeHtml(otp)}</p>`;
 }
+
+/** Tiền VND (chuỗi NUMERIC) để hiển thị trong email, vd `2000000.00` → `2.000.000 ₫`. */
+export function formatVnd(amount: string): string {
+  const [whole] = amount.split('.');
+  return `${whole.replace(/\B(?=(\d{3})+(?!\d))/g, '.')} ₫`;
+}

@@ -202,24 +202,16 @@ export class Project {
   }
 
   /**
-   * Đường tạm: DRAFT | CONTRACT_PENDING | REQUIREMENT_ANALYSIS → IN_DESIGN, không qua hợp đồng.
-   * TODO(contract): xóa khi có kích hoạt hợp đồng + thanh toán đợt DEPOSIT (DB_CONTEXT §6 quy tắc 4: chỉ khi hợp đồng
-   * ACTIVE và DEPOSIT PAID mới sang REQUIREMENT_ANALYSIS / IN_DESIGN). Hợp đồng (nếu có) vẫn giữ trạng thái hiện tại.
+   * REQUIREMENT_ANALYSIS → IN_DESIGN (Staff bắt đầu thiết kế sau khi khách đã ký và trả cọc).
+   * TODO(ai): chuyển tự động khi có AI phân tích yêu cầu.
    */
-  startDesignWithoutContract(): void {
-    const from: readonly ProjectStatus[] = [
-      'DRAFT',
-      'CONTRACT_PENDING',
-      'REQUIREMENT_ANALYSIS',
-    ];
-    if (!from.includes(this.status)) {
-      throw new BusinessRuleError(
-        'INVALID_PROJECT_STATUS_TRANSITION',
-        `Không thể chuyển dự án từ ${this.status} sang IN_DESIGN`,
-        { from: this.status, to: 'IN_DESIGN' },
-      );
-    }
-    this.status = 'IN_DESIGN';
+  startDesign(): void {
+    this.transitionTo('IN_DESIGN');
+  }
+
+  /** CONTRACT_PENDING → REQUIREMENT_ANALYSIS (hợp đồng ACTIVE và đợt DEPOSIT vừa PAID). */
+  startRequirementAnalysis(): void {
+    this.transitionTo('REQUIREMENT_ANALYSIS');
   }
 
   /** DRAFT → CONTRACT_PENDING (khi Staff tạo hợp đồng). */

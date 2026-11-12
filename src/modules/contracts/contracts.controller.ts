@@ -208,7 +208,8 @@ export class ContractsController {
   }
 
   /**
-   * Customer ký bằng OTP: hệ thống sinh PDF đã ký (thêm trang chứng nhận), esignStatus → SIGNED.
+   * Customer ký bằng OTP: hệ thống sinh PDF đã ký (thêm trang chứng nhận), esignStatus → SIGNED và hợp đồng tự
+   * kích hoạt (DRAFT → ACTIVE, đợt DEPOSIT → INVOICED, email yêu cầu thanh toán cọc). Không có bước Staff kích hoạt.
    * OTP sai → 422 OTP_INVALID; file chưa ký bị thay → 422 CONTRACT_FILE_TAMPERED.
    */
   @Roles('CUSTOMER')
@@ -225,19 +226,5 @@ export class ContractsController {
       userAgent: userAgent ?? null,
     });
     return ContractResponseDto.from(contract);
-  }
-
-  /**
-   * Staff phụ trách kích hoạt hợp đồng đã ký: DRAFT → ACTIVE, đợt DEPOSIT → INVOICED.
-   * Chưa ký → 422 CONTRACT_NOT_SIGNED.
-   */
-  @Roles('STAFF')
-  @Post('contracts/:id/activation')
-  @HttpCode(HttpStatus.OK)
-  async activate(
-    @Param('id', new ParseUUIDPipe()) id: string,
-    @CurrentUser() actor: AuthUser,
-  ): Promise<ContractResponseDto> {
-    return ContractResponseDto.from(await this.signing.activate(id, actor));
   }
 }

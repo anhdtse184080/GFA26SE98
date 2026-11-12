@@ -8,6 +8,7 @@ import { CatalogModule } from './modules/catalog/catalog.module.js';
 import { ContractsModule } from './modules/contracts/contracts.module.js';
 import { DesignStylesModule } from './modules/design-styles/design-styles.module.js';
 import { DesignsModule } from './modules/designs/designs.module.js';
+import { PaymentsModule } from './modules/payments/payments.module.js';
 import { ProductsModule } from './modules/products/products.module.js';
 import { ProjectsModule } from './modules/projects/projects.module.js';
 import { UsersModule } from './modules/users/users.module.js';
@@ -25,6 +26,7 @@ import { UsersModule } from './modules/users/users.module.js';
     ApartmentsModule,
     ProjectsModule,
     ContractsModule,
+    PaymentsModule,
     DesignsModule,
   ],
 })
