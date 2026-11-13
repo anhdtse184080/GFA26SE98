@@ -444,7 +444,7 @@ export class DesignRoomUploadsService {
           f.floorId,
           categories.byBlockName,
           previous,
-          true,
+          parent.versionType === 'RENDER_3D', // Layout không có sản phẩm đã chọn
           attached.roomIds,
         ),
       );

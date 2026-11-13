@@ -278,17 +278,30 @@ export class DesignProductsService {
       actor,
     );
     this.designs.assertProjectDesigner(project, actor);
-    if (version.versionType !== RENDER) {
+    const stageType = version.versionType;
+    // Layout: chỉ gộp nháp có thay đổi vị trí (Member upload DXF), không đổi mẫu / overrides trên web.
+    const layout = stageType === LAYOUT;
+    if (
+      (stageType !== RENDER && !layout) ||
+      (layout &&
+        (input.selections.length ||
+          input.overrides.length ||
+          input.chooseAllRemaining ||
+          !input.roomDraftIds.length))
+    ) {
       throw new BusinessRuleError(
         'VERSION_NOT_EDITABLE',
-        'Chỉ chỉnh sửa trên web được bản chọn sản phẩm (RENDER_3D); mặt bằng sửa trong AutoCAD rồi upload',
-        { versionType: version.versionType },
+        'Chỉ chỉnh sửa trên web được bản chọn sản phẩm (RENDER_3D); ở mặt bằng chỉ gộp được nháp DXF của Member, còn lại sửa trong AutoCAD rồi upload',
+        { versionType: stageType },
       );
     }
-    if (project.status !== 'PRODUCT_SELECTION') {
+    const requiredStatus = layout ? 'IN_DESIGN' : 'PRODUCT_SELECTION';
+    if (project.status !== requiredStatus) {
       throw new BusinessRuleError(
-        'PROJECT_NOT_IN_PRODUCT_SELECTION',
-        'Dự án không ở giai đoạn chọn sản phẩm',
+        layout ? 'PROJECT_NOT_IN_DESIGN' : 'PROJECT_NOT_IN_PRODUCT_SELECTION',
+        layout
+          ? 'Dự án không ở giai đoạn mặt bằng'
+          : 'Dự án không ở giai đoạn chọn sản phẩm',
         { status: project.status },
       );
     }
@@ -303,7 +316,7 @@ export class DesignProductsService {
       result = await this.uow.run(async () => {
         const stage = await this.versions.findByStageForUpdate(
           project.id,
-          RENDER,
+          stageType,
         );
         this.designs.assertCanAddRevision(stage, revisionType);
         if (stage.at(-1)?.id !== versionId) {
@@ -340,6 +353,13 @@ export class DesignProductsService {
             'ROOM_DRAFT_CHANGED',
             'Nháp vừa được sửa trong lúc gộp, vui lòng thử lại',
             { draftIds: merged.draftIds },
+          );
+        }
+        if (layout && !prepared) {
+          throw new BusinessRuleError(
+            'NO_CHANGES',
+            'Nháp chưa có thay đổi vị trí nào để gộp',
+            { roomDraftIds: merged.draftIds },
           );
         }
         const content = prepared
@@ -379,27 +399,19 @@ export class DesignProductsService {
             return id ? [[id, by] as const] : [];
           }),
         );
-        const products = await this.products.findChoosable({
-          ids: selections.map((s) => s.productId),
-          blockCodes: input.chooseAllRemaining
-            ? [...new Set(editable.map((e) => e.blockName))]
-            : [],
-        });
-        const choosable = products.map(toChoosable);
-        const plan = ProductSelection.planEdit({
-          elements: editable,
-          selections,
-          overrides,
-          chooseAllRemaining: input.chooseAllRemaining,
-          chooseAllSkipRoomIds: input.chooseAllRemaining
-            ? await this.projects.findRoomIdsAssignedToMembers(project)
-            : undefined,
-          products: new Map(choosable.map((p) => [p.id, p])),
-          productsByBlockCode: new Map(choosable.map((p) => [p.blockCode, p])),
-          actorId: actor.id,
-          selectedByOf,
-        });
-        if (!content && plan.changed === 0) {
+        // Layout: món lấy nguyên từ file tổng (không có sản phẩm), không áp đổi mẫu.
+        const plan = layout
+          ? null
+          : await this.planProductEdit(
+              editable,
+              selections,
+              overrides,
+              selectedByOf,
+              project,
+              input,
+              actor.id,
+            );
+        if (plan && !content && plan.changed === 0) {
           throw new BusinessRuleError(
             'NO_CHANGES',
             'Không có thay đổi nào so với bản hiện tại',
@@ -422,15 +434,18 @@ export class DesignProductsService {
             createdById: actor.id,
             submittedAt: now,
           },
-          plan.items.map((item, i) => ({
-            ...(content
-              ? content.elements[i]
-              : copyElement(byId.get(item.source.id) as DesignElement)),
-            overrides: item.overrides,
-            selection: item.selection,
-          })),
+          plan
+            ? plan.items.map((item, i) => ({
+                ...(content
+                  ? content.elements[i]
+                  : copyElement(byId.get(item.source.id) as DesignElement)),
+                overrides: item.overrides,
+                selection: item.selection,
+              }))
+            : (content?.elements ?? []),
           content?.assets ?? (await this.designs.drawingCopies(parent.id)),
           content ? 'UPLOAD' : 'EDIT',
+          stageType,
         );
         await this.designs.resolvePendingRevisions(parent.id, saved.id, now);
         await this.designComments.markAddressedIn(
@@ -441,7 +456,7 @@ export class DesignProductsService {
         await this.rooms.carryForward(parent.id, saved);
         return {
           id: saved.id,
-          skippedRoomIds: plan.skippedRoomIds,
+          skippedRoomIds: plan?.skippedRoomIds ?? [],
           sourceKeys: merged.drafts.flatMap((d) => d.sourceFileKey ?? []),
         };
       });
@@ -457,6 +472,38 @@ export class DesignProductsService {
         ? { addedHandles: prepared.addedHandles, skipped: prepared.skipped }
         : null,
     };
+  }
+
+  /** Áp đổi mẫu / overrides / "Choose all remaining" lên danh sách món (RENDER_3D). */
+  private async planProductEdit(
+    editable: EditableElement[],
+    selections: { elementId: string; productId: string }[],
+    overrides: { elementId: string; overrides: Record<string, unknown> }[],
+    selectedByOf: Map<string, string>,
+    project: Project,
+    input: SaveEditInput,
+    actorId: string,
+  ) {
+    const products = await this.products.findChoosable({
+      ids: selections.map((s) => s.productId),
+      blockCodes: input.chooseAllRemaining
+        ? [...new Set(editable.map((e) => e.blockName))]
+        : [],
+    });
+    const choosable = products.map(toChoosable);
+    return ProductSelection.planEdit({
+      elements: editable,
+      selections,
+      overrides,
+      chooseAllRemaining: input.chooseAllRemaining,
+      chooseAllSkipRoomIds: input.chooseAllRemaining
+        ? await this.projects.findRoomIdsAssignedToMembers(project)
+        : undefined,
+      products: new Map(choosable.map((p) => [p.id, p])),
+      productsByBlockCode: new Map(choosable.map((p) => [p.blockCode, p])),
+      actorId,
+      selectedByOf,
+    });
   }
 
   // ---------- Compare ----------
@@ -601,7 +648,7 @@ export class DesignProductsService {
     // Hành động hệ thống khi khách duyệt: ghi cho designer của dự án (người làm tiếp Core 4).
     const owner = project.designerId ?? layout.createdById;
     const label = (await this.designs.labelsOfStage(layout)).get(layout.id);
-    await this.createVersion(
+    const first = await this.createVersion(
       {
         projectId: project.id,
         parentVersionId: layout.id,
@@ -625,10 +672,12 @@ export class DesignProductsService {
       }),
       await this.designs.drawingCopies(layout.id),
     );
+    // nháp theo phòng chưa gộp ở Layout (thay đổi vị trí) chuyển sang bản chọn sản phẩm đầu tiên
+    await this.rooms.carryForward(layout.id, first);
   }
 
   /**
-   * Tạo version RENDER_3D (SUBMITTED), mặc định `EDIT`; gộp nháp có file DXF tổng mới thì `UPLOAD`.
+   * Tạo version (SUBMITTED), mặc định RENDER_3D `EDIT`; gộp nháp có file DXF tổng mới thì `UPLOAD` (Layout: LAYOUT_2D).
    * @throws ConflictError `DESIGN_VERSION_CONFLICT`
    */
   private async createVersion(
@@ -647,11 +696,12 @@ export class DesignProductsService {
     elements: NewVersionElement[],
     assets: NewVersionAsset[],
     sourceType: DesignSourceType = 'EDIT',
+    versionType: DesignVersionType = RENDER,
   ): Promise<DesignVersion> {
     const version = Object.assign(new DesignVersion(), fields, {
       // TODO(payments): gắn đợt thanh toán RENDER_3D khi có payment_milestones
       milestoneId: null,
-      versionType: RENDER,
+      versionType,
       sourceType,
       status: 'SUBMITTED',
       sourceGenerationId: null,

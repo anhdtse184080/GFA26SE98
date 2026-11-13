@@ -192,6 +192,14 @@ export class DesignRoomsService {
         versionId,
         actor,
       );
+      // Layout: nháp chỉ nhận thay đổi vị trí từ DXF Member upload, không đổi mẫu / overrides trên web.
+      if (version.versionType !== 'RENDER_3D') {
+        throw new BusinessRuleError(
+          'PROJECT_NOT_IN_PRODUCT_SELECTION',
+          'Đổi mẫu / chỉnh thuộc tính chỉ làm ở giai đoạn chọn sản phẩm; ở mặt bằng sửa trong AutoCAD rồi upload',
+          { status: project.status, versionType: version.versionType },
+        );
+      }
       const access = await this.projects.getProjectAccess(project, actor);
       if (!access.roomIds.includes(roomId)) {
         throw this.roomNotAssigned(roomId);
@@ -536,9 +544,12 @@ export class DesignRoomsService {
   }
 
   /**
-   * Khóa các version RENDER_3D rồi kiểm điều kiện sửa nháp, đọc dự án sau khi khóa (gọi trong transaction).
+   * Khóa các version cùng giai đoạn rồi kiểm điều kiện sửa nháp, đọc dự án sau khi khóa (gọi trong transaction):
+   * RENDER_3D mới nhất khi dự án PRODUCT_SELECTION, hoặc LAYOUT_2D mới nhất khi dự án IN_DESIGN (kể cả đang chờ duyệt;
+   * ở Layout nháp chỉ có thay đổi vị trí từ DXF).
    * @throws ConflictError `VERSION_NOT_CURRENT`
-   * @throws BusinessRuleError `PROJECT_CLOSED` | `PROJECT_NOT_IN_PRODUCT_SELECTION`
+   * @throws BusinessRuleError `PROJECT_CLOSED` | `PROJECT_NOT_IN_PRODUCT_SELECTION` | `PROJECT_NOT_IN_DESIGN`
+   *   | `VERSION_NOT_EDITABLE`
    */
   async lockDraftableVersion(
     versionId: string,
@@ -548,19 +559,34 @@ export class DesignRoomsService {
       versionId,
       actor,
     );
+    const stageType = version.versionType;
+    if (stageType !== 'RENDER_3D' && stageType !== 'LAYOUT_2D') {
+      throw new BusinessRuleError(
+        'VERSION_NOT_EDITABLE',
+        'Chỉ có nháp theo phòng ở bản mặt bằng (LAYOUT_2D) và bản chọn sản phẩm (RENDER_3D)',
+        { versionType: stageType },
+      );
+    }
     const stage = await this.versions.findByStageForUpdate(
       version.projectId,
-      'RENDER_3D',
+      stageType,
     );
     const { project } = await this.designs.getAccessibleVersion(
       versionId,
       actor,
     );
     project.assertNotClosed();
-    if (project.status !== 'PRODUCT_SELECTION') {
+    if (stageType === 'RENDER_3D' && project.status !== 'PRODUCT_SELECTION') {
       throw new BusinessRuleError(
         'PROJECT_NOT_IN_PRODUCT_SELECTION',
         'Dự án không ở giai đoạn chọn sản phẩm',
+        { status: project.status },
+      );
+    }
+    if (stageType === 'LAYOUT_2D' && project.status !== 'IN_DESIGN') {
+      throw new BusinessRuleError(
+        'PROJECT_NOT_IN_DESIGN',
+        'Dự án không ở giai đoạn mặt bằng',
         { status: project.status },
       );
     }
@@ -568,7 +594,7 @@ export class DesignRoomsService {
     if (latest?.id !== versionId) {
       throw new ConflictError(
         'VERSION_NOT_CURRENT',
-        'Chỉ sửa nháp được trên version mới nhất của giai đoạn chọn sản phẩm',
+        'Chỉ sửa nháp được trên version mới nhất của giai đoạn',
         { designVersionId: versionId, currentVersionId: latest?.id ?? null },
       );
     }
