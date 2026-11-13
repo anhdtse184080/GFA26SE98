@@ -1,8 +1,10 @@
 import dxfParserModule from 'dxf-parser';
 import type {
+  AppliedLayout,
   CadBlock,
   CadDrawing,
   CadFiles,
+  CadLayoutChange,
   CadLayerKind,
   CadOpening,
   CadRoom,
@@ -20,7 +22,8 @@ const DxfParser =
  * - tường (WALL, A-WALL, TUONG…): polyline kín là viền tường (vòng nằm trong vòng khác là lỗ), polyline hở / LINE là đường tim
  * - nội thất (FURNITURE, NOI THAT…), đèn (LIGHTING, DEN…), đồ treo tường (WALL-ITEM, DO TREO…): block INSERT
  * - cửa (DOOR, CUA), cửa sổ (WINDOW, CUASO): block INSERT, gắn vào tường gần nhất
- * Chưa làm: snap đồ treo tường vào mặt tường, xuất DXF, nhận version gốc của file.
+ * Ghi: `applyLayoutChanges` sửa trực tiếp văn bản DXF theo handle (dxf-parser không có writer).
+ * Chưa làm: snap đồ treo tường vào mặt tường, nhận version gốc của file.
  */
 export class DxfCadFiles implements CadFiles {
   readDxf(data: Buffer, options: { wallHeight: number }): CadDrawing | null {
@@ -41,6 +44,13 @@ export class DxfCadFiles implements CadFiles {
     }
     if (!dxf || !Array.isArray(dxf.entities)) return null;
     return toDrawing(dxf, options.wallHeight);
+  }
+
+  applyLayoutChanges(
+    base: Buffer,
+    changes: readonly CadLayoutChange[],
+  ): AppliedLayout | null {
+    return applyChanges(base, changes);
   }
 }
 
@@ -212,6 +222,9 @@ function toDrawing(dxf: ParsedDxf, wallHeight: number): CadDrawing {
       widthMm: Math.round(Math.abs((b.maxX - b.minX) * sx) * k * 1000),
       depthMm: Math.round(Math.abs((b.maxY - b.minY) * sy) * k * 1000),
       roomIndex: null,
+      insert: { x: px, y: py },
+      xScale: sx,
+      yScale: sy,
     });
   }
   if (blocks.some((b) => b.handle === null)) {
@@ -292,6 +305,7 @@ function toDrawing(dxf: ParsedDxf, wallHeight: number): CadDrawing {
       warnings,
     },
     blocks,
+    blockNames: Object.keys(dxf.blocks ?? {}),
   };
 }
 
@@ -778,4 +792,226 @@ function detectRooms(
       hasName: n !== UNNAMED_ROOM,
     };
   });
+}
+
+// ---------- Ghi: sửa văn bản DXF theo handle ----------
+
+/** Một cặp group code / giá trị; `codeLine` giữ nguyên định dạng gốc (vd `  0`, ` 10`). */
+interface DxfPair {
+  code: number;
+  codeLine: string;
+  value: string;
+}
+
+interface Span {
+  start: number;
+  end: number;
+}
+
+const HEX_RE = /^[0-9A-F]+$/i;
+
+const pair = (code: number, value: string): DxfPair => ({
+  code,
+  codeLine: String(code).padStart(3, ' '),
+  value,
+});
+
+/** Số thực dạng DXF, không dùng ký hiệu mũ. */
+const num = (n: number) => {
+  const s = String(Number(n.toFixed(6)));
+  return s.includes('.') ? s : `${s}.0`;
+};
+
+/**
+ * Áp MOVE / DELETE (tìm INSERT trong ENTITIES theo group 5) và ADD (chèn INSERT mới cuối ENTITIES, handle lấy từ
+ * `$HANDSEED`, không thấp hơn handle lớn nhất đang có, rồi cập nhật `$HANDSEED`). Chỉ nhận block đã có trong BLOCKS
+ * nên không chép BLOCK / BLOCK_RECORD. Giữ kiểu xuống dòng của file gốc.
+ */
+function applyChanges(
+  base: Buffer,
+  changes: readonly CadLayoutChange[],
+): AppliedLayout | null {
+  const text = base.toString('utf8');
+  if (text.startsWith('AutoCAD Binary DXF')) return null;
+  const eol = text.includes('\r\n') ? '\r\n' : '\n';
+  const lines = text.split(/\r?\n/);
+  while (lines.length && lines.at(-1) === '') lines.pop();
+  if (lines.length % 2 !== 0) return null;
+  const pairs: DxfPair[] = [];
+  for (let i = 0; i < lines.length; i += 2) {
+    const code = Number(lines[i].trim());
+    if (!Number.isInteger(code)) return null;
+    pairs.push({ code, codeLine: lines[i], value: lines[i + 1] });
+  }
+  const val = (i: number) => pairs[i].value.trim();
+  const sectionOf = (name: string): Span | null => {
+    const start = pairs.findIndex(
+      (p, i) =>
+        p.code === 0 &&
+        val(i) === 'SECTION' &&
+        pairs[i + 1]?.code === 2 &&
+        val(i + 1) === name,
+    );
+    if (start < 0) return null;
+    const end = pairs.findIndex(
+      (p, i) => i > start && p.code === 0 && val(i) === 'ENDSEC',
+    );
+    return end < 0 ? null : { start, end };
+  };
+  const entities = sectionOf('ENTITIES');
+  if (!entities) return null;
+
+  const defined = new Set<string>();
+  const blocks = sectionOf('BLOCKS');
+  if (blocks) {
+    for (let i = blocks.start; i < blocks.end; i++) {
+      if (pairs[i].code !== 0 || val(i) !== 'BLOCK') continue;
+      for (let j = i + 1; j < blocks.end && pairs[j].code !== 0; j++) {
+        if (pairs[j].code === 2) defined.add(val(j));
+      }
+    }
+  }
+
+  // Thực thể trong ENTITIES: [start, end) theo các cặp group 0
+  const spans: Span[] = [];
+  for (let i = entities.start + 2; i < entities.end; i++) {
+    if (pairs[i].code !== 0) continue;
+    const last = spans.at(-1);
+    if (last) last.end = i;
+    spans.push({ start: i, end: entities.end });
+  }
+  const codeIn = (s: Span, code: number) => {
+    for (let i = s.start + 1; i < s.end; i++) {
+      if (pairs[i].code === code) return i;
+    }
+    return -1;
+  };
+  const inserts = new Map<string, Span>();
+  let owner: string | null = null;
+  let subclassed = false;
+  for (const s of spans) {
+    if (val(s.start) !== 'INSERT') continue;
+    const h = codeIn(s, 5);
+    if (h >= 0) inserts.set(val(h).toUpperCase(), s);
+    const o = codeIn(s, 330);
+    if (owner === null && o >= 0) owner = val(o);
+    if (codeIn(s, 100) >= 0) subclassed = true;
+  }
+
+  // Handle mới: max($HANDSEED, handle lớn nhất + 1)
+  let seedIndex = -1;
+  let maxHandle = 0n;
+  pairs.forEach((p, i) => {
+    if (p.code === 9 && val(i) === '$HANDSEED' && pairs[i + 1]?.code === 5) {
+      seedIndex = i + 1;
+    } else if ((p.code === 5 || p.code === 105) && HEX_RE.test(val(i))) {
+      const h = BigInt(`0x${val(i)}`);
+      if (h > maxHandle && i !== seedIndex) maxHandle = h;
+    }
+  });
+  const seed =
+    seedIndex >= 0 && HEX_RE.test(val(seedIndex))
+      ? BigInt(`0x${val(seedIndex)}`)
+      : 0n;
+  let next = seed > maxHandle ? seed : maxHandle + 1n;
+
+  const skipped: AppliedLayout['skipped'] = [];
+  const addedHandles: AppliedLayout['addedHandles'] = [];
+  const edits = new Map<number, CadLayoutChange>();
+  const added: DxfPair[] = [];
+  changes.forEach((c, index) => {
+    if (c.op !== 'DELETE' && !defined.has(c.blockName)) {
+      skipped.push({ index, reason: 'BLOCK_NOT_IN_BASE' });
+      return;
+    }
+    if (c.op === 'ADD') {
+      const handle = next.toString(16).toUpperCase();
+      next += 1n;
+      addedHandles.push({ index, handle });
+      added.push(
+        pair(0, 'INSERT'),
+        pair(5, handle),
+        ...(owner !== null ? [pair(330, owner)] : []),
+        ...(subclassed ? [pair(100, 'AcDbEntity')] : []),
+        pair(8, c.layer),
+        ...(subclassed ? [pair(100, 'AcDbBlockReference')] : []),
+        pair(2, c.blockName),
+        pair(10, num(c.insert.x)),
+        pair(20, num(c.insert.y)),
+        pair(30, '0.0'),
+        ...(c.scale.x !== 1 ? [pair(41, num(c.scale.x))] : []),
+        ...(c.scale.y !== 1 ? [pair(42, num(c.scale.y))] : []),
+        ...(c.rotation !== 0 ? [pair(50, num(c.rotation))] : []),
+      );
+      return;
+    }
+    const span = c.handle ? inserts.get(c.handle.toUpperCase()) : undefined;
+    if (!span || edits.has(span.start)) {
+      skipped.push({ index, reason: 'HANDLE_NOT_FOUND' });
+      return;
+    }
+    edits.set(span.start, c);
+  });
+
+  const spanAt = new Map(spans.map((s) => [s.start, s]));
+  const out: DxfPair[] = [];
+  for (let i = 0; i < pairs.length;) {
+    if (i === entities.end) out.push(...added);
+    const change = edits.get(i);
+    if (!change) {
+      out.push(
+        i === seedIndex
+          ? { ...pairs[i], value: next.toString(16).toUpperCase() }
+          : pairs[i],
+      );
+      i += 1;
+      continue;
+    }
+    const span = spanAt.get(i) as Span;
+    if (change.op === 'DELETE') {
+      // INSERT có thuộc tính (66 = 1): bỏ cả ATTRIB … SEQEND theo sau
+      let end = span.end;
+      const follows = codeIn(span, 66);
+      if (follows >= 0 && val(follows) === '1') {
+        let k = spans.indexOf(span) + 1;
+        while (k < spans.length && val(spans[k].start) !== 'SEQEND') k++;
+        if (k < spans.length) end = spans[k].end;
+      }
+      i = end;
+      continue;
+    }
+    out.push(...moveInsert(pairs.slice(span.start, span.end), change));
+    i = span.end;
+  }
+  const body = out.map((p) => `${p.codeLine}${eol}${p.value}`).join(eol);
+  return { data: Buffer.from(`${body}${eol}`, 'utf8'), addedHandles, skipped };
+}
+
+/** Ghi lại layer, block, điểm chèn, tỉ lệ, góc xoay của một INSERT; code thiếu thì chèn đúng thứ tự (10…43, 50). */
+function moveInsert(entity: DxfPair[], c: CadLayoutChange): DxfPair[] {
+  const set = new Map<number, string>([
+    [8, c.layer],
+    [2, c.blockName],
+    [10, num(c.insert.x)],
+    [20, num(c.insert.y)],
+    [41, num(c.scale.x)],
+    [42, num(c.scale.y)],
+    [50, num(c.rotation)],
+  ]);
+  const out = entity.map((p) =>
+    set.has(p.code) ? { ...p, value: set.get(p.code) as string } : p,
+  );
+  const ensure = (code: number, after: readonly number[]) => {
+    if (out.some((p) => p.code === code)) return;
+    let at = -1;
+    for (const a of after) {
+      const i = out.findIndex((p) => p.code === a);
+      if (i > at) at = i;
+    }
+    out.splice(at + 1, 0, pair(code, set.get(code) as string));
+  };
+  if (c.scale.x !== 1) ensure(41, [10, 20, 30]);
+  if (c.scale.y !== 1) ensure(42, [10, 20, 30, 41]);
+  if (c.rotation !== 0) ensure(50, [10, 20, 30, 41, 42, 43]);
+  return out;
 }

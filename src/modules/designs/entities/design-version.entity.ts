@@ -287,6 +287,49 @@ export class DesignVersion {
   }
 
   /**
+   * Phòng chứa điểm (theo `boundary`); điểm nằm trong tường (đồ treo tường) thì lấy phòng có viền gần nhất trong
+   * khoảng `tolerance` (mét). Hai phòng cách gần bằng nhau (chênh < `ambiguity`, vd đồ trên tường chung) → không chọn.
+   * `roomId` = `null` khi ngoài mọi phòng / mơ hồ / vùng chưa đặt tên.
+   */
+  static roomNear(
+    sceneJson: SceneJson | null,
+    floorId: string,
+    point: PlanPoint,
+    tolerance: number,
+    ambiguity = 0.05,
+  ): { roomId: string | null; name: string | null } {
+    const rooms = (
+      DesignVersion.sceneOf(sceneJson, floorId)?.rooms ?? []
+    ).filter((r) => r.boundary?.length);
+    const inside = rooms.find((r) =>
+      DesignVersion.pointInLoop(point, r.boundary as PlanPoint[]),
+    );
+    if (inside) return { roomId: inside.roomId ?? null, name: inside.name };
+    const [x, y] = point;
+    const distance = (loop: readonly PlanPoint[]) =>
+      Math.min(
+        ...loop.map(([x1, y1], i) => {
+          const [x2, y2] = loop[(i + 1) % loop.length];
+          const dx = x2 - x1;
+          const dy = y2 - y1;
+          const len2 = dx * dx + dy * dy;
+          const u = len2
+            ? Math.max(0, Math.min(1, ((x - x1) * dx + (y - y1) * dy) / len2))
+            : 0;
+          return Math.hypot(x - x1 - u * dx, y - y1 - u * dy);
+        }),
+      );
+    const near = rooms
+      .map((r) => ({ r, d: distance(r.boundary as PlanPoint[]) }))
+      .filter((c) => c.d <= tolerance)
+      .sort((a, b) => a.d - b.d);
+    if (!near.length || (near[1] && near[1].d - near[0].d < ambiguity)) {
+      return { roomId: null, name: null };
+    }
+    return { roomId: near[0].r.roomId ?? null, name: near[0].r.name };
+  }
+
+  /**
    * So tường (viền + đường tim, làm tròn mm) và cửa / cửa sổ (handle, block, vị trí, bề rộng) giữa 2 `scene_json`,
    * theo từng tầng (tầng chỉ có ở một bên = đổi). Cờ ở ngoài = có tầng nào đổi.
    */

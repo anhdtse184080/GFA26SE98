@@ -11,6 +11,7 @@ import {
   Put,
   Query,
   StreamableFile,
+  UploadedFile,
   UploadedFiles,
   UseInterceptors,
 } from '@nestjs/common';
@@ -21,9 +22,15 @@ import {
   MultiFileUpload,
   type UploadedFileFields,
 } from '../../common/upload/multi-file-upload.js';
+import {
+  requiredFile,
+  SingleFileUpload,
+  type UploadedFileData,
+} from '../../common/upload/single-file-upload.js';
 import type { ProductFile } from '../products/products.service.js';
 import { DesignCommentsService } from './design-comments.service.js';
 import { DesignProductsService } from './design-products.service.js';
+import { DesignRoomUploadsService } from './design-room-uploads.service.js';
 import { DesignRoomsService } from './design-rooms.service.js';
 import {
   DesignUploadsService,
@@ -40,6 +47,7 @@ import {
   ElementModelQueryDto,
   ListDesignVersionsQueryDto,
   ProductOptionsQueryDto,
+  RoomDraftUploadDto,
   SaveDesignEditDto,
   SaveRoomDraftDto,
   UpdateCommentStatusDto,
@@ -56,6 +64,7 @@ import {
   RevisionRequestResponseDto,
   RoomDraftListResponseDto,
   RoomDraftResponseDto,
+  RoomDraftUploadResponseDto,
   VersionComparisonResponseDto,
 } from './dto/designs.response.dto.js';
 
@@ -105,6 +114,7 @@ export class DesignsController {
     private readonly designComments: DesignCommentsService,
     private readonly designProducts: DesignProductsService,
     private readonly designRooms: DesignRoomsService,
+    private readonly designRoomUploads: DesignRoomUploadsService,
   ) {}
 
   /**
@@ -289,6 +299,62 @@ export class DesignsController {
         addressedCommentIds: dto.addressedCommentIds ?? [],
       }),
     );
+  }
+
+  /**
+   * Member (hoặc Lead với phòng Lead tự giữ) upload file DXF đã sửa phòng của mình trong AutoCAD (multipart `file`,
+   * `floorId` bắt buộc khi version nhiều tầng). Không tạo version: thay đổi đồ (thêm / xóa / dời theo handle) nằm trong
+   * phòng được giao vào nháp từng phòng (`layoutChanges`, về DRAFT); phần còn lại ở `ignored` kèm lý do.
+   * Không có phòng được giao → 403 ROOM_NOT_ASSIGNED; không phải bản mới nhất → 409 VERSION_NOT_CURRENT;
+   * file không phải DXF → 400.
+   */
+  @Roles('DESIGNER')
+  @Post('design-versions/:id/room-drafts/uploads')
+  @HttpCode(HttpStatus.OK)
+  @UseInterceptors(
+    SingleFileUpload('file', MAX_DXF_BYTES, () => invalidDxfFile('file')),
+  )
+  @ApiConsumes('multipart/form-data')
+  @ApiBody({
+    schema: {
+      type: 'object',
+      required: ['file'],
+      properties: {
+        file: { type: 'string', format: 'binary' },
+        floorId: { type: 'string', format: 'uuid' },
+      },
+    },
+  })
+  async uploadRoomDrafts(
+    @Param('id', new ParseUUIDPipe()) id: string,
+    @Body() dto: RoomDraftUploadDto,
+    @UploadedFile(requiredFile()) file: UploadedFileData,
+    @CurrentUser() actor: AuthUser,
+  ): Promise<RoomDraftUploadResponseDto> {
+    return RoomDraftUploadResponseDto.from(
+      await this.designRoomUploads.uploadToDrafts(id, actor, file, dto.floorId),
+    );
+  }
+
+  /** File DXF gốc Member upload lần gần nhất cho nháp của phòng (Lead, chủ nháp). */
+  @Roles('DESIGNER')
+  @Get('design-versions/:id/room-drafts/:roomId/upload-file')
+  @ApiProduces('application/dxf')
+  async downloadRoomDraftFile(
+    @Param('id', new ParseUUIDPipe()) id: string,
+    @Param('roomId', new ParseUUIDPipe()) roomId: string,
+    @CurrentUser() actor: AuthUser,
+  ): Promise<StreamableFile> {
+    const file = await this.designRoomUploads.downloadSourceFile(
+      id,
+      roomId,
+      actor,
+    );
+    return new StreamableFile(file.data, {
+      type: file.contentType,
+      length: file.data.length,
+      disposition: `attachment; filename="${encodeURIComponent(file.fileName)}"`,
+    });
   }
 
   /** Chủ nháp đánh dấu READY để Lead gộp. Chưa có nháp → 404; nháp rỗng → 422 ROOM_DRAFT_EMPTY. */

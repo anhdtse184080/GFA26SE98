@@ -22,6 +22,7 @@ import { DesignElement } from './entities/design-element.entity.js';
 import { DesignVersion } from './entities/design-version.entity.js';
 import { ProductSelection } from './entities/product-selection.entity.js';
 import {
+  type DraftLayoutChange,
   type DraftOverride,
   type DraftSelection,
   type DroppedChangeKind,
@@ -241,6 +242,9 @@ export class DesignRoomsService {
           })),
           addressedCommentIds: [...new Set(input.addressedCommentIds)],
           droppedChanges: [],
+          // đổi mẫu không đụng thay đổi vị trí từ DXF
+          layoutChanges: existing?.layoutChanges ?? [],
+          lastUpload: existing?.changes.lastUpload ?? null,
         },
       });
       draft.backToDraft();
@@ -330,7 +334,14 @@ export class DesignRoomsService {
     parent: DesignVersion,
     draftIds: readonly string[],
     lead: Pick<MergedEdits, 'selections' | 'overrides'>,
-  ): Promise<MergedEdits & { draftIds: string[] }> {
+    elements: readonly DesignElement[] = [],
+  ): Promise<
+    MergedEdits & {
+      draftIds: string[];
+      drafts: RoomEditDraft[];
+      layoutChanges: DraftLayoutChange[];
+    }
+  > {
     const ids = [...new Set(draftIds)];
     const found = await this.drafts.findByIds(ids);
     const invalidDraftIds = ids.filter(
@@ -352,12 +363,21 @@ export class DesignRoomsService {
         { draftIds: notReady.map((d) => d.id) },
       );
     }
+    const byKey = DesignElement.indexByKey(elements);
     const inDrafts = new Set(
-      found.flatMap((d) =>
-        [...d.changes.selections, ...d.changes.overrides].map(
+      found.flatMap((d) => [
+        ...[...d.changes.selections, ...d.changes.overrides].map(
           (c) => c.elementId,
         ),
-      ),
+        // món bị dời / xóa bởi DXF của nháp
+        ...d.layoutChanges.flatMap((c) => {
+          const target =
+            c.op !== 'ADD' && c.handle
+              ? byKey.get(`${c.floorId}|${c.handle}`)
+              : undefined;
+          return target ? [target.id] : [];
+        }),
+      ]),
     );
     const conflicts = [...lead.selections, ...lead.overrides]
       .map((c) => c.elementId)
@@ -394,6 +414,8 @@ export class DesignRoomsService {
       })),
       selectedByOf,
       draftIds: ids,
+      drafts: found,
+      layoutChanges: found.flatMap((d) => d.layoutChanges),
     };
   }
 
@@ -415,7 +437,16 @@ export class DesignRoomsService {
     ]);
     const oldById = new Map(oldElements.map((e) => [e.id, e]));
     const newByKey = DesignElement.indexByKey(newElements);
+    const oldByKey = DesignElement.indexByKey(oldElements);
+    const roomAt = (floorId: string, at: { x: number; y: number }) =>
+      DesignVersion.roomNear(
+        next.sceneJson,
+        floorId,
+        [at.x, at.y],
+        DesignVersion.sceneOf(next.sceneJson, floorId)?.wallThickness ?? 0.2,
+      ).roomId;
     for (const draft of drafts) {
+      draft.carryLayoutChanges(oldByKey, newByKey, roomAt);
       const dropped: DroppedDraftChange[] = [];
       const moved = (
         change: DraftSelection | DraftOverride,
@@ -460,6 +491,7 @@ export class DesignRoomsService {
       if (
         !selections.length &&
         !overrides.length &&
+        !draft.layoutChanges.length &&
         !addressedCommentIds.length &&
         !droppedChanges.length
       ) {
@@ -468,6 +500,7 @@ export class DesignRoomsService {
       }
       draft.designVersionId = next.id;
       draft.changes = {
+        ...draft.changes,
         selections,
         overrides,
         addressedCommentIds,
@@ -502,8 +535,12 @@ export class DesignRoomsService {
     return new Map([...winners].map(([previous, i]) => [i, previous]));
   }
 
-  /** Khóa các version RENDER_3D rồi kiểm điều kiện sửa nháp, đọc dự án sau khi khóa. */
-  private async lockDraftableVersion(
+  /**
+   * Khóa các version RENDER_3D rồi kiểm điều kiện sửa nháp, đọc dự án sau khi khóa (gọi trong transaction).
+   * @throws ConflictError `VERSION_NOT_CURRENT`
+   * @throws BusinessRuleError `PROJECT_CLOSED` | `PROJECT_NOT_IN_PRODUCT_SELECTION`
+   */
+  async lockDraftableVersion(
     versionId: string,
     actor: AuthUser,
   ): Promise<{ version: DesignVersion; project: Project }> {

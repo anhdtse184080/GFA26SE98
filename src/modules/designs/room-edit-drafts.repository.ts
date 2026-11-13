@@ -31,6 +31,11 @@ export class RoomEditDraftsRepository {
     return this.repo.findOne({ where: { designVersionId, roomId } });
   }
 
+  /** Còn nháp nào giữ file DXF Member upload này không (để xóa file cũ). */
+  existsBySourceFileKey(sourceFileKey: string): Promise<boolean> {
+    return this.repo.exists({ where: { sourceFileKey } });
+  }
+
   findByIds(ids: readonly string[]): Promise<RoomEditDraft[]> {
     if (!ids.length) return Promise.resolve([]);
     return this.repo.find({ where: { id: In([...ids]) } });

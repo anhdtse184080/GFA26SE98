@@ -56,8 +56,8 @@ import {
 export const MAX_DXF_BYTES = 20 * 1024 * 1024;
 /** Số file DXF tối đa trong một lần upload (mỗi tầng một file). */
 export const MAX_DXF_FILES = 10;
-const DXF_CONTENT_TYPE = 'application/dxf';
-const DEFAULT_WALL_HEIGHT = 2.7;
+export const DXF_CONTENT_TYPE = 'application/dxf';
+export const DEFAULT_WALL_HEIGHT = 2.7;
 const LAYOUT: DesignVersionType = 'LAYOUT_2D';
 const RENDER: DesignVersionType = 'RENDER_3D';
 const DXF_HANDLE_MAX_LENGTH = 16;
@@ -494,7 +494,7 @@ export class DesignUploadsService {
    * `product_categories.code` trùng tên (gạch ngang → gạch dưới); không thì bỏ đuôi `-xxx` (`BED-01` → `BED`).
    * Không thấy → `null` + cảnh báo.
    */
-  private async resolveCategories(blocks: readonly CadBlock[]): Promise<{
+  async resolveCategories(blocks: readonly CadBlock[]): Promise<{
     byBlockName: Map<string, string | null>;
     warnings: string[];
   }> {
@@ -533,7 +533,7 @@ export class DesignUploadsService {
    * `keepSelections` (RENDER_3D): món khớp khóa giữ sản phẩm đã chọn (giá snapshot cũ) nếu sản phẩm vẫn cùng danh mục
    * với món mới (đổi block sang danh mục khác → Not chosen); món mới → Not chosen.
    */
-  private toElements(
+  toElements(
     blocks: readonly CadBlock[],
     floorId: string,
     categoryOf: Map<string, string | null>,

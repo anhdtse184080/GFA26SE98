@@ -22,6 +22,10 @@ import type { Project } from '../projects/entities/project.entity.js';
 import { ProjectsService } from '../projects/projects.service.js';
 import { CommentsRepository } from './comments.repository.js';
 import { DesignCommentsService } from './design-comments.service.js';
+import {
+  DesignRoomUploadsService,
+  type PreparedLayoutMerge,
+} from './design-room-uploads.service.js';
 import { DesignRoomsService } from './design-rooms.service.js';
 import {
   DesignVersionsRepository,
@@ -41,6 +45,7 @@ import {
   type ProductFit,
 } from './entities/design-element.entity.js';
 import {
+  type DesignSourceType,
   DesignVersion,
   type DesignVersionType,
   type FloorSceneChange,
@@ -99,6 +104,8 @@ export interface VersionComparison {
 /** Version vừa lưu, kèm phòng "Choose all remaining" đã bỏ qua vì đang giao cho Member. */
 export interface SavedEdit extends VersionDetail {
   skippedRoomIds: string[];
+  /** Gộp nháp có thay đổi vị trí (file DXF tổng mới); không có → `null`. */
+  layoutMerge: Pick<PreparedLayoutMerge, 'addedHandles' | 'skipped'> | null;
 }
 
 /**
@@ -120,6 +127,7 @@ export class DesignProductsService {
     private readonly designs: DesignsService,
     private readonly designComments: DesignCommentsService,
     private readonly rooms: DesignRoomsService,
+    private readonly roomUploads: DesignRoomUploadsService,
     private readonly projects: ProjectsService,
     private readonly products: ProductsService,
     private readonly uow: UnitOfWork,
@@ -284,97 +292,171 @@ export class DesignProductsService {
         { status: project.status },
       );
     }
-    const { id, skippedRoomIds } = await this.uow.run(async () => {
-      const stage = await this.versions.findByStageForUpdate(
-        project.id,
-        RENDER,
-      );
-      this.designs.assertCanAddRevision(stage, input.revisionType);
-      if (stage.at(-1)?.id !== versionId) {
-        throw new ConflictError(
-          'VERSION_NOT_CURRENT',
-          'Chỉ lưu được trên version hiện tại của giai đoạn',
+    // Nháp có thay đổi vị trí: dựng file DXF tổng trước transaction (lưu storage), luôn tính 1 lượt Major.
+    const prepared = await this.roomUploads.prepareLayoutMerge(
+      version,
+      input.roomDraftIds,
+    );
+    const revisionType: RevisionType = prepared ? 'MAJOR' : input.revisionType;
+    let result: { id: string; skippedRoomIds: string[]; sourceKeys: string[] };
+    try {
+      result = await this.uow.run(async () => {
+        const stage = await this.versions.findByStageForUpdate(
+          project.id,
+          RENDER,
+        );
+        this.designs.assertCanAddRevision(stage, revisionType);
+        if (stage.at(-1)?.id !== versionId) {
+          throw new ConflictError(
+            'VERSION_NOT_CURRENT',
+            'Chỉ lưu được trên version hiện tại của giai đoạn',
+            {
+              designVersionId: versionId,
+              currentVersionId: stage.at(-1)?.id ?? null,
+            },
+          );
+        }
+        const parent = this.designs.currentOf(stage, versionId);
+        await this.designComments.assertOpenRootsVisibleAt(
+          input.addressedCommentIds,
+          parent,
+        );
+        const elements = await this.versions.findElements(parent.id);
+        await this.rooms.assertNotInMemberRooms(
+          project,
+          elements,
+          [...input.selections, ...input.overrides].map((c) => c.elementId),
+        );
+        const merged = await this.rooms.mergeDrafts(
+          parent,
+          input.roomDraftIds,
+          { selections: input.selections, overrides: input.overrides },
+          elements,
+        );
+        if (prepared) {
+          this.roomUploads.assertDraftsUnchanged(prepared, merged.drafts);
+        } else if (merged.layoutChanges.length) {
+          throw new ConflictError(
+            'ROOM_DRAFT_CHANGED',
+            'Nháp vừa được sửa trong lúc gộp, vui lòng thử lại',
+            { draftIds: merged.draftIds },
+          );
+        }
+        const content = prepared
+          ? await this.roomUploads.buildMergedContent(
+              project,
+              parent,
+              prepared,
+              actor.id,
+            )
+          : null;
+        // Có file tổng mới: món đọc lại từ file đó; thay đổi đổi mẫu tham chiếu món bản cha → đổi sang id tạm `#i`.
+        const editable: EditableElement[] = content
+          ? content.elements.map((e, i) => ({
+              id: `#${i}`,
+              roomId: e.roomId,
+              categoryId: e.categoryId,
+              blockName: e.blockName,
+              overrides: e.overrides,
+              selection: e.selection ?? null,
+            }))
+          : elements.map(toEditable);
+        const idOf = (parentId: string): string | null => {
+          if (!content) return parentId;
+          const i = content.indexOfParent.get(parentId);
+          return i === undefined ? null : `#${i}`;
+        };
+        const remap = <T extends { elementId: string }>(list: readonly T[]) =>
+          list.flatMap((c) => {
+            const elementId = idOf(c.elementId);
+            return elementId ? [{ ...c, elementId }] : [];
+          });
+        const selections = remap(merged.selections);
+        const overrides = remap(merged.overrides);
+        const selectedByOf = new Map(
+          [...merged.selectedByOf].flatMap(([parentId, by]) => {
+            const id = idOf(parentId);
+            return id ? [[id, by] as const] : [];
+          }),
+        );
+        const products = await this.products.findChoosable({
+          ids: selections.map((s) => s.productId),
+          blockCodes: input.chooseAllRemaining
+            ? [...new Set(editable.map((e) => e.blockName))]
+            : [],
+        });
+        const choosable = products.map(toChoosable);
+        const plan = ProductSelection.planEdit({
+          elements: editable,
+          selections,
+          overrides,
+          chooseAllRemaining: input.chooseAllRemaining,
+          chooseAllSkipRoomIds: input.chooseAllRemaining
+            ? await this.projects.findRoomIdsAssignedToMembers(project)
+            : undefined,
+          products: new Map(choosable.map((p) => [p.id, p])),
+          productsByBlockCode: new Map(choosable.map((p) => [p.blockCode, p])),
+          actorId: actor.id,
+          selectedByOf,
+        });
+        if (!content && plan.changed === 0) {
+          throw new BusinessRuleError(
+            'NO_CHANGES',
+            'Không có thay đổi nào so với bản hiện tại',
+            { unchosen: plan.unchosen, skippedRoomIds: plan.skippedRoomIds },
+          );
+        }
+        const now = this.clock.now();
+        parent.supersede();
+        await this.versions.saveStatuses([parent]);
+        const byId = new Map(elements.map((e) => [e.id, e]));
+        const saved = await this.createVersion(
           {
-            designVersionId: versionId,
-            currentVersionId: stage.at(-1)?.id ?? null,
+            projectId: project.id,
+            parentVersionId: parent.id,
+            versionNo: (stage.at(-1)?.versionNo ?? 0) + 1,
+            revisionType,
+            sceneJson: content?.sceneJson ?? parent.sceneJson,
+            title: input.title,
+            description: input.description,
+            createdById: actor.id,
+            submittedAt: now,
           },
+          plan.items.map((item, i) => ({
+            ...(content
+              ? content.elements[i]
+              : copyElement(byId.get(item.source.id) as DesignElement)),
+            overrides: item.overrides,
+            selection: item.selection,
+          })),
+          content?.assets ?? (await this.designs.drawingCopies(parent.id)),
+          content ? 'UPLOAD' : 'EDIT',
         );
-      }
-      const parent = this.designs.currentOf(stage, versionId);
-      await this.designComments.assertOpenRootsVisibleAt(
-        input.addressedCommentIds,
-        parent,
-      );
-      const elements = await this.versions.findElements(parent.id);
-      await this.rooms.assertNotInMemberRooms(
-        project,
-        elements,
-        [...input.selections, ...input.overrides].map((c) => c.elementId),
-      );
-      const merged = await this.rooms.mergeDrafts(parent, input.roomDraftIds, {
-        selections: input.selections,
-        overrides: input.overrides,
-      });
-      const products = await this.products.findChoosable({
-        ids: merged.selections.map((s) => s.productId),
-        blockCodes: input.chooseAllRemaining
-          ? [...new Set(elements.map((e) => e.blockName))]
-          : [],
-      });
-      const choosable = products.map(toChoosable);
-      const plan = ProductSelection.planEdit({
-        elements: elements.map(toEditable),
-        selections: merged.selections,
-        overrides: merged.overrides,
-        chooseAllRemaining: input.chooseAllRemaining,
-        chooseAllSkipRoomIds: input.chooseAllRemaining
-          ? await this.projects.findRoomIdsAssignedToMembers(project)
-          : undefined,
-        products: new Map(choosable.map((p) => [p.id, p])),
-        productsByBlockCode: new Map(choosable.map((p) => [p.blockCode, p])),
-        actorId: actor.id,
-        selectedByOf: merged.selectedByOf,
-      });
-      if (plan.changed === 0) {
-        throw new BusinessRuleError(
-          'NO_CHANGES',
-          'Không có thay đổi nào so với bản hiện tại',
-          { unchosen: plan.unchosen, skippedRoomIds: plan.skippedRoomIds },
+        await this.designs.resolvePendingRevisions(parent.id, saved.id, now);
+        await this.designComments.markAddressedIn(
+          input.addressedCommentIds,
+          saved,
         );
-      }
-      const now = this.clock.now();
-      parent.supersede();
-      await this.versions.saveStatuses([parent]);
-      const byId = new Map(elements.map((e) => [e.id, e]));
-      const saved = await this.createVersion(
-        {
-          projectId: project.id,
-          parentVersionId: parent.id,
-          versionNo: (stage.at(-1)?.versionNo ?? 0) + 1,
-          revisionType: input.revisionType,
-          sceneJson: parent.sceneJson,
-          title: input.title,
-          description: input.description,
-          createdById: actor.id,
-          submittedAt: now,
-        },
-        plan.items.map((item) => ({
-          ...copyElement(byId.get(item.source.id) as DesignElement),
-          overrides: item.overrides,
-          selection: item.selection,
-        })),
-        await this.designs.drawingCopies(parent.id),
-      );
-      await this.designs.resolvePendingRevisions(parent.id, saved.id, now);
-      await this.designComments.markAddressedIn(
-        input.addressedCommentIds,
-        saved,
-      );
-      await this.rooms.removeDrafts(merged.draftIds);
-      await this.rooms.carryForward(parent.id, saved);
-      return { id: saved.id, skippedRoomIds: plan.skippedRoomIds };
-    });
-    return { ...(await this.designs.getVersion(id, actor)), skippedRoomIds };
+        await this.rooms.removeDrafts(merged.draftIds);
+        await this.rooms.carryForward(parent.id, saved);
+        return {
+          id: saved.id,
+          skippedRoomIds: plan.skippedRoomIds,
+          sourceKeys: merged.drafts.flatMap((d) => d.sourceFileKey ?? []),
+        };
+      });
+    } catch (error) {
+      await this.roomUploads.discard(prepared);
+      throw error;
+    }
+    await this.roomUploads.cleanupSourceFiles(result.sourceKeys);
+    return {
+      ...(await this.designs.getVersion(result.id, actor)),
+      skippedRoomIds: result.skippedRoomIds,
+      layoutMerge: prepared
+        ? { addedHandles: prepared.addedHandles, skipped: prepared.skipped }
+        : null,
+    };
   }
 
   // ---------- Compare ----------
@@ -545,7 +627,10 @@ export class DesignProductsService {
     );
   }
 
-  /** Tạo version RENDER_3D `EDIT` (SUBMITTED). @throws ConflictError `DESIGN_VERSION_CONFLICT` */
+  /**
+   * Tạo version RENDER_3D (SUBMITTED), mặc định `EDIT`; gộp nháp có file DXF tổng mới thì `UPLOAD`.
+   * @throws ConflictError `DESIGN_VERSION_CONFLICT`
+   */
   private async createVersion(
     fields: Pick<
       DesignVersion,
@@ -561,12 +646,13 @@ export class DesignProductsService {
     >,
     elements: NewVersionElement[],
     assets: NewVersionAsset[],
+    sourceType: DesignSourceType = 'EDIT',
   ): Promise<DesignVersion> {
     const version = Object.assign(new DesignVersion(), fields, {
       // TODO(payments): gắn đợt thanh toán RENDER_3D khi có payment_milestones
       milestoneId: null,
       versionType: RENDER,
-      sourceType: 'EDIT',
+      sourceType,
       status: 'SUBMITTED',
       sourceGenerationId: null,
       approvedAt: null,

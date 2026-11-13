@@ -25,12 +25,18 @@ const ROOM_DRAFT_STATUS_TRANSITIONS: Readonly<
   READY: ['DRAFT'],
 };
 
-export const DROPPED_CHANGE_KINDS = ['SELECTION', 'OVERRIDES'] as const;
+export const DROPPED_CHANGE_KINDS = [
+  'SELECTION',
+  'OVERRIDES',
+  'LAYOUT',
+] as const;
 export type DroppedChangeKind = (typeof DROPPED_CHANGE_KINDS)[number];
 export const DROPPED_CHANGE_REASONS = [
   'PRODUCT_CHANGED',
   'ELEMENT_REMOVED',
   'ROOM_CHANGED',
+  'ELEMENT_CHANGED',
+  'BLOCK_NOT_IN_BASE',
 ] as const;
 export type DroppedChangeReason = (typeof DROPPED_CHANGE_REASONS)[number];
 
@@ -58,6 +64,68 @@ export interface DroppedDraftChange {
   baseProductId: string | null;
   currentProductId: string | null;
   reason: DroppedChangeReason;
+  /** `kind = LAYOUT`: loại thay đổi vị trí bị bỏ. */
+  op?: LayoutOp;
+}
+
+export const LAYOUT_OPS = ['ADD', 'DELETE', 'MOVE'] as const;
+export type LayoutOp = (typeof LAYOUT_OPS)[number];
+
+/**
+ * Thay đổi vị trí đồ từ file DXF Member upload (DB_CONTEXT v12). `handle`: handle INSERT trong file (ADD: handle ở
+ * file của Member, file tổng cấp handle mới khi gộp). `insert`, `scale`, `rotation` theo đơn vị bản vẽ / độ;
+ * `at`: tâm món (mét) để kiểm tra phòng.
+ */
+export interface DraftLayoutChange {
+  op: LayoutOp;
+  floorId: string;
+  handle: string | null;
+  blockName: string;
+  layer: string;
+  insert: { x: number; y: number };
+  rotation: number;
+  scale: { x: number; y: number };
+  at: { x: number; y: number };
+}
+
+export const IGNORED_LAYOUT_REASONS = [
+  'OUTSIDE_ASSIGNED_ROOMS',
+  'MOVED_OUT_OF_ROOM',
+  'BLOCK_NOT_IN_BASE',
+  'UNKNOWN_ROOM',
+  'STRUCTURE_LEAD_ONLY',
+] as const;
+export type IgnoredLayoutReason = (typeof IGNORED_LAYOUT_REASONS)[number];
+
+export interface AcceptedLayoutChange {
+  op: LayoutOp;
+  handle: string | null;
+  blockName: string;
+  roomId: string;
+  roomName: string;
+}
+
+export interface IgnoredLayoutChange {
+  handle: string | null;
+  blockName: string | null;
+  roomName: string | null;
+  reason: IgnoredLayoutReason;
+}
+
+/** Lần upload DXF gần nhất của nháp: thay đổi nhận vào phòng này và mọi phần bị bỏ qua của lần upload đó. */
+export interface DraftLastUpload {
+  uploadedAt: string;
+  fileName: string;
+  accepted: AcceptedLayoutChange[];
+  ignored: IgnoredLayoutChange[];
+}
+
+/** Vị trí món để so khi chuyển nháp sang version mới. */
+export interface LayoutElementState {
+  id: string;
+  roomId: string | null;
+  blockName: string;
+  position: unknown;
 }
 
 /** `room_edit_drafts.changes`, khóa camelCase (DB_CONTEXT §5). */
@@ -67,6 +135,9 @@ export interface RoomDraftChanges {
   /** Comment Member cho là đã xử lý: chỉ để Lead tick sẵn khi Merge, không tự ADDRESS. */
   addressedCommentIds: string[];
   droppedChanges: DroppedDraftChange[];
+  /** v12: thay đổi vị trí từ DXF Member upload; nháp cũ không có (đọc `?? []`). */
+  layoutChanges?: DraftLayoutChange[];
+  lastUpload?: DraftLastUpload | null;
 }
 
 /** Nháp chỉnh sửa theo phòng của một version RENDER_3D; gộp vào version EDIT rồi xóa. */
@@ -119,11 +190,89 @@ export class RoomEditDraft {
   @Column({ name: 'status', type: 'varchar', length: 10, default: 'DRAFT' })
   status: RoomDraftStatus;
 
+  /** Khóa FileStorage của file DXF gốc Member upload lần gần nhất (để tra lại, không dùng làm file version). */
+  @Column({
+    name: 'source_file_key',
+    type: 'varchar',
+    length: 500,
+    nullable: true,
+  })
+  sourceFileKey: string | null;
+
+  @Column({
+    name: 'source_file_name',
+    type: 'varchar',
+    length: 255,
+    nullable: true,
+  })
+  sourceFileName: string | null;
+
   @UpdateDateColumn({ name: 'updated_at', type: 'timestamptz' })
   updatedAt: Date;
 
+  get layoutChanges(): DraftLayoutChange[] {
+    return this.changes.layoutChanges ?? [];
+  }
+
   hasEdits(): boolean {
-    return this.changes.selections.length + this.changes.overrides.length > 0;
+    return (
+      this.changes.selections.length +
+        this.changes.overrides.length +
+        this.layoutChanges.length >
+      0
+    );
+  }
+
+  /**
+   * Chuyển `layoutChanges` sang version mới (Lead upload lại, hoặc gộp nháp khác). Khóa món `(floor_id, handle)`.
+   * MOVE / DELETE: món mất → `ELEMENT_REMOVED`; vị trí / block đổi so với bản cũ → `ELEMENT_CHANGED`;
+   * DELETE mà món không còn thuộc phòng, MOVE / ADD mà điểm mới không còn trong phòng → `ROOM_CHANGED`.
+   * Trả các thay đổi bị bỏ (đã ghi vào `droppedChanges`).
+   */
+  carryLayoutChanges(
+    previous: ReadonlyMap<string, LayoutElementState>,
+    next: ReadonlyMap<string, LayoutElementState>,
+    roomAt: (floorId: string, at: { x: number; y: number }) => string | null,
+  ): DroppedDraftChange[] {
+    const dropped: DroppedDraftChange[] = [];
+    const kept = this.layoutChanges.filter((c) => {
+      const key = c.handle ? `${c.floorId}|${c.handle}` : null;
+      const before = c.op === 'ADD' || !key ? undefined : previous.get(key);
+      const after = c.op === 'ADD' || !key ? undefined : next.get(key);
+      let reason: DroppedChangeReason | null = null;
+      if (c.op !== 'ADD' && !after) reason = 'ELEMENT_REMOVED';
+      else if (
+        c.op !== 'ADD' &&
+        (!before ||
+          before.blockName !== after?.blockName ||
+          JSON.stringify(before.position) !== JSON.stringify(after?.position))
+      ) {
+        reason = 'ELEMENT_CHANGED';
+      } else if (c.op === 'DELETE' && after?.roomId !== this.roomId) {
+        reason = 'ROOM_CHANGED';
+      } else if (c.op !== 'DELETE' && roomAt(c.floorId, c.at) !== this.roomId) {
+        reason = 'ROOM_CHANGED';
+      }
+      if (reason === null) return true;
+      dropped.push({
+        kind: 'LAYOUT',
+        op: c.op,
+        elementId: before?.id ?? '',
+        floorId: c.floorId,
+        dxfHandle: c.handle,
+        productId: null,
+        baseProductId: null,
+        currentProductId: null,
+        reason,
+      });
+      return false;
+    });
+    this.changes = {
+      ...this.changes,
+      layoutChanges: kept,
+      droppedChanges: [...this.changes.droppedChanges, ...dropped],
+    };
+    return dropped;
   }
 
   markReady(): void {

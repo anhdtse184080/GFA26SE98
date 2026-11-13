@@ -7,6 +7,7 @@ import { ProjectsModule } from '../projects/projects.module.js';
 import { CommentsRepository } from './comments.repository.js';
 import { DesignCommentsService } from './design-comments.service.js';
 import { DesignProductsService } from './design-products.service.js';
+import { DesignRoomUploadsService } from './design-room-uploads.service.js';
 import { DesignRoomsService } from './design-rooms.service.js';
 import { DesignUploadsService } from './design-uploads.service.js';
 import { DesignVersionsRepository } from './design-versions.repository.js';
@@ -50,6 +51,7 @@ import { RoomEditDraftsRepository } from './room-edit-drafts.repository.js';
     DesignProductsService,
     DesignUploadsService,
     DesignRoomsService,
+    DesignRoomUploadsService,
     DesignVersionsRepository,
     CommentsRepository,
     RevisionRequestsRepository,

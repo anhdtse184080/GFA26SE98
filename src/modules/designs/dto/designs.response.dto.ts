@@ -45,14 +45,20 @@ import type {
   RevisionRequestStatus,
 } from '../entities/revision-request.entity.js';
 import type {
+  AcceptedLayoutChange,
+  DraftLastUpload,
+  DraftLayoutChange,
   DraftOverride,
   DraftSelection,
   DroppedChangeKind,
   DroppedChangeReason,
   DroppedDraftChange,
+  IgnoredLayoutChange,
+  LayoutOp,
   RoomDraftStatus,
   RoomEditDraft,
 } from '../entities/room-edit-draft.entity.js';
+import type { RoomDraftUploadResult } from '../design-room-uploads.service.js';
 
 export class UserRefDto {
   id: string;
@@ -341,16 +347,61 @@ export class DesignVersionDetailResponseDto extends DesignVersionResponseDto {
   }
 }
 
+export class LayoutMergeHandleDto {
+  draftId: string;
+  /** Handle trong file Member upload */
+  fromHandle: string | null;
+  /** Handle mới trong file DXF tổng */
+  handle: string;
+}
+
+export class LayoutMergeSkippedDto {
+  draftId: string;
+  op: LayoutOp;
+  handle: string | null;
+  blockName: string;
+  /** BLOCK_NOT_IN_BASE | HANDLE_NOT_FOUND */
+  reason: string;
+}
+
+export class LayoutMergeResponseDto {
+  addedHandles: LayoutMergeHandleDto[];
+  skipped: LayoutMergeSkippedDto[];
+}
+
 export class SavedEditResponseDto extends DesignVersionDetailResponseDto {
   /** Phòng "Choose all remaining" đã bỏ qua vì đang giao cho Member; rỗng nếu không bỏ qua phòng nào */
   skippedRoomIds: string[];
+  /** Gộp nháp có thay đổi vị trí (version UPLOAD, tính 1 lượt Major); không có → null */
+  layoutMerge: LayoutMergeResponseDto | null;
 
   static fromSaved(saved: SavedEdit): SavedEditResponseDto {
     return Object.assign(
       new SavedEditResponseDto(),
       DesignVersionDetailResponseDto.fromDetail(saved),
-      { skippedRoomIds: saved.skippedRoomIds },
+      { skippedRoomIds: saved.skippedRoomIds, layoutMerge: saved.layoutMerge },
     );
+  }
+}
+
+export class RoomDraftUploadSummaryDto {
+  roomId: string;
+  roomName: string;
+  /** Số thay đổi trong nháp (vị trí + đổi mẫu + thuộc tính) */
+  changeCount: number;
+  status: RoomDraftStatus;
+}
+
+export class RoomDraftUploadResponseDto {
+  /** Thay đổi đồ đã nhận vào nháp */
+  accepted: AcceptedLayoutChange[];
+  /** Phần bị bỏ qua: OUTSIDE_ASSIGNED_ROOMS | MOVED_OUT_OF_ROOM | BLOCK_NOT_IN_BASE | UNKNOWN_ROOM | STRUCTURE_LEAD_ONLY */
+  ignored: IgnoredLayoutChange[];
+  /** Nháp vừa cập nhật; rỗng khi không nhận được thay đổi nào */
+  drafts: RoomDraftUploadSummaryDto[];
+
+  static from(result: RoomDraftUploadResult): RoomDraftUploadResponseDto {
+    return Object.assign(new RoomDraftUploadResponseDto(), result);
   }
 }
 
@@ -625,6 +676,12 @@ export class RoomDraftResponseDto {
   addressedCommentIds: string[];
   /** Thay đổi bị bỏ khi nháp chuyển sang version mới; xóa ở lần lưu nháp kế tiếp */
   droppedChanges: DroppedDraftChange[];
+  /** Thêm / xóa / dời đồ từ file DXF Member upload (v12) */
+  layoutChanges: DraftLayoutChange[];
+  /** Lần upload DXF gần nhất; null = chưa upload */
+  lastUpload: DraftLastUpload | null;
+  /** Có file DXF gốc để tải lại (`GET …/room-drafts/:roomId/upload-file`) */
+  hasSourceFile: boolean;
   updatedAt: Date;
 
   /** `draft` phải được tải kèm `room`, `designer.user`. */
@@ -647,6 +704,9 @@ export class RoomDraftResponseDto {
       overrides: draft.changes.overrides,
       addressedCommentIds: draft.changes.addressedCommentIds,
       droppedChanges: draft.changes.droppedChanges,
+      layoutChanges: draft.layoutChanges,
+      lastUpload: draft.changes.lastUpload ?? null,
+      hasSourceFile: !!draft.sourceFileKey,
       updatedAt: draft.updatedAt,
     });
   }

@@ -77,15 +77,54 @@ export interface CadBlock {
   depthMm: number;
   /** Chỉ số trong `CadScene.rooms` của phòng chứa món; ngoài mọi phòng → `null`. */
   roomIndex: number | null;
+  /** Điểm chèn INSERT (group 10/20), đơn vị bản vẽ (chưa nhân `unitScale`). */
+  insert: { x: number; y: number };
+  xScale: number;
+  yScale: number;
 }
 
 export interface CadDrawing {
   scene: CadScene;
   blocks: CadBlock[];
+  /** Tên các block có định nghĩa trong section BLOCKS. */
+  blockNames: string[];
+}
+
+/**
+ * Một thay đổi vị trí đồ (INSERT ở layer đồ) áp vào file DXF theo handle. `insert` theo đơn vị bản vẽ.
+ * ADD: `handle` là handle trong file Member upload (chỉ để đối chiếu), file tổng cấp handle mới.
+ */
+export interface CadLayoutChange {
+  op: 'ADD' | 'DELETE' | 'MOVE';
+  handle: string | null;
+  blockName: string;
+  insert: { x: number; y: number };
+  rotation: number;
+  scale: { x: number; y: number };
+  layer: string;
+}
+
+export interface AppliedLayout {
+  data: Buffer;
+  /** Handle ADD trong file Member → handle mới trong file tổng (theo thứ tự `changes`, khóa = chỉ số change). */
+  addedHandles: { index: number; handle: string }[];
+  /** Thay đổi không áp được: MOVE/DELETE không thấy handle, ADD có block chưa định nghĩa. */
+  skipped: {
+    index: number;
+    reason: 'HANDLE_NOT_FOUND' | 'BLOCK_NOT_IN_BASE';
+  }[];
 }
 
 /** Đọc file CAD. Hàm thuần, không I/O ngoài; gọi trước khi lưu file. */
 export interface CadFiles {
   /** Không phải DXF dạng text đọc được → `null`. */
   readDxf(data: Buffer, options: { wallHeight: number }): CadDrawing | null;
+  /**
+   * Áp thay đổi vào file DXF gốc bằng cách sửa văn bản (chỉ đụng INSERT liên quan trong ENTITIES), cấp handle mới
+   * cho ADD từ `$HANDSEED` và cập nhật `$HANDSEED`. Không phải DXF text đọc được → `null`.
+   */
+  applyLayoutChanges(
+    base: Buffer,
+    changes: readonly CadLayoutChange[],
+  ): AppliedLayout | null;
 }

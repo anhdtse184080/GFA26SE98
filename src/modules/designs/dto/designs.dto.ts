@@ -359,6 +359,14 @@ export class SaveRoomDraftDto {
   addressedCommentIds?: string[];
 }
 
+/** Field text kèm file DXF Member upload (multipart). */
+export class RoomDraftUploadDto {
+  /** Tầng của file; bắt buộc khi version có nhiều tầng */
+  @IsOptional()
+  @IsUUID()
+  floorId?: string;
+}
+
 export class UpdateRoomDraftStatusDto {
   @IsIn(['READY'])
   status: 'READY';
