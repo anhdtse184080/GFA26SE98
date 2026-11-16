@@ -7,6 +7,7 @@ import type {
 } from '../entities/supplier-profile.entity.js';
 import type { User, UserStatus } from '../entities/user.entity.js';
 import { type RoleCode, roleCodeOf } from '../../../common/auth/role-code.js';
+import type { DesignerOption } from '../users.service.js';
 
 /** Thông tin user trả ra API: không có `password_hash`. */
 export class UserResponseDto {
@@ -149,9 +150,14 @@ export class DesignerOptionResponseDto {
   fullName: string;
   email: string;
   isAvailable: boolean;
+  /** Số dự án chưa kết thúc designer đang làm (Lead hoặc Member) */
+  activeProjectCount: number;
 
   /** `user` phải được tải kèm `designerProfile`. */
-  static from(user: User): DesignerOptionResponseDto {
+  static from({
+    user,
+    activeProjectCount,
+  }: DesignerOption): DesignerOptionResponseDto {
     if (!user.designerProfile) {
       throw new Error('User must be loaded with designerProfile');
     }
@@ -160,6 +166,7 @@ export class DesignerOptionResponseDto {
       fullName: user.fullName,
       email: user.email,
       isAvailable: user.designerProfile.isAvailable,
+      activeProjectCount,
     });
   }
 }
@@ -170,9 +177,9 @@ export class DesignerOptionPageResponseDto {
   limit: number;
   total: number;
 
-  static from(page: Paginated<User>): DesignerOptionPageResponseDto {
+  static from(page: Paginated<DesignerOption>): DesignerOptionPageResponseDto {
     return Object.assign(new DesignerOptionPageResponseDto(), {
-      items: page.items.map((u) => DesignerOptionResponseDto.from(u)),
+      items: page.items.map((o) => DesignerOptionResponseDto.from(o)),
       page: page.page,
       limit: page.limit,
       total: page.total,

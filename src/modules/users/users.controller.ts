@@ -83,7 +83,10 @@ export class UsersController {
     );
   }
 
-  /** Staff/Admin chọn designer khi giao dự án: designer đang hoạt động, lọc `available=true` (đang nhận dự án), theo họ tên. */
+  /**
+   * Staff/Admin chọn designer khi lập đội dự án: designer đang hoạt động, lọc `available=true` (đang nhận dự án), theo
+   * họ tên; kèm `activeProjectCount` (số dự án chưa kết thúc đang làm Lead hoặc Member).
+   */
   @ApiTags('users')
   @Roles('ADMIN', 'STAFF')
   @Get('users/designers')
@@ -91,7 +94,7 @@ export class UsersController {
     @Query() query: ListDesignersQueryDto,
   ): Promise<DesignerOptionPageResponseDto> {
     return DesignerOptionPageResponseDto.from(
-      await this.users.listDesigners({
+      await this.users.listDesignerOptions({
         page: query.page,
         limit: query.limit,
         available: query.available,

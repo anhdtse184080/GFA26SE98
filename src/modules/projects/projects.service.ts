@@ -15,7 +15,6 @@ import type {
 } from '../../common/pagination/paginated.js';
 import { CLOCK, type Clock } from '../../common/ports/clock.js';
 import type { EnvironmentVariables } from '../../config/env.validation.js';
-import { UnitOfWork } from '../../database/unit-of-work.js';
 import { ApartmentsService } from '../apartments/apartments.service.js';
 import type { Apartment } from '../apartments/entities/apartment.entity.js';
 import type { Room } from '../apartments/entities/room.entity.js';
@@ -110,7 +109,6 @@ export class ProjectsService {
     private readonly apartments: ApartmentsService,
     private readonly users: UsersService,
     private readonly styles: DesignStylesService,
-    private readonly uow: UnitOfWork,
     @Inject(CLOCK) private readonly clock: Clock,
     config: ConfigService<EnvironmentVariables, true>,
   ) {
@@ -244,29 +242,9 @@ export class ProjectsService {
     return this.getProjectOrThrow(id);
   }
 
-  /**
-   * Staff phụ trách / Admin giao (hoặc đổi) designer cho dự án (DB_CONTEXT §6 quy tắc 3).
-   * @throws NotFoundError `PROJECT_NOT_FOUND` | `DESIGNER_NOT_FOUND`
-   * @throws ForbiddenError `NOT_PROJECT_STAFF`
-   * @throws BusinessRuleError `USER_NOT_ACTIVE` | `DESIGNER_NOT_AVAILABLE` | `PROJECT_CLOSED`
-   */
-  async assignDesigner(
-    id: string,
-    actor: AuthUser,
-    designerId: string,
-  ): Promise<Project> {
-    const project = await this.getManagedProject(id, actor);
-    const designer = await this.users.getAssignableDesigner(designerId);
-    const previousLead = project.designerId;
-    await this.uow.run(async () => {
-      project.assignDesigner(designer.id, this.clock.now());
-      await this.projects.save(project);
-      if (previousLead === designer.id) return;
-      // Member được lên Lead giữ phòng đã giao; Lead cũ rời dự án, phân công và nháp của họ không còn hiệu lực.
-      await this.members.removeMember(id, designer.id);
-      if (previousLead) await this.removeDesignerWork(id, previousLead);
-    });
-    return this.getProjectOrThrow(id);
+  /** Lưu Lead mới (`project.assignDesigner` đã gọi); gọi trong transaction của `ProjectTeamService`. */
+  async saveLead(project: Project): Promise<void> {
+    await this.projects.save(project);
   }
 
   /**
@@ -291,12 +269,6 @@ export class ProjectsService {
   }
 
   // ---------- Dùng chung với module khác ----------
-
-  /** Xóa phân công phòng và nháp chưa gộp của designer rời đội thiết kế (gọi trong transaction). */
-  async removeDesignerWork(id: string, designerId: string): Promise<void> {
-    await this.members.removeDraftsOfDesigner(id, designerId);
-    await this.members.removeAssignmentsOfDesigner(id, designerId);
-  }
 
   /**
    * Quyền xem dự án (DB_CONTEXT §6 quy tắc 2): Admin mọi dự án; Staff `staff_id`; Customer `customer_id`;

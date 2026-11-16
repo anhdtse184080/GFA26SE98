@@ -82,6 +82,13 @@ export interface UpdateProfileInput {
   supplierProfile?: SupplierProfilePatch;
 }
 
+export interface DesignerOption {
+  /** Kèm `designerProfile`. */
+  user: User;
+  /** Số dự án chưa kết thúc (Lead hoặc Member). */
+  activeProjectCount: number;
+}
+
 /**
  * Tài khoản (DB_CONTEXT §6.1): dữ liệu user cho module khác (auth, projects), Admin tạo tài khoản
  * Staff/Designer/Supplier và gửi lời mời, quản lý trạng thái, sửa thông tin và profile.
@@ -135,6 +142,23 @@ export class UsersService {
       },
       { page: input.page, limit: input.limit },
     );
+  }
+
+  /** Như `listDesigners`, kèm số dự án chưa kết thúc mỗi người đang làm (Lead hoặc Member), để Staff lập đội. */
+  async listDesignerOptions(
+    input: PageRequest & { available?: boolean; keyword?: string },
+  ): Promise<Paginated<DesignerOption>> {
+    const page = await this.listDesigners(input);
+    const counts = await this.users.countOpenProjectsOfDesigners(
+      page.items.map((u) => u.id),
+    );
+    return {
+      ...page,
+      items: page.items.map((user) => ({
+        user,
+        activeProjectCount: counts.get(user.id) ?? 0,
+      })),
+    };
   }
 
   /**

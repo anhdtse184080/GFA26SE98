@@ -176,6 +176,27 @@ export class UsersRepository {
     return { items, page: page.page, limit: page.limit, total };
   }
 
+  /**
+   * Số dự án chưa kết thúc mỗi designer đang làm (Lead hoặc Member). Đọc bảng `projects` / `project_members` theo tên
+   * bảng vì module projects phụ thuộc users, không được phụ thuộc ngược. Designer không có dự án → không có trong Map.
+   */
+  async countOpenProjectsOfDesigners(
+    designerIds: readonly string[],
+  ): Promise<Map<string, number>> {
+    if (!designerIds.length) return new Map();
+    const rows: { designer_id: string; n: number }[] =
+      await this.tx.manager.query(
+        `SELECT d.id AS designer_id, count(DISTINCT p.id)::int AS n
+         FROM unnest($1::uuid[]) AS d(id)
+         JOIN projects p ON p.status NOT IN ('COMPLETED', 'CANCELLED')
+           AND (p.designer_id = d.id
+             OR EXISTS (SELECT 1 FROM project_members pm WHERE pm.project_id = p.id AND pm.designer_id = d.id))
+         GROUP BY d.id`,
+        [[...designerIds]],
+      );
+    return new Map(rows.map((r) => [r.designer_id, r.n]));
+  }
+
   async search(
     filter: UserSearchFilter,
     page: PageRequest,

@@ -5,6 +5,11 @@ import type { ProjectMember } from '../entities/project-member.entity.js';
 import type { Project, ProjectStatus } from '../entities/project.entity.js';
 import type { RoomAssignment } from '../entities/room-assignment.entity.js';
 import type {
+  ProjectTeam,
+  TeamPerson,
+  TeamUpdateResult,
+} from '../project-team.service.js';
+import type {
   ProjectDetail,
   ProjectListItem,
   ProjectRole,
@@ -175,7 +180,85 @@ export class RoomAssignmentListResponseDto {
   }
 }
 
-/** Designer Lead có thể mời vào dự án. */
+export class TeamRoomDto {
+  id: string;
+  name: string;
+  floorId: string;
+}
+
+export class TeamPersonResponseDto {
+  /** `user_id` của designer */
+  userId: string;
+  name: string;
+  email: string;
+  /** Luôn null: hệ thống không lưu avatar (DB_CONTEXT v4 đã bỏ `users.avatar_url`) */
+  avatar: string | null;
+  /** Thời điểm vào đội; Lead = null */
+  addedAt: Date | null;
+  /** Phòng người này đang giữ */
+  assignedRooms: TeamRoomDto[];
+
+  static from(person: TeamPerson): TeamPersonResponseDto {
+    return Object.assign(new TeamPersonResponseDto(), {
+      userId: person.user.id,
+      name: person.user.fullName,
+      email: person.user.email,
+      avatar: null,
+      addedAt: person.addedAt,
+      assignedRooms: person.rooms.map((r) => ({
+        id: r.id,
+        name: r.name,
+        floorId: r.floorId,
+      })),
+    });
+  }
+}
+
+export class ProjectTeamResponseDto {
+  /** null = chưa có Lead */
+  lead: TeamPersonResponseDto | null;
+  members: TeamPersonResponseDto[];
+
+  static from(team: ProjectTeam): ProjectTeamResponseDto {
+    return Object.assign(new ProjectTeamResponseDto(), {
+      lead: team.lead ? TeamPersonResponseDto.from(team.lead) : null,
+      members: team.members.map((m) => TeamPersonResponseDto.from(m)),
+    });
+  }
+}
+
+export class ReassignedRoomResponseDto {
+  roomId: string;
+  roomName: string;
+  floorId: string;
+  /** Người rời đội đang giữ phòng */
+  fromDesignerId: string;
+  /** Lead nhận lại phòng */
+  toDesignerId: string;
+}
+
+export class ProjectTeamUpdateResponseDto extends ProjectTeamResponseDto {
+  /** Phòng của người rời đội, đã trả về Lead (nháp chưa gộp của họ cũng chuyển sang Lead, về DRAFT) */
+  reassignedRooms: ReassignedRoomResponseDto[];
+
+  static fromResult(result: TeamUpdateResult): ProjectTeamUpdateResponseDto {
+    return Object.assign(
+      new ProjectTeamUpdateResponseDto(),
+      ProjectTeamResponseDto.from(result.team),
+      {
+        reassignedRooms: result.reassignedRooms.map((r) => ({
+          roomId: r.room.id,
+          roomName: r.room.name,
+          floorId: r.room.floorId,
+          fromDesignerId: r.fromDesignerId,
+          toDesignerId: r.toDesignerId,
+        })),
+      },
+    );
+  }
+}
+
+/** Designer Staff có thể thêm vào đội. */
 export class InvitableDesignerResponseDto {
   /** `user_id` của designer */
   id: string;

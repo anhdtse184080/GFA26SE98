@@ -185,6 +185,17 @@ export class Project {
     }
   }
 
+  /** Staff / Admin chỉ đổi đội thiết kế khi dự án chưa kết thúc. @throws BusinessRuleError `INVALID_PROJECT_STATUS` */
+  assertTeamEditable(): void {
+    if (this.status === 'COMPLETED' || this.status === 'CANCELLED') {
+      throw new BusinessRuleError(
+        'INVALID_PROJECT_STATUS',
+        'Dự án đã kết thúc, không thay đổi được đội thiết kế',
+        { status: this.status },
+      );
+    }
+  }
+
   /** `undefined` = giữ nguyên, `null` = xóa (cột nullable). Chỉ các field Staff được sửa khi DRAFT. */
   update(patch: ProjectPatch): void {
     for (const [key, value] of Object.entries(patch)) {
@@ -193,9 +204,9 @@ export class Project {
     if (patch.preferredStyleId !== undefined) this.preferredStyle = undefined;
   }
 
-  /** Staff giao designer (quy tắc 3; service đã kiểm designer ACTIVE + `is_available`). Đổi designer thì ghi lại thời điểm. */
+  /** Staff giao Lead (quy tắc 3; service đã kiểm designer ACTIVE + `is_available`). Đổi Lead thì ghi lại thời điểm. */
   assignDesigner(designerId: string, at: Date): void {
-    this.assertNotClosed();
+    this.assertTeamEditable();
     this.designerId = designerId;
     this.designerAssignedAt = at;
     this.designer = undefined;

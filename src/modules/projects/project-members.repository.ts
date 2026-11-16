@@ -122,30 +122,49 @@ export class ProjectMembersRepository {
     await this.assignments.delete({ projectId, roomId });
   }
 
-  async removeAssignmentsOfDesigner(
+  /**
+   * Chuyển mọi phòng đang giao cho `fromDesignerId` sang `toDesignerId`.
+   * @returns các phân công đã chuyển (kèm phòng), `designerId` vẫn là người cũ.
+   */
+  async reassignRoomsOfDesigner(
     projectId: string,
-    designerId: string,
-  ): Promise<void> {
-    await this.assignments.delete({ projectId, designerId });
+    fromDesignerId: string,
+    toDesignerId: string,
+    assignedById: string,
+  ): Promise<RoomAssignment[]> {
+    const rows = await this.assignments.find({
+      where: { projectId, designerId: fromDesignerId },
+      relations: { room: true },
+      order: { createdAt: 'ASC', id: 'ASC' },
+    });
+    if (rows.length) {
+      await this.assignments.update(
+        { projectId, designerId: fromDesignerId },
+        { designerId: toDesignerId, assignedById },
+      );
+    }
+    return rows;
   }
 
   /**
-   * Xóa nháp của designer trong dự án. Ghi bảng `room_edit_drafts` theo tên bảng (không import entity)
-   * vì module designs phụ thuộc projects, không được phụ thuộc ngược.
+   * Chuyển nháp chưa gộp của designer rời đội sang Lead và về DRAFT, để Lead xem lại trước khi gộp. Ghi bảng
+   * `room_edit_drafts` theo tên bảng (không import entity) vì module designs phụ thuộc projects, không được phụ thuộc ngược.
    */
-  async removeDraftsOfDesigner(
+  async transferDraftsOfDesigner(
     projectId: string,
-    designerId: string,
+    fromDesignerId: string,
+    leadId: string,
   ): Promise<void> {
     await this.tx.manager.query(
-      `DELETE FROM room_edit_drafts
+      `UPDATE room_edit_drafts
+       SET designer_id = $3, status = 'DRAFT', updated_at = now()
        WHERE designer_id = $2
          AND design_version_id IN (SELECT id FROM design_versions WHERE project_id = $1)`,
-      [projectId, designerId],
+      [projectId, fromDesignerId, leadId],
     );
   }
 
-  /** Chuyển nháp của phòng sang Lead và về DRAFT, để Lead xem lại trước khi gộp (ghi theo tên bảng, xem `removeDraftsOfDesigner`). */
+  /** Chuyển nháp của phòng sang Lead và về DRAFT, để Lead xem lại trước khi gộp (ghi theo tên bảng, xem `transferDraftsOfDesigner`). */
   async transferDraftsOfRoomToLead(
     projectId: string,
     roomId: string,
@@ -160,7 +179,7 @@ export class ProjectMembersRepository {
     );
   }
 
-  /** Xóa nháp của một phòng khi phòng đổi người phụ trách (ghi theo tên bảng, xem `removeDraftsOfDesigner`). */
+  /** Xóa nháp của một phòng khi phòng đổi người phụ trách (ghi theo tên bảng, xem `transferDraftsOfDesigner`). */
   async removeDraftsOfRoom(projectId: string, roomId: string): Promise<void> {
     await this.tx.manager.query(
       `DELETE FROM room_edit_drafts

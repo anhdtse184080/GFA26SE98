@@ -22,6 +22,7 @@ import {
   InvitableDesignersQueryDto,
   ListProjectsQueryDto,
   UpdateProjectDto,
+  UpdateProjectTeamDto,
   UpdateRoomAssignmentsDto,
 } from './dto/projects.dto.js';
 import {
@@ -31,6 +32,8 @@ import {
   ProjectMemberResponseDto,
   ProjectPageResponseDto,
   ProjectResponseDto,
+  ProjectTeamResponseDto,
+  ProjectTeamUpdateResponseDto,
   RoomAssignmentListResponseDto,
 } from './dto/projects.response.dto.js';
 import { ProjectTeamService } from './project-team.service.js';
@@ -100,8 +103,9 @@ export class ProjectsController {
   }
 
   /**
-   * Staff phụ trách / Admin giao (hoặc đổi) designer. Designer không tồn tại → 404 DESIGNER_NOT_FOUND;
-   * chưa ACTIVE → 422 USER_NOT_ACTIVE; đang không nhận dự án → 422 DESIGNER_NOT_AVAILABLE; dự án đã kết thúc → 422 PROJECT_CLOSED.
+   * Staff phụ trách / Admin giao (hoặc đổi) Lead, giữ các Member; Lead cũ thành Member (phòng không đổi).
+   * Designer không tồn tại → 404 DESIGNER_NOT_FOUND; chưa ACTIVE → 422 USER_NOT_ACTIVE; đang không nhận dự án
+   * → 422 DESIGNER_NOT_AVAILABLE; dự án đã kết thúc → 422 INVALID_PROJECT_STATUS.
    */
   @Roles('STAFF', 'ADMIN')
   @Put(':id/designer')
@@ -111,7 +115,37 @@ export class ProjectsController {
     @CurrentUser() actor: AuthUser,
   ): Promise<ProjectResponseDto> {
     return ProjectResponseDto.from(
-      await this.projects.assignDesigner(id, actor, dto.designerId),
+      await this.team.assignLead(id, actor, dto.designerId),
+    );
+  }
+
+  /** Đội thiết kế: Lead, Member, phòng mỗi người giữ. Staff phụ trách, Admin, Lead / Member của dự án. */
+  @Roles('ADMIN', 'STAFF', 'DESIGNER')
+  @Get(':id/team')
+  async getTeam(
+    @Param('id', new ParseUUIDPipe()) id: string,
+    @CurrentUser() actor: AuthUser,
+  ): Promise<ProjectTeamResponseDto> {
+    return ProjectTeamResponseDto.from(await this.team.getTeam(id, actor));
+  }
+
+  /**
+   * Staff phụ trách / Admin thay cả đội (1 Lead + 0..n Member) trong một transaction. Người rời đội: phòng trả về Lead
+   * (`reassignedRooms`), nháp chưa gộp chuyển sang Lead và về DRAFT. Lead gọi → 403 TEAM_MANAGED_BY_STAFF;
+   * Lead nằm trong `memberIds` → 400; dự án đã kết thúc → 422 INVALID_PROJECT_STATUS.
+   */
+  @Roles('STAFF', 'ADMIN', 'DESIGNER')
+  @Put(':id/team')
+  async replaceTeam(
+    @Param('id', new ParseUUIDPipe()) id: string,
+    @Body() dto: UpdateProjectTeamDto,
+    @CurrentUser() actor: AuthUser,
+  ): Promise<ProjectTeamUpdateResponseDto> {
+    return ProjectTeamUpdateResponseDto.fromResult(
+      await this.team.replaceTeam(id, actor, {
+        leadId: dto.leadId,
+        memberIds: dto.memberIds,
+      }),
     );
   }
 
@@ -145,10 +179,10 @@ export class ProjectsController {
   }
 
   /**
-   * Lead tìm designer ACTIVE chưa thuộc đội để mời (`q`: tên hoặc email; sắp theo tên, tối đa 20).
-   * Không phải Lead → 403 NOT_PROJECT_DESIGNER; dự án đã kết thúc → 422 PROJECT_CLOSED.
+   * Staff phụ trách / Admin tìm designer ACTIVE chưa thuộc đội (`q`: tên hoặc email; sắp theo tên, tối đa 20).
+   * Designer gọi → 403 TEAM_MANAGED_BY_STAFF.
    */
-  @Roles('DESIGNER')
+  @Roles('STAFF', 'ADMIN', 'DESIGNER')
   @Get(':id/invitable-designers')
   async listInvitableDesigners(
     @Param('id', new ParseUUIDPipe()) id: string,
@@ -160,8 +194,11 @@ export class ProjectsController {
     );
   }
 
-  /** Lead mời designer ACTIVE làm Member. Đã thuộc đội → 409 PROJECT_MEMBER_EXISTS; không phải Lead → 403 NOT_PROJECT_DESIGNER. */
-  @Roles('DESIGNER')
+  /**
+   * Staff phụ trách / Admin thêm designer ACTIVE làm Member. Đã thuộc đội → 409 PROJECT_MEMBER_EXISTS; chưa có Lead
+   * → 422 DESIGNER_NOT_ASSIGNED; Lead / designer gọi → 403 TEAM_MANAGED_BY_STAFF.
+   */
+  @Roles('STAFF', 'ADMIN', 'DESIGNER')
   @Post(':id/members')
   async addMember(
     @Param('id', new ParseUUIDPipe()) id: string,
@@ -173,8 +210,11 @@ export class ProjectsController {
     );
   }
 
-  /** Lead xóa Member, kèm phân công phòng và nháp chưa gộp của người đó. */
-  @Roles('DESIGNER')
+  /**
+   * Staff phụ trách / Admin bỏ Member: phòng của người đó trả về Lead, nháp chưa gộp chuyển sang Lead (về DRAFT).
+   * `designerId` là Lead → 422 LEAD_REPLACEMENT_REQUIRED; Lead / designer gọi → 403 TEAM_MANAGED_BY_STAFF.
+   */
+  @Roles('STAFF', 'ADMIN', 'DESIGNER')
   @Delete(':id/members/:designerId')
   @HttpCode(HttpStatus.NO_CONTENT)
   async removeMember(

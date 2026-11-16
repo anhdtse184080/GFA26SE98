@@ -127,6 +127,19 @@ export class AddProjectMemberDto {
   designerId: string;
 }
 
+/** Thay cả đội: đúng 1 Lead + 0..n Member; người không có tên ở đây rời đội (phòng, nháp chuyển cho Lead). */
+export class UpdateProjectTeamDto {
+  /** `user_id` của Lead (ACTIVE; Lead mới phải đang nhận dự án) */
+  @IsUUID()
+  leadId: string;
+
+  /** `user_id` các Member (ACTIVE), không chứa `leadId`; `[]` = không có Member */
+  @IsArray()
+  @ArrayMaxSize(50)
+  @IsUUID('all', { each: true })
+  memberIds: string[];
+}
+
 export class RoomAssignmentItemDto {
   @IsUUID()
   roomId: string;
