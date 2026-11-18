@@ -24,6 +24,10 @@ import {
   type NewVersionAsset,
   type NewVersionElement,
 } from './design-versions.repository.js';
+import {
+  type DesignAsset,
+  HANDOVER_ASSET_TYPES,
+} from './entities/design-asset.entity.js';
 import { DesignElement } from './entities/design-element.entity.js';
 import {
   DesignVersion,
@@ -181,7 +185,7 @@ export class DesignsService {
   ): Promise<DesignFile> {
     // Kiểm quyền xem dự án trước (người ngoài dự án → 404), rồi mới chặn theo vai.
     const { version, label, floors } = await this.getVersion(id, actor);
-    this.assertCanDownloadDrawing(version.projectId, actor);
+    await this.assertCanDownloadDrawing(version, actor);
     const drawings = await this.versions.findDrawings(version.id);
     if (floorId === undefined && drawings.length > 1) {
       throw new RequestValidationError([
@@ -306,6 +310,73 @@ export class DesignsService {
         resolvedAt: null,
       } satisfies Partial<RevisionRequest>),
     );
+  }
+
+  // ---------- Hồ sơ bàn giao (module quotations dùng; không kiểm tra quyền, ghi trong transaction của bên gọi) ----------
+
+  /** File hồ sơ bàn giao của version (ảnh render, model 3D, tài liệu), cũ trước. */
+  listHandoverAssets(versionId: string): Promise<DesignAsset[]> {
+    return this.versions.findAssetsByVersion(versionId, HANDOVER_ASSET_TYPES);
+  }
+
+  /** Thêm file cho version (file đã lưu trên FileStorage, id do bên gọi sinh để làm khóa file). */
+  addVersionAssets(
+    versionId: string,
+    assets: readonly (NewVersionAsset & { id: string })[],
+  ): Promise<void> {
+    return this.versions.insertAssets(
+      assets.map((a) => ({ ...a, designVersionId: versionId })),
+    );
+  }
+
+  /** Không có → `null`. */
+  findAsset(id: string): Promise<DesignAsset | null> {
+    return this.versions.findAssetById(id);
+  }
+
+  removeAsset(id: string): Promise<void> {
+    return this.versions.deleteAsset(id);
+  }
+
+  /** Nội dung file của asset; file không còn trên FileStorage → `null`. */
+  readAssetFile(asset: DesignAsset): Promise<Buffer | null> {
+    return this.storage.read(asset.fileKey);
+  }
+
+  /** Yêu cầu sửa OPEN của version tạo từ `since` (yêu cầu sửa hồ sơ bàn giao: sau khi báo giá ACCEPTED). */
+  findOpenRevisionsSince(
+    versionId: string,
+    since: Date,
+  ): Promise<RevisionRequest[]> {
+    return this.revisions.findOpenByVersionSince(versionId, since);
+  }
+
+  /** Ghi một yêu cầu sửa OPEN trên version (log, không đổi trạng thái version). */
+  recordRevisionRequest(
+    versionId: string,
+    actorId: string,
+    content: string,
+  ): Promise<RevisionRequest> {
+    return this.revisions.save(
+      Object.assign(new RevisionRequest(), {
+        designVersionId: versionId,
+        requestedById: actorId,
+        content,
+        status: 'OPEN',
+        resolvedInVersionId: null,
+        resolvedAt: null,
+      } satisfies Partial<RevisionRequest>),
+    );
+  }
+
+  /** Các yêu cầu → RESOLVED ở `versionId` (hồ sơ bàn giao: chính version đó, không có version mới). */
+  async resolveRevisions(
+    requests: readonly RevisionRequest[],
+    versionId: string,
+    at: Date,
+  ): Promise<void> {
+    for (const request of requests) request.resolve(versionId, at);
+    await this.revisions.saveAll(requests);
   }
 
   // ---------- Dùng chung với DesignCommentsService, DesignProductsService ----------
@@ -480,16 +551,25 @@ export class DesignsService {
   // ---------- Private ----------
 
   /**
-   * File bản vẽ gốc (DXF) chỉ cho Designer (đã qua `getAccessibleProject` = Lead hoặc Member) và Admin.
-   * TODO(handover): mở cho CUSTOMER khi dự án COMPLETED và đợt cuối đã thanh toán (hồ sơ bàn giao).
+   * File bản vẽ gốc (DXF): Designer (đã qua `getAccessibleProject` = Lead hoặc Member) và Admin luôn tải được.
+   * Customer và Staff phụ trách (cũng đã qua `getAccessibleProject`) chỉ tải được DXF của bản bàn giao, sau khi khách
+   * duyệt bản cuối (đợt FINAL_PACKAGE ghi `approved_version_id` = version này); dự án COMPLETED vẫn tải được.
    * @throws ForbiddenError `DOWNLOAD_FORBIDDEN`
    */
-  private assertCanDownloadDrawing(projectId: string, actor: AuthUser): void {
+  private async assertCanDownloadDrawing(
+    version: DesignVersion,
+    actor: AuthUser,
+  ): Promise<void> {
     if (actor.role === 'DESIGNER' || actor.role === 'ADMIN') return;
+    const final = await this.contracts.findStageMilestone(
+      version.projectId,
+      'FINAL_PACKAGE',
+    );
+    if (final?.milestone.isApprovedFor(version.id)) return;
     throw new ForbiddenError(
       'DOWNLOAD_FORBIDDEN',
-      'Chỉ Designer được giao dự án và Admin được tải file bản vẽ',
-      { projectId },
+      'File bản vẽ chỉ tải được sau khi khách hàng duyệt bản cuối (hồ sơ bàn giao)',
+      { projectId: version.projectId },
     );
   }
 

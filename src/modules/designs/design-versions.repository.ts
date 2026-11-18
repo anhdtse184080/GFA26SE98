@@ -1,7 +1,11 @@
 import { Injectable } from '@nestjs/common';
 import { isUniqueViolation } from '../../database/postgres/unique-violation.js';
+import { In } from 'typeorm';
 import { TransactionContext } from '../../database/transaction-context.js';
-import { DesignAsset } from './entities/design-asset.entity.js';
+import {
+  DesignAsset,
+  type DesignAssetType,
+} from './entities/design-asset.entity.js';
 import { DesignElement } from './entities/design-element.entity.js';
 import {
   DesignVersion,
@@ -128,6 +132,36 @@ export class DesignVersionsRepository {
       where: { designVersionId, assetType: 'DRAWING_2D' },
       order: { createdAt: 'ASC', id: 'ASC' },
     });
+  }
+
+  /** File của version theo loại, cũ trước. */
+  findAssetsByVersion(
+    designVersionId: string,
+    types: readonly DesignAssetType[],
+  ): Promise<DesignAsset[]> {
+    return this.assets.find({
+      where: { designVersionId, assetType: In([...types]) },
+      order: { createdAt: 'ASC', id: 'ASC' },
+    });
+  }
+
+  findAssetById(id: string): Promise<DesignAsset | null> {
+    return this.assets.findOne({ where: { id } });
+  }
+
+  /** Thêm file cho version có sẵn (id do service sinh, để dùng làm khóa file). */
+  async insertAssets(
+    assets: readonly (NewVersionAsset & {
+      id: string;
+      designVersionId: string;
+    })[],
+  ): Promise<void> {
+    if (assets.length > 0) await this.assets.insert([...assets]);
+  }
+
+  /** `design_assets` không phải bảng log: xóa được (file hồ sơ bàn giao Lead bỏ trước khi nộp). */
+  async deleteAsset(id: string): Promise<void> {
+    await this.assets.delete({ id });
   }
 
   /**

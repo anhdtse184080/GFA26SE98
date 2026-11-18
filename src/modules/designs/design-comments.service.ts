@@ -6,6 +6,7 @@ import {
   NotFoundError,
 } from '../../common/errors/index.js';
 import { UnitOfWork } from '../../database/unit-of-work.js';
+import type { Project } from '../projects/entities/project.entity.js';
 import { CommentsRepository } from './comments.repository.js';
 import { DesignVersionsRepository } from './design-versions.repository.js';
 import { DesignsService } from './designs.service.js';
@@ -100,10 +101,11 @@ export class DesignCommentsService {
     actor: AuthUser,
     input: CreateCommentInput,
   ): Promise<VersionComments> {
-    const { version } = await this.designs.getAccessibleVersion(
+    const { version, project } = await this.designs.getAccessibleVersion(
       versionId,
       actor,
     );
+    this.assertVersionNotLocked(version, project);
     const comment: Comment = Object.assign(new Comment(), {
       authorId: actor.id,
       content: input.content,
@@ -178,6 +180,7 @@ export class DesignCommentsService {
       comment.designVersionId,
       actor,
     );
+    this.assertVersionNotLocked(version, project);
     switch (change.action) {
       case 'ADDRESS': {
         this.designs.assertProjectDesigner(project, actor);
@@ -386,6 +389,29 @@ export class DesignCommentsService {
     return new NotFoundError('COMMENT_NOT_FOUND', 'Không tìm thấy comment', {
       commentId: id,
     });
+  }
+
+  /**
+   * Khóa comment (DB_CONTEXT §6, ràng buộc "version APPROVED của giai đoạn cuối bị khóa"): dự án QUOTING thì bản
+   * RENDER_3D đã chốt (khách góp ý báo giá qua `POST /quotations/:id/revision-requests`, không comment); dự án
+   * COMPLETED / CANCELLED thì mọi version. Chặn comment mới, trả lời và đổi trạng thái comment.
+   * @throws BusinessRuleError `VERSION_LOCKED`
+   */
+  private assertVersionNotLocked(
+    version: DesignVersion,
+    project: Project,
+  ): void {
+    const closed =
+      project.status === 'COMPLETED' || project.status === 'CANCELLED';
+    const quoting =
+      project.status === 'QUOTING' && version.versionType === 'RENDER_3D';
+    if (closed || quoting) {
+      throw new BusinessRuleError(
+        'VERSION_LOCKED',
+        'Bản thiết kế đã chốt để báo giá / bàn giao, không comment được nữa',
+        { designVersionId: version.id, projectStatus: project.status },
+      );
+    }
   }
 
   /**

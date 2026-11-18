@@ -407,6 +407,19 @@ export class ProjectsService {
     await this.projects.save(project);
   }
 
+  /**
+   * QUOTING → COMPLETED khi đợt cuối FINAL_PACKAGE được thanh toán. Không kiểm tra quyền (webhook cổng thanh toán);
+   * gọi trong transaction của module hợp đồng / thanh toán.
+   * @throws NotFoundError `PROJECT_NOT_FOUND`
+   * @throws BusinessRuleError `INVALID_PROJECT_STATUS_TRANSITION`
+   */
+  async completeProject(id: string, now: Date): Promise<Project> {
+    const project = await this.getProjectOrThrow(id);
+    project.complete(now);
+    await this.projects.save(project);
+    return project;
+  }
+
   // ---------- Private ----------
 
   /** Không kiểm tra quyền: chỉ dùng cho thao tác hệ thống (webhook thanh toán, email). @throws NotFoundError `PROJECT_NOT_FOUND` */

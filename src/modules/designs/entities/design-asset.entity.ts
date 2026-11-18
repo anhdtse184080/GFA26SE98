@@ -27,6 +27,14 @@ export const DESIGN_ASSET_TYPES = [
 ] as const;
 export type DesignAssetType = (typeof DESIGN_ASSET_TYPES)[number];
 
+/** File hồ sơ bàn giao Lead upload cho bản RENDER_3D cuối (DXF đã có sẵn: `DRAWING_2D` của version). */
+export const HANDOVER_ASSET_TYPES = [
+  'RENDER_IMAGE',
+  'MODEL_3D',
+  'DOCUMENT',
+] as const satisfies readonly DesignAssetType[];
+export type HandoverAssetType = (typeof HANDOVER_ASSET_TYPES)[number];
+
 /** File dự án: file đầu vào (`design_version_id` null) và file của từng version (DXF của version: `DRAWING_2D`). */
 @Entity({ name: 'design_assets' })
 @Index('idx_design_assets_project_id', ['projectId'])

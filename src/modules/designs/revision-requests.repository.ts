@@ -1,5 +1,5 @@
 import { Injectable } from '@nestjs/common';
-import { In } from 'typeorm';
+import { In, MoreThanOrEqual } from 'typeorm';
 import { TransactionContext } from '../../database/transaction-context.js';
 import { RevisionRequest } from './entities/revision-request.entity.js';
 
@@ -16,6 +16,21 @@ export class RevisionRequestsRepository {
   findPendingByVersion(designVersionId: string): Promise<RevisionRequest[]> {
     return this.repo.find({
       where: { designVersionId, status: In(['OPEN', 'IN_PROGRESS']) },
+    });
+  }
+
+  /** Yêu cầu OPEN của version tạo từ thời điểm `since` trở đi, cũ trước. */
+  findOpenByVersionSince(
+    designVersionId: string,
+    since: Date,
+  ): Promise<RevisionRequest[]> {
+    return this.repo.find({
+      where: {
+        designVersionId,
+        status: 'OPEN',
+        createdAt: MoreThanOrEqual(since),
+      },
+      order: { createdAt: 'ASC', id: 'ASC' },
     });
   }
 

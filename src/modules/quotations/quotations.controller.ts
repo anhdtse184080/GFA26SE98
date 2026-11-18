@@ -1,6 +1,7 @@
 import {
   Body,
   Controller,
+  Delete,
   Get,
   HttpCode,
   HttpStatus,
@@ -10,19 +11,34 @@ import {
   Post,
   Query,
   StreamableFile,
+  UploadedFiles,
+  UseInterceptors,
 } from '@nestjs/common';
-import { ApiProduces, ApiTags } from '@nestjs/swagger';
+import { ApiBody, ApiConsumes, ApiProduces, ApiTags } from '@nestjs/swagger';
 import type { AuthUser } from '../../common/auth/auth-user.js';
 import { CurrentUser, Roles } from '../../common/auth/decorators.js';
 import {
+  MultiFileUpload,
+  type UploadedFileFields,
+} from '../../common/upload/multi-file-upload.js';
+import {
+  HandoverRevisionRequestDto,
   QuotationFileQueryDto,
   QuotationRevisionRequestDto,
   UpdateQuotationDto,
+  UploadHandoverAssetsDto,
 } from './dto/quotations.dto.js';
 import {
+  HandoverResponseDto,
   QuotationResponseDto,
   QuotationSummaryResponseDto,
 } from './dto/quotations.response.dto.js';
+import {
+  HandoverService,
+  invalidAssetFile,
+  MAX_HANDOVER_FILES_PER_UPLOAD,
+  MAX_HANDOVER_UPLOAD_BYTES,
+} from './handover.service.js';
 import {
   type QuotationDetail,
   QuotationsService,
@@ -31,14 +47,32 @@ import {
 const toResponse = (d: QuotationDetail): QuotationResponseDto =>
   QuotationResponseDto.fromDetail(d.quotation, d.items, d.budgetLimit);
 
+const HANDOVER_UPLOAD_BODY = {
+  schema: {
+    type: 'object',
+    required: ['files', 'assetType'],
+    properties: {
+      files: { type: 'array', items: { type: 'string', format: 'binary' } },
+      assetType: {
+        type: 'string',
+        enum: ['RENDER_IMAGE', 'MODEL_3D', 'DOCUMENT'],
+      },
+    },
+  },
+};
+
 /**
  * Báo giá tổng (Core 5): tạo tự động (DRAFT) khi khách duyệt bản RENDER_3D. Staff phụ trách / Admin gửi;
  * khách chấp nhận hoặc yêu cầu đổi. Xem: ai xem được dự án (Customer chỉ bản đã gửi); Supplier không xem.
+ * Bàn giao (sau khi báo giá ACCEPTED): `/design-versions/:id/handover-*`, `/design-assets/:id` (`HandoverService`).
  */
 @ApiTags('quotations')
 @Controller()
 export class QuotationsController {
-  constructor(private readonly quotations: QuotationsService) {}
+  constructor(
+    private readonly quotations: QuotationsService,
+    private readonly handover: HandoverService,
+  ) {}
 
   /** Báo giá của dự án, `revisionNo` giảm dần (Customer không thấy bản DRAFT). */
   @Roles('ADMIN', 'STAFF', 'CUSTOMER', 'DESIGNER')
@@ -127,5 +161,117 @@ export class QuotationsController {
       length: file.data.length,
       disposition: `attachment; filename="${file.fileName}"`,
     });
+  }
+
+  // ---------- Bàn giao ----------
+
+  /** Hồ sơ bàn giao của bản RENDER_3D cuối kèm trạng thái (Customer, Staff phụ trách, Admin, Lead, Member). */
+  @Roles('ADMIN', 'STAFF', 'CUSTOMER', 'DESIGNER')
+  @Get('design-versions/:id/handover-assets')
+  async handoverAssets(
+    @Param('id', new ParseUUIDPipe()) id: string,
+    @CurrentUser() actor: AuthUser,
+  ): Promise<HandoverResponseDto> {
+    return HandoverResponseDto.from(await this.handover.getHandover(id, actor));
+  }
+
+  /**
+   * Lead thêm file hồ sơ (multipart `files`, tối đa 10 file/lần, cùng một `assetType`): RENDER_IMAGE .png/.jpg ≤ 20 MB
+   * (≤ 30 file), MODEL_3D .glb ≤ 100 MB (≤ 10 file), DOCUMENT .pdf/.csv/.xlsx ≤ 20 MB (≤ 20 file). Chỉ khi chưa nộp hoặc
+   * khách yêu cầu sửa. Sai định dạng → 422 INVALID_ASSET_FILE; quá số file → 422 HANDOVER_ASSET_LIMIT_REACHED.
+   */
+  @Roles('DESIGNER')
+  @Post('design-versions/:id/handover-assets')
+  @UseInterceptors(
+    MultiFileUpload(
+      { files: MAX_HANDOVER_FILES_PER_UPLOAD },
+      MAX_HANDOVER_UPLOAD_BYTES,
+      () => invalidAssetFile(),
+    ),
+  )
+  @ApiConsumes('multipart/form-data')
+  @ApiBody(HANDOVER_UPLOAD_BODY)
+  async uploadHandoverAssets(
+    @Param('id', new ParseUUIDPipe()) id: string,
+    @Body() dto: UploadHandoverAssetsDto,
+    @UploadedFiles() uploaded: UploadedFileFields | undefined,
+    @CurrentUser() actor: AuthUser,
+  ): Promise<HandoverResponseDto> {
+    return HandoverResponseDto.from(
+      await this.handover.uploadAssets(
+        id,
+        actor,
+        dto.assetType,
+        uploaded?.files ?? [],
+      ),
+    );
+  }
+
+  /** Lead xóa một file hồ sơ (chưa nộp / khách yêu cầu sửa). File bản vẽ DXF và file khác → 404 DESIGN_ASSET_NOT_FOUND. */
+  @Roles('DESIGNER')
+  @Delete('design-assets/:id')
+  @HttpCode(HttpStatus.NO_CONTENT)
+  async deleteHandoverAsset(
+    @Param('id', new ParseUUIDPipe()) id: string,
+    @CurrentUser() actor: AuthUser,
+  ): Promise<void> {
+    await this.handover.deleteAsset(id, actor);
+  }
+
+  /** Tải một file hồ sơ; Customer chỉ sau khi duyệt bản cuối (không thì 403 DOWNLOAD_FORBIDDEN). */
+  @Roles('ADMIN', 'STAFF', 'CUSTOMER', 'DESIGNER')
+  @Get('design-assets/:id/file')
+  @ApiProduces(
+    'image/png',
+    'image/jpeg',
+    'model/gltf-binary',
+    'application/pdf',
+    'text/csv',
+  )
+  async downloadHandoverAsset(
+    @Param('id', new ParseUUIDPipe()) id: string,
+    @CurrentUser() actor: AuthUser,
+  ): Promise<StreamableFile> {
+    const file = await this.handover.downloadAsset(id, actor);
+    return new StreamableFile(file.data, {
+      type: file.contentType,
+      length: file.data.length,
+      disposition: `attachment; filename*=UTF-8''${encodeURIComponent(file.fileName)}`,
+    });
+  }
+
+  /** Lead nộp hồ sơ (≥ 1 ảnh render, không thì 422 HANDOVER_INCOMPLETE): đợt FINAL_PACKAGE có `reviewDeadline`, email khách. */
+  @Roles('DESIGNER')
+  @Post('design-versions/:id/handover-submission')
+  @HttpCode(HttpStatus.OK)
+  async submitHandover(
+    @Param('id', new ParseUUIDPipe()) id: string,
+    @CurrentUser() actor: AuthUser,
+  ): Promise<HandoverResponseDto> {
+    return HandoverResponseDto.from(await this.handover.submit(id, actor));
+  }
+
+  /** Khách duyệt bản cuối: đợt FINAL_PACKAGE → INVOICED, khách tải được DXF + hồ sơ, email yêu cầu thanh toán. */
+  @Roles('CUSTOMER')
+  @Post('design-versions/:id/handover-approval')
+  @HttpCode(HttpStatus.OK)
+  async approveHandover(
+    @Param('id', new ParseUUIDPipe()) id: string,
+    @CurrentUser() actor: AuthUser,
+  ): Promise<HandoverResponseDto> {
+    return HandoverResponseDto.from(await this.handover.approve(id, actor));
+  }
+
+  /** Khách yêu cầu sửa hồ sơ kèm lý do (không tạo version, không tính lượt sửa); Lead sửa rồi nộp lại. */
+  @Roles('CUSTOMER')
+  @Post('design-versions/:id/handover-revision-requests')
+  async requestHandoverChanges(
+    @Param('id', new ParseUUIDPipe()) id: string,
+    @Body() dto: HandoverRevisionRequestDto,
+    @CurrentUser() actor: AuthUser,
+  ): Promise<HandoverResponseDto> {
+    return HandoverResponseDto.from(
+      await this.handover.requestChanges(id, dto.reason, actor),
+    );
   }
 }

@@ -83,6 +83,13 @@ export class QuotationsRepository {
     return count > 0;
   }
 
+  /** Báo giá ACCEPTED trỏ tới version (bản bàn giao); không có → `null`. */
+  findAcceptedByVersion(designVersionId: string): Promise<Quotation | null> {
+    return this.repo.findOne({
+      where: { designVersionId, status: 'ACCEPTED' },
+    });
+  }
+
   /** Tạo báo giá kèm dòng. */
   create(quotation: Quotation): Promise<Quotation> {
     return this.repo.save(quotation);

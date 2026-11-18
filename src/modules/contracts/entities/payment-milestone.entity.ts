@@ -155,4 +155,58 @@ export class PaymentMilestone {
   isPayable(): boolean {
     return this.status === 'INVOICED' || this.status === 'OVERDUE';
   }
+
+  /** Đã phát hành (hoặc đã trả / quá hạn): việc duyệt giai đoạn của đợt đã xong. */
+  isReleased(): boolean {
+    return (
+      this.status === 'INVOICED' ||
+      this.status === 'PAID' ||
+      this.status === 'OVERDUE'
+    );
+  }
+
+  /** Khách đã duyệt đúng version này cho đợt. */
+  isApprovedFor(versionId: string): boolean {
+    return this.approvedVersionId === versionId && this.approvedAt !== null;
+  }
+
+  /**
+   * Bản của giai đoạn được nộp cho khách xem: hạn duyệt `review_deadline` (quy tắc 8). Chỉ khi đợt còn PENDING.
+   * @throws BusinessRuleError `MILESTONE_NOT_PENDING`
+   */
+  startReview(deadline: Date): void {
+    this.assertPending();
+    this.reviewDeadline = deadline;
+  }
+
+  /** Khách trả bản về để sửa: bỏ hạn duyệt (job tự duyệt không xét). @throws BusinessRuleError `MILESTONE_NOT_PENDING` */
+  clearReview(): void {
+    this.assertPending();
+    this.reviewDeadline = null;
+  }
+
+  /**
+   * Khách duyệt (hoặc hệ thống tự duyệt) bản của giai đoạn: ghi version được duyệt, PENDING → INVOICED.
+   * Đợt đã INVOICED | PAID | OVERDUE → bỏ qua, trả `false`, giữ nguyên `approved_version_id` cũ dù `versionId` khác
+   * (chống làm lặp: khách yêu cầu đổi báo giá rồi duyệt lại một version mới).
+   * @throws BusinessRuleError `INVALID_MILESTONE_STATUS_TRANSITION` (đợt CANCELLED)
+   */
+  approveStage(versionId: string, now: Date, autoApproved: boolean): boolean {
+    if (this.isReleased()) return false;
+    this.invoice(now);
+    this.approvedVersionId = versionId;
+    this.approvedAt = now;
+    this.autoApproved = autoApproved;
+    return true;
+  }
+
+  private assertPending(): void {
+    if (this.status !== 'PENDING') {
+      throw new BusinessRuleError(
+        'MILESTONE_NOT_PENDING',
+        'Đợt thanh toán đã được phát hành hoặc đã hủy',
+        { milestoneId: this.id, status: this.status },
+      );
+    }
+  }
 }

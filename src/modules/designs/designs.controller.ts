@@ -183,7 +183,7 @@ export class DesignsController {
 
   /**
    * Tải file DXF của một tầng (`floorId`, bắt buộc khi version nhiều tầng). Chỉ Designer được giao và Admin;
-   * Customer / Staff → 403 `DOWNLOAD_FORBIDDEN` (TODO(handover): mở cho Customer khi bàn giao).
+   * Customer / Staff: chỉ sau khi khách duyệt bản cuối (hồ sơ bàn giao), không thì 403 `DOWNLOAD_FORBIDDEN`.
    */
   @Roles('CUSTOMER', 'DESIGNER', 'STAFF', 'ADMIN')
   @Get('design-versions/:id/file')

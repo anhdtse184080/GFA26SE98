@@ -3,7 +3,10 @@ import { isUniqueViolation } from '../../database/postgres/unique-violation.js';
 import { TransactionContext } from '../../database/transaction-context.js';
 import { ContractSignature } from './entities/contract-signature.entity.js';
 import { Contract } from './entities/contract.entity.js';
-import { PaymentMilestone } from './entities/payment-milestone.entity.js';
+import {
+  type MilestoneStageType,
+  PaymentMilestone,
+} from './entities/payment-milestone.entity.js';
 
 export type NewContract = Pick<
   Contract,
@@ -189,6 +192,40 @@ export class ContractsRepository {
     await this.milestoneRepo.update(
       { id: milestone.id },
       { status: milestone.status, paidAt: milestone.paidAt },
+    );
+  }
+
+  /** Khóa đợt của một giai đoạn trong hợp đồng (mỗi `stage_type` tối đa 1 đợt); không kèm quan hệ. */
+  findMilestoneByStageForUpdate(
+    contractId: string,
+    stageType: MilestoneStageType,
+  ): Promise<PaymentMilestone | null> {
+    return this.milestoneRepo.findOne({
+      where: { contractId, stageType },
+      lock: { mode: 'pessimistic_write' },
+    });
+  }
+
+  /** Ghi hạn duyệt, version được duyệt và phát hành của đợt. */
+  async saveMilestoneReview(milestone: PaymentMilestone): Promise<void> {
+    await this.milestoneRepo.update(
+      { id: milestone.id },
+      {
+        reviewDeadline: milestone.reviewDeadline,
+        approvedVersionId: milestone.approvedVersionId,
+        approvedAt: milestone.approvedAt,
+        autoApproved: milestone.autoApproved,
+        status: milestone.status,
+        invoicedAt: milestone.invoicedAt,
+      },
+    );
+  }
+
+  /** Ghi hợp đồng hoàn tất. */
+  async saveCompletion(contract: Contract): Promise<void> {
+    await this.repo.update(
+      { id: contract.id },
+      { status: contract.status, completedAt: contract.completedAt },
     );
   }
 

@@ -8,6 +8,10 @@ import {
   MaxLength,
 } from 'class-validator';
 import { trim } from '../../../common/validation/transforms.js';
+import {
+  HANDOVER_ASSET_TYPES,
+  type HandoverAssetType,
+} from '../../designs/entities/design-asset.entity.js';
 
 const DATE_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
 
@@ -37,4 +41,22 @@ export type QuotationFileFormat = (typeof QUOTATION_FILE_FORMATS)[number];
 export class QuotationFileQueryDto {
   @IsIn(QUOTATION_FILE_FORMATS)
   format: QuotationFileFormat;
+}
+
+export class UploadHandoverAssetsDto {
+  /**
+   * Loại file của cả lần upload: ảnh render (.png, .jpg ≤ 20 MB), model 3D (.glb ≤ 100 MB), tài liệu (.pdf, .csv, .xlsx ≤ 20 MB)
+   * @example RENDER_IMAGE
+   */
+  @IsIn(HANDOVER_ASSET_TYPES)
+  assetType: HandoverAssetType;
+}
+
+export class HandoverRevisionRequestDto {
+  /** @example Thiếu ảnh render phòng ngủ master */
+  @Transform(trim)
+  @IsString()
+  @IsNotEmpty()
+  @MaxLength(2000)
+  reason: string;
 }

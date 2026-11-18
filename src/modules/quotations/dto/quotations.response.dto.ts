@@ -1,6 +1,12 @@
 import type { CostCategory } from '../../catalog/entities/product-category.entity.js';
+import type { MilestoneStatus } from '../../contracts/entities/payment-milestone.entity.js';
+import type {
+  DesignAsset,
+  DesignAssetType,
+} from '../../designs/entities/design-asset.entity.js';
 import type { ProductUnit } from '../../products/entities/product.entity.js';
 import type { QuotationItem } from '../entities/quotation-item.entity.js';
+import type { HandoverDetail, HandoverStatus } from '../handover.service.js';
 import type {
   CostBreakdown,
   Quotation,
@@ -117,5 +123,89 @@ export class QuotationResponseDto extends QuotationSummaryResponseDto {
         items: items.map((i) => QuotationItemResponseDto.from(i)),
       },
     );
+  }
+}
+
+export class HandoverAssetResponseDto {
+  id: string;
+  assetType: DesignAssetType;
+  fileName: string;
+  mimeType: string;
+  /** byte, dạng string (BIGINT) */
+  sizeBytes: string;
+  uploadedById: string;
+  createdAt: Date;
+
+  static from(a: DesignAsset): HandoverAssetResponseDto {
+    return Object.assign(new HandoverAssetResponseDto(), {
+      id: a.id,
+      assetType: a.assetType,
+      fileName: a.fileName,
+      mimeType: a.mimeType,
+      sizeBytes: a.sizeBytes,
+      uploadedById: a.uploadedById,
+      createdAt: a.createdAt,
+    });
+  }
+}
+
+/** Đợt thanh toán bàn giao (FINAL_PACKAGE). */
+export class HandoverMilestoneDto {
+  id: string;
+  name: string;
+  status: MilestoneStatus;
+  /** VND */
+  amount: string;
+  reviewDeadline: Date | null;
+  approvedAt: Date | null;
+  paidAt: Date | null;
+}
+
+export class HandoverRevisionRequestResponseDto {
+  id: string;
+  content: string;
+  createdAt: Date;
+}
+
+/**
+ * Hồ sơ bàn giao của bản RENDER_3D cuối. `status` suy ra từ đợt FINAL_PACKAGE: APPROVED (đã duyệt bản này) →
+ * SUBMITTED (có `reviewDeadline`) → CHANGES_REQUESTED (khách yêu cầu sửa hồ sơ) → NOT_SUBMITTED.
+ */
+export class HandoverResponseDto {
+  designVersionId: string;
+  projectId: string;
+  quotationId: string;
+  status: HandoverStatus;
+  milestone: HandoverMilestoneDto;
+  latestRevisionRequest: HandoverRevisionRequestResponseDto | null;
+  /** Ảnh render, model 3D, tài liệu; DXF tải ở `GET /design-versions/:id/file` */
+  assets: HandoverAssetResponseDto[];
+
+  static from(d: HandoverDetail): HandoverResponseDto {
+    const m = d.milestone;
+    const r = d.latestRevisionRequest;
+    return Object.assign(new HandoverResponseDto(), {
+      designVersionId: d.version.id,
+      projectId: d.version.projectId,
+      quotationId: d.quotation.id,
+      status: d.status,
+      milestone: Object.assign(new HandoverMilestoneDto(), {
+        id: m.id,
+        name: m.name,
+        status: m.status,
+        amount: m.amount,
+        reviewDeadline: m.reviewDeadline,
+        approvedAt: m.approvedAt,
+        paidAt: m.paidAt,
+      }),
+      latestRevisionRequest: r
+        ? Object.assign(new HandoverRevisionRequestResponseDto(), {
+            id: r.id,
+            content: r.content,
+            createdAt: r.createdAt,
+          })
+        : null,
+      assets: d.assets.map((a) => HandoverAssetResponseDto.from(a)),
+    });
   }
 }

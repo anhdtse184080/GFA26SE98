@@ -294,6 +294,12 @@ export class Project {
     this.transitionTo('PRODUCT_SELECTION');
   }
 
+  /** QUOTING → COMPLETED (báo giá ACCEPTED và đợt cuối FINAL_PACKAGE đã thanh toán, quy tắc 13). */
+  complete(now: Date): void {
+    this.transitionTo('COMPLETED');
+    this.completedAt = now;
+  }
+
   private transitionTo(next: ProjectStatus): void {
     if (!PROJECT_STATUS_TRANSITIONS[this.status].includes(next)) {
       throw new BusinessRuleError(

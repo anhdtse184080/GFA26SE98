@@ -269,6 +269,12 @@ export class Contract {
     this.activatedAt = now;
   }
 
+  /** Đợt cuối (FINAL_PACKAGE) đã thanh toán, dự án hoàn tất: ACTIVE → COMPLETED. */
+  complete(now: Date): void {
+    this.transitionStatus('COMPLETED');
+    this.completedAt = now;
+  }
+
   /** @throws BusinessRuleError `CONTRACT_NOT_EDITABLE` */
   assertEditable(): void {
     if (!this.isEditable()) {

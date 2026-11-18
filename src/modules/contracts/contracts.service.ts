@@ -63,6 +63,12 @@ export interface MilestoneContext {
   project: Project;
 }
 
+/** Đợt của một giai đoạn kèm hợp đồng (designs, quotations dùng). */
+export interface StageMilestone {
+  milestone: PaymentMilestone;
+  contract: Contract;
+}
+
 /** Điều khoản hợp đồng module khác cần (designs: giới hạn sửa; quotations: phí thiết kế). */
 export interface ContractTerms {
   /** NUMERIC(15,2) dạng string. */
@@ -85,6 +91,7 @@ const CONTRACT_NO_MAX_ATTEMPTS = 3;
 /** Giờ Việt Nam (UTC+7) để số hợp đồng theo ngày địa phương. */
 const VN_OFFSET_MS = 7 * 60 * 60 * 1000;
 const MAX_FILE_NAME_LENGTH = 255;
+const DAY_MS = 24 * 60 * 60 * 1000;
 
 /** Dùng cả ở interceptor upload (multer chặn file vượt giới hạn). */
 export function invalidPdfFile(
@@ -451,9 +458,73 @@ export class ContractsService {
     return { milestone, contract, project };
   }
 
+  // ---------- Đợt theo giai đoạn (không kiểm tra quyền; ghi thì chạy trong transaction của bên gọi) ----------
+
+  /** Đợt của một giai đoạn kèm hợp đồng; chưa có hợp đồng / hợp đồng đã hủy / không có đợt đó → `null`. */
+  async findStageMilestone(
+    projectId: string,
+    stageType: MilestoneStageType,
+  ): Promise<StageMilestone | null> {
+    const contract = await this.contracts.findByProjectId(projectId);
+    if (!contract || contract.status === 'CANCELLED') return null;
+    const milestone = contract.milestones?.find(
+      (m) => m.stageType === stageType,
+    );
+    return milestone ? { milestone, contract } : null;
+  }
+
+  /**
+   * Bản của giai đoạn được nộp: `review_deadline = now + review_window_days` (quy tắc 8). Đợt phải còn PENDING.
+   * @throws BusinessRuleError `STAGE_MILESTONE_NOT_FOUND` | `MILESTONE_NOT_PENDING`
+   */
+  async startStageReview(
+    projectId: string,
+    stageType: MilestoneStageType,
+    now: Date,
+  ): Promise<StageMilestone> {
+    const locked = await this.lockStageMilestone(projectId, stageType);
+    const days = locked.contract.reviewWindowDays;
+    locked.milestone.startReview(new Date(now.getTime() + days * DAY_MS));
+    await this.contracts.saveMilestoneReview(locked.milestone);
+    return locked;
+  }
+
+  /** Khách trả bản về để sửa: bỏ `review_deadline`. @throws BusinessRuleError `STAGE_MILESTONE_NOT_FOUND` | `MILESTONE_NOT_PENDING` */
+  async clearStageReview(
+    projectId: string,
+    stageType: MilestoneStageType,
+  ): Promise<void> {
+    const { milestone } = await this.lockStageMilestone(projectId, stageType);
+    milestone.clearReview();
+    await this.contracts.saveMilestoneReview(milestone);
+  }
+
+  /**
+   * Hàm chung khi khách duyệt (hoặc job tự duyệt) bản của một giai đoạn: đợt PENDING → INVOICED, ghi
+   * `approved_version_id`, `approved_at`, `auto_approved`. Đợt đã INVOICED | PAID | OVERDUE → `null`, không đổi gì
+   * (kể cả khi `versionId` khác version đã duyệt). Bên gọi gửi email yêu cầu thanh toán sau khi commit.
+   * @throws BusinessRuleError `STAGE_MILESTONE_NOT_FOUND` | `INVALID_MILESTONE_STATUS_TRANSITION`
+   */
+  async approveStageMilestone(
+    projectId: string,
+    stageType: MilestoneStageType,
+    versionId: string,
+    now: Date,
+    autoApproved = false,
+  ): Promise<StageMilestone | null> {
+    const locked = await this.lockStageMilestone(projectId, stageType);
+    if (!locked.milestone.approveStage(versionId, now, autoApproved)) {
+      return null;
+    }
+    await this.contracts.saveMilestoneReview(locked.milestone);
+    return locked;
+  }
+
   /**
    * Ghi nhận đợt đã thanh toán (gọi trong transaction của module payments, không kiểm tra quyền):
-   * INVOICED | OVERDUE → PAID; đợt DEPOSIT và dự án đang CONTRACT_PENDING → REQUIREMENT_ANALYSIS.
+   * INVOICED | OVERDUE → PAID; đợt DEPOSIT và dự án đang CONTRACT_PENDING → REQUIREMENT_ANALYSIS;
+   * đợt FINAL_PACKAGE và dự án đang QUOTING → dự án COMPLETED, hợp đồng ACTIVE → COMPLETED (quy tắc 13: khách chỉ
+   * duyệt được bản cuối sau khi báo giá ACCEPTED, nên đợt cuối PAID đã bao hàm điều kiện báo giá).
    * Đợt không còn chờ thanh toán (đã PAID / CANCELLED) → `null` (khách trả trùng, Staff xử lý hoàn tiền).
    * @throws NotFoundError `MILESTONE_NOT_FOUND` | `CONTRACT_NOT_FOUND` | `PROJECT_NOT_FOUND`
    */
@@ -474,6 +545,17 @@ export class ContractsService {
       project.status === 'CONTRACT_PENDING'
     ) {
       project = await this.projects.startRequirementAnalysis(project.id);
+    }
+    if (locked.stageType === 'FINAL_PACKAGE' && project.status === 'QUOTING') {
+      project = await this.projects.completeProject(project.id, now);
+      if (contract.status === 'ACTIVE') {
+        contract.complete(now);
+        await this.contracts.saveCompletion(contract);
+      } else {
+        this.logger.warn(
+          `Hợp đồng ${contract.contractNo} không ACTIVE (${contract.status}) khi đợt cuối được thanh toán`,
+        );
+      }
     }
     return { milestone: locked, contract, project };
   }
@@ -535,6 +617,29 @@ export class ContractsService {
       suffix += CONTRACT_NO_ALPHABET[randomInt(CONTRACT_NO_ALPHABET.length)];
     }
     return `HD-${yy}${mm}${dd}-${suffix}`;
+  }
+
+  /** Khóa đợt của giai đoạn; hợp đồng phải ACTIVE. @throws BusinessRuleError `STAGE_MILESTONE_NOT_FOUND` */
+  private async lockStageMilestone(
+    projectId: string,
+    stageType: MilestoneStageType,
+  ): Promise<StageMilestone> {
+    const contract = await this.contracts.findByProjectId(projectId);
+    const milestone =
+      contract?.status === 'ACTIVE'
+        ? await this.contracts.findMilestoneByStageForUpdate(
+            contract.id,
+            stageType,
+          )
+        : null;
+    if (!contract || !milestone) {
+      throw new BusinessRuleError(
+        'STAGE_MILESTONE_NOT_FOUND',
+        'Dự án chưa có hợp đồng ACTIVE với đợt thanh toán của giai đoạn này',
+        { projectId, stageType, contractStatus: contract?.status ?? null },
+      );
+    }
+    return { milestone, contract };
   }
 
   private async getMilestoneOrThrow(id: string): Promise<PaymentMilestone> {
