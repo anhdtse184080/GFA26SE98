@@ -422,6 +422,27 @@ export class DesignVersion {
   }
 
   /**
+   * Lead nộp concept cho khách xem: DRAFT → SUBMITTED. Chỉ concept có trạng thái DRAFT (Layout / Products tạo là SUBMITTED).
+   * @throws BusinessRuleError `INVALID_DESIGN_VERSION_STATUS_TRANSITION`
+   */
+  submit(at: Date): void {
+    if (this.versionType !== 'CONCEPT') {
+      throw new BusinessRuleError(
+        'INVALID_DESIGN_VERSION_STATUS_TRANSITION',
+        'Chỉ nộp được concept; bản Layout / Products được nộp ngay khi tạo',
+        { versionType: this.versionType },
+      );
+    }
+    this.transitionTo('SUBMITTED');
+    this.submittedAt = at;
+  }
+
+  /** Khách không thấy bản DRAFT (chỉ concept chưa nộp mới ở DRAFT). */
+  isVisibleToCustomer(): boolean {
+    return this.status !== 'DRAFT';
+  }
+
+  /**
    * APPROVED → REVISION_REQUESTED: khách yêu cầu đổi báo giá, Lead sửa tiếp giai đoạn Products. Chỉ bản RENDER_3D.
    * @throws BusinessRuleError `INVALID_DESIGN_VERSION_STATUS_TRANSITION`
    */

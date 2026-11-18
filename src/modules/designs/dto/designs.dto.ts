@@ -213,7 +213,7 @@ export class UpdateCommentStatusDto {
   reply?: string;
 }
 
-/** Giai đoạn có version upload / chỉnh sửa (CONCEPT chưa làm). */
+/** Giai đoạn có bản vẽ (upload DXF / chỉnh sửa web). Concept lấy qua `GET /projects/:projectId/concepts`. */
 export const STAGE_VERSION_TYPES = ['LAYOUT_2D', 'RENDER_3D'] as const;
 export type StageVersionType = (typeof STAGE_VERSION_TYPES)[number];
 
@@ -379,4 +379,36 @@ export class CreateRevisionRequestDto {
   @IsNotEmpty()
   @MaxLength(CONTENT_MAX_LENGTH)
   content: string;
+}
+
+export class CreateConceptDto {
+  /** @example Japandi ấm, gỗ sồi sáng */
+  @Transform(trim)
+  @IsString()
+  @IsNotEmpty()
+  @MaxLength(255)
+  title: string;
+
+  /** Phong cách, bảng màu, vật liệu chính (dạng chữ) */
+  @IsOptional()
+  @Transform(trim)
+  @IsString()
+  @MaxLength(CONTENT_MAX_LENGTH)
+  description?: string;
+}
+
+export class UpdateConceptDto {
+  @IsOptional()
+  @Transform(trim)
+  @IsString()
+  @IsNotEmpty()
+  @MaxLength(255)
+  title?: string;
+
+  /** `null` = xóa mô tả */
+  @IsOptional()
+  @Transform(trim)
+  @IsString()
+  @MaxLength(CONTENT_MAX_LENGTH)
+  description?: string | null;
 }

@@ -105,7 +105,7 @@ export interface DesignFile {
  * upload DXF theo tầng ở `DesignUploadsService`; comment ở `DesignCommentsService`; duyệt giai đoạn,
  * chọn sản phẩm (Core 4), Compare ở `DesignProductsService`.
  * Quyền xem theo dự án qua `ProjectsService.getAccessibleProject` (người ngoài dự án → 404).
- * Chưa làm: version CONCEPT, xuất DXF.
+ * Concept (Core 2) ở `DesignConceptsService`. Chưa làm: xuất DXF.
  */
 @Injectable()
 export class DesignsService {
@@ -143,11 +143,7 @@ export class DesignsService {
 
   /** @throws NotFoundError `DESIGN_VERSION_NOT_FOUND` | `PROJECT_NOT_FOUND` */
   async getVersion(id: string, actor: AuthUser): Promise<VersionDetail> {
-    const version = await this.getVersionOrThrow(id);
-    const project = await this.projects.getAccessibleProject(
-      version.projectId,
-      actor,
-    );
+    const { version, project } = await this.getAccessibleVersion(id, actor);
     const stage = await this.versions.findByStage(
       version.projectId,
       version.versionType,
@@ -156,7 +152,11 @@ export class DesignsService {
     const products = version.versionType === 'RENDER_3D';
     return {
       version,
-      label: DesignVersion.labelsOf(stage).get(version.id) ?? '',
+      // Concept không có Major / Minor: nhãn theo số thứ tự.
+      label:
+        version.versionType === 'CONCEPT'
+          ? `Concept ${version.versionNo}`
+          : (DesignVersion.labelsOf(stage).get(version.id) ?? ''),
       floors: this.versionFloors(
         version,
         await this.apartments.getFloors(project.requireApartmentId()),
@@ -185,6 +185,7 @@ export class DesignsService {
   ): Promise<DesignFile> {
     // Kiểm quyền xem dự án trước (người ngoài dự án → 404), rồi mới chặn theo vai.
     const { version, label, floors } = await this.getVersion(id, actor);
+    this.assertDrawingVersion(version);
     await this.assertCanDownloadDrawing(version, actor);
     const drawings = await this.versions.findDrawings(version.id);
     if (floorId === undefined && drawings.length > 1) {
@@ -227,9 +228,8 @@ export class DesignsService {
     actor: AuthUser,
     content: string,
   ): Promise<RevisionRequest> {
-    const version = await this.getVersionOrThrow(versionId);
-    const project = await this.projects.getAccessibleProject(
-      version.projectId,
+    const { version, project } = await this.getAccessibleDrawingVersion(
+      versionId,
       actor,
     );
     this.assertProjectCustomer(project, actor);
@@ -382,7 +382,7 @@ export class DesignsService {
   // ---------- Dùng chung với DesignCommentsService, DesignProductsService ----------
 
   /**
-   * Version mà actor xem được (theo quyền xem dự án), kèm dự án.
+   * Version mà actor xem được (theo quyền xem dự án), kèm dự án. Customer không thấy bản DRAFT (concept chưa nộp) → 404.
    * @throws NotFoundError `DESIGN_VERSION_NOT_FOUND` | `PROJECT_NOT_FOUND`
    */
   async getAccessibleVersion(
@@ -394,7 +394,36 @@ export class DesignsService {
       version.projectId,
       actor,
     );
+    if (actor.role === 'CUSTOMER' && !version.isVisibleToCustomer()) {
+      throw this.versionNotFound(id);
+    }
     return { version, project };
+  }
+
+  /**
+   * Như `getAccessibleVersion` nhưng chỉ bản vẽ (LAYOUT_2D / RENDER_3D): workspace 2D/3D (comment, chỉnh sửa web,
+   * nháp phòng, Compare, tải DXF, yêu cầu sửa) không nhận concept.
+   * @throws NotFoundError `DESIGN_VERSION_NOT_FOUND` | `PROJECT_NOT_FOUND`
+   * @throws BusinessRuleError `CONCEPT_NOT_SUPPORTED`
+   */
+  async getAccessibleDrawingVersion(
+    id: string,
+    actor: AuthUser,
+  ): Promise<{ version: DesignVersion; project: Project }> {
+    const accessible = await this.getAccessibleVersion(id, actor);
+    this.assertDrawingVersion(accessible.version);
+    return accessible;
+  }
+
+  /** @throws BusinessRuleError `CONCEPT_NOT_SUPPORTED` */
+  assertDrawingVersion(version: DesignVersion): void {
+    if (version.versionType === 'CONCEPT') {
+      throw new BusinessRuleError(
+        'CONCEPT_NOT_SUPPORTED',
+        'Concept không có bản vẽ: thao tác này chỉ dùng cho bản Layout / Products',
+        { designVersionId: version.id },
+      );
+    }
   }
 
   /** Nhãn (v1, v1.1…) của mọi version cùng dự án và giai đoạn với `version`. */

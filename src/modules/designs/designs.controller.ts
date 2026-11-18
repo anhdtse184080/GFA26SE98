@@ -29,6 +29,12 @@ import {
 } from '../../common/upload/single-file-upload.js';
 import type { ProductFile } from '../products/products.service.js';
 import { DesignCommentsService } from './design-comments.service.js';
+import {
+  DesignConceptsService,
+  invalidConceptImage,
+  MAX_CONCEPT_IMAGE_BYTES,
+  MAX_CONCEPT_IMAGES,
+} from './design-concepts.service.js';
 import { DesignProductsService } from './design-products.service.js';
 import { DesignRoomUploadsService } from './design-room-uploads.service.js';
 import { DesignRoomsService } from './design-rooms.service.js';
@@ -42,6 +48,7 @@ import { DesignsService } from './designs.service.js';
 import {
   ComparisonQueryDto,
   CreateCommentDto,
+  CreateConceptDto,
   CreateRevisionRequestDto,
   DesignFileQueryDto,
   ElementModelQueryDto,
@@ -51,12 +58,14 @@ import {
   SaveDesignEditDto,
   SaveRoomDraftDto,
   UpdateCommentStatusDto,
+  UpdateConceptDto,
   UpdateRoomDraftStatusDto,
   UploadDesignVersionDto,
 } from './dto/designs.dto.js';
 import {
   CommentListResponseDto,
   CommentResponseDto,
+  ConceptResponseDto,
   DesignVersionDetailResponseDto,
   SavedEditResponseDto,
   DesignVersionListResponseDto,
@@ -67,6 +76,30 @@ import {
   RoomDraftUploadResponseDto,
   VersionComparisonResponseDto,
 } from './dto/designs.response.dto.js';
+
+/** Swagger: form tạo concept (ảnh + tên + mô tả). */
+const CONCEPT_BODY = {
+  schema: {
+    type: 'object',
+    required: ['files', 'title'],
+    properties: {
+      files: { type: 'array', items: { type: 'string', format: 'binary' } },
+      title: { type: 'string' },
+      description: { type: 'string' },
+    },
+  },
+};
+
+/** Swagger: thêm ảnh concept. */
+const CONCEPT_IMAGES_BODY = {
+  schema: {
+    type: 'object',
+    required: ['files'],
+    properties: {
+      files: { type: 'array', items: { type: 'string', format: 'binary' } },
+    },
+  },
+};
 
 /** Swagger: form upload DXF (các file theo tầng + các field text). */
 const UPLOAD_BODY = {
@@ -115,6 +148,7 @@ export class DesignsController {
     private readonly designProducts: DesignProductsService,
     private readonly designRooms: DesignRoomsService,
     private readonly designRoomUploads: DesignRoomUploadsService,
+    private readonly designConcepts: DesignConceptsService,
   ) {}
 
   /**
@@ -215,6 +249,7 @@ export class DesignsController {
   }
 
   /**
+   * Concept: khách chọn 1 concept đã nộp (các concept khác giữ nguyên); đã chọn rồi → 422 STAGE_ALREADY_APPROVED.
    * Khách duyệt bản hiện tại hoặc một bản cũ; các bản mới hơn → SUPERSEDED. Còn comment gốc OPEN → 422 COMMENTS_OPEN.
    * Mặt bằng: còn món "Chưa xác định" → 422 UNKNOWN_BLOCKS; tạo bản RENDER_3D đầu tiên, dự án → PRODUCT_SELECTION.
    * Sản phẩm: mọi món phải đã chọn (422 PRODUCTS_NOT_CHOSEN), dự án → QUOTING.
@@ -229,6 +264,102 @@ export class DesignsController {
     return DesignVersionDetailResponseDto.fromDetail(
       await this.designProducts.approve(id, actor),
     );
+  }
+
+  // ---------- Concept (Core 2) ----------
+
+  /**
+   * Lead tạo concept DRAFT (multipart `files` 1–10 ảnh PNG/JPEG ≤ 20 MB, `title`, `description?`) khi dự án IN_DESIGN
+   * và chưa có concept được chọn. Sai ảnh → 422 INVALID_CONCEPT_IMAGE; số ảnh ngoài 1–10 → 422 CONCEPT_IMAGE_LIMIT.
+   */
+  @Roles('DESIGNER')
+  @Post('projects/:projectId/concepts')
+  @UseInterceptors(
+    MultiFileUpload(
+      { files: MAX_CONCEPT_IMAGES },
+      MAX_CONCEPT_IMAGE_BYTES,
+      () => invalidConceptImage(),
+    ),
+  )
+  @ApiConsumes('multipart/form-data')
+  @ApiBody(CONCEPT_BODY)
+  async createConcept(
+    @Param('projectId', new ParseUUIDPipe()) projectId: string,
+    @Body() dto: CreateConceptDto,
+    @UploadedFiles() uploaded: UploadedFileFields | undefined,
+    @CurrentUser() actor: AuthUser,
+  ): Promise<ConceptResponseDto> {
+    return ConceptResponseDto.from(
+      await this.designConcepts.create(
+        projectId,
+        actor,
+        { title: dto.title, description: dto.description ?? null },
+        uploaded?.files ?? [],
+      ),
+    );
+  }
+
+  /** Concept của dự án kèm ảnh (`url` tải ảnh); Customer chỉ thấy concept đã nộp / đã chọn. */
+  @Roles('CUSTOMER', 'DESIGNER', 'STAFF', 'ADMIN')
+  @Get('projects/:projectId/concepts')
+  async listConcepts(
+    @Param('projectId', new ParseUUIDPipe()) projectId: string,
+    @CurrentUser() actor: AuthUser,
+  ): Promise<ConceptResponseDto[]> {
+    const concepts = await this.designConcepts.list(projectId, actor);
+    return concepts.map((c) => ConceptResponseDto.from(c));
+  }
+
+  /** Lead sửa tên / mô tả concept (DRAFT | SUBMITTED, chưa có concept được chọn). Version khác concept → 422 VERSION_NOT_EDITABLE. */
+  @Roles('DESIGNER')
+  @Patch('design-versions/:id')
+  async updateConcept(
+    @Param('id', new ParseUUIDPipe()) id: string,
+    @Body() dto: UpdateConceptDto,
+    @CurrentUser() actor: AuthUser,
+  ): Promise<ConceptResponseDto> {
+    return ConceptResponseDto.from(
+      await this.designConcepts.update(id, actor, {
+        title: dto.title,
+        description: dto.description,
+      }),
+    );
+  }
+
+  /** Lead thêm ảnh cho concept (tổng ≤ 10). Xóa ảnh: `DELETE /design-assets/:id`. */
+  @Roles('DESIGNER')
+  @Post('design-versions/:id/concept-images')
+  @UseInterceptors(
+    MultiFileUpload(
+      { files: MAX_CONCEPT_IMAGES },
+      MAX_CONCEPT_IMAGE_BYTES,
+      () => invalidConceptImage(),
+    ),
+  )
+  @ApiConsumes('multipart/form-data')
+  @ApiBody(CONCEPT_IMAGES_BODY)
+  async addConceptImages(
+    @Param('id', new ParseUUIDPipe()) id: string,
+    @UploadedFiles() uploaded: UploadedFileFields | undefined,
+    @CurrentUser() actor: AuthUser,
+  ): Promise<ConceptResponseDto> {
+    return ConceptResponseDto.from(
+      await this.designConcepts.addImages(id, actor, uploaded?.files ?? []),
+    );
+  }
+
+  /**
+   * Lead nộp concept: DRAFT → SUBMITTED (tối đa 5 concept chờ chọn → 422 CONCEPT_LIMIT_REACHED). Bản Layout / Products
+   * được nộp ngay khi tạo → 422 INVALID_DESIGN_VERSION_STATUS_TRANSITION.
+   */
+  @Roles('DESIGNER')
+  @Post('design-versions/:id/submission')
+  @HttpCode(HttpStatus.OK)
+  async submitConcept(
+    @Param('id', new ParseUUIDPipe()) id: string,
+    @CurrentUser() actor: AuthUser,
+  ): Promise<ConceptResponseDto> {
+    return ConceptResponseDto.from(await this.designConcepts.submit(id, actor));
   }
 
   // ---------- Chọn sản phẩm (Core 4), Compare ----------

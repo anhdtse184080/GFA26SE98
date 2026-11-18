@@ -154,7 +154,7 @@ export class DesignRoomsService {
    * @throws NotFoundError `DESIGN_VERSION_NOT_FOUND` | `PROJECT_NOT_FOUND`
    */
   async listDrafts(versionId: string, actor: AuthUser): Promise<RoomDraftList> {
-    const { project } = await this.designs.getAccessibleVersion(
+    const { project } = await this.designs.getAccessibleDrawingVersion(
       versionId,
       actor,
     );
@@ -555,7 +555,7 @@ export class DesignRoomsService {
     versionId: string,
     actor: AuthUser,
   ): Promise<{ version: DesignVersion; project: Project }> {
-    const { version } = await this.designs.getAccessibleVersion(
+    const { version } = await this.designs.getAccessibleDrawingVersion(
       versionId,
       actor,
     );
@@ -571,7 +571,7 @@ export class DesignRoomsService {
       version.projectId,
       stageType,
     );
-    const { project } = await this.designs.getAccessibleVersion(
+    const { project } = await this.designs.getAccessibleDrawingVersion(
       versionId,
       actor,
     );

@@ -227,4 +227,20 @@ export class DesignVersionsRepository {
       );
     }
   }
+
+  /** Ghi concept vừa nộp: trạng thái + thời điểm nộp. */
+  async saveSubmission(version: DesignVersion): Promise<void> {
+    await this.repo.update(
+      { id: version.id },
+      { status: version.status, submittedAt: version.submittedAt },
+    );
+  }
+
+  /** Ghi tên và mô tả (Lead sửa concept). */
+  async saveTexts(version: DesignVersion): Promise<void> {
+    await this.repo.update(
+      { id: version.id },
+      { title: version.title, description: version.description },
+    );
+  }
 }

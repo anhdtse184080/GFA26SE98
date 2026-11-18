@@ -7,6 +7,7 @@ import { ProductsModule } from '../products/products.module.js';
 import { ProjectsModule } from '../projects/projects.module.js';
 import { CommentsRepository } from './comments.repository.js';
 import { DesignCommentsService } from './design-comments.service.js';
+import { DesignConceptsService } from './design-concepts.service.js';
 import { DesignProductsService } from './design-products.service.js';
 import { DesignRoomUploadsService } from './design-room-uploads.service.js';
 import { DesignRoomsService } from './design-rooms.service.js';
@@ -51,6 +52,7 @@ import { RoomEditDraftsRepository } from './room-edit-drafts.repository.js';
   providers: [
     DesignsService,
     DesignCommentsService,
+    DesignConceptsService,
     DesignProductsService,
     DesignUploadsService,
     DesignRoomsService,
@@ -60,6 +62,6 @@ import { RoomEditDraftsRepository } from './room-edit-drafts.repository.js';
     RevisionRequestsRepository,
     RoomEditDraftsRepository,
   ],
-  exports: [DesignsService],
+  exports: [DesignsService, DesignConceptsService],
 })
 export class DesignsModule {}

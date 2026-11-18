@@ -150,7 +150,7 @@ export class DesignRoomUploadsService {
     file: UploadedFileData,
     floorId?: string,
   ): Promise<RoomDraftUploadResult> {
-    const { version, project } = await this.designs.getAccessibleVersion(
+    const { version, project } = await this.designs.getAccessibleDrawingVersion(
       versionId,
       actor,
     );
@@ -243,7 +243,7 @@ export class DesignRoomUploadsService {
     roomId: string,
     actor: AuthUser,
   ): Promise<DraftSourceFile> {
-    const { project } = await this.designs.getAccessibleVersion(
+    const { project } = await this.designs.getAccessibleDrawingVersion(
       versionId,
       actor,
     );

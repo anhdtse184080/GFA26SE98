@@ -59,6 +59,11 @@ import type {
   RoomEditDraft,
 } from '../entities/room-edit-draft.entity.js';
 import type { RoomDraftUploadResult } from '../design-room-uploads.service.js';
+import type { ConceptDetail } from '../design-concepts.service.js';
+import type {
+  DesignAsset,
+  DesignAssetType,
+} from '../entities/design-asset.entity.js';
 
 export class UserRefDto {
   id: string;
@@ -853,4 +858,62 @@ function comparedRef(e: ComparedElement): ComparedElementDto {
     overrides: e.overrides,
     productId: e.productId,
   };
+}
+
+export class ConceptImageResponseDto {
+  id: string;
+  assetType: DesignAssetType;
+  fileName: string;
+  mimeType: string;
+  /** byte, dạng string (BIGINT) */
+  sizeBytes: string;
+  /** Đường dẫn tải (kèm access token) */
+  url: string;
+  createdAt: Date;
+
+  static from(a: DesignAsset): ConceptImageResponseDto {
+    return Object.assign(new ConceptImageResponseDto(), {
+      id: a.id,
+      assetType: a.assetType,
+      fileName: a.fileName,
+      mimeType: a.mimeType,
+      sizeBytes: a.sizeBytes,
+      url: `/design-assets/${a.id}/file`,
+      createdAt: a.createdAt,
+    });
+  }
+}
+
+/** Concept (version `CONCEPT`): khách thấy SUBMITTED / APPROVED; concept SUBMITTED không được chọn hiện "Không chọn". */
+export class ConceptResponseDto {
+  id: string;
+  projectId: string;
+  versionNo: number;
+  title: string;
+  description: string | null;
+  status: DesignVersionStatus;
+  createdBy: UserRefDto | null;
+  createdAt: Date;
+  submittedAt: Date | null;
+  approvedAt: Date | null;
+  images: ConceptImageResponseDto[];
+
+  static from(d: ConceptDetail): ConceptResponseDto {
+    const v = d.version;
+    return Object.assign(new ConceptResponseDto(), {
+      id: v.id,
+      projectId: v.projectId,
+      versionNo: v.versionNo,
+      title: v.title,
+      description: v.description,
+      status: v.status,
+      createdBy: v.createdBy
+        ? { id: v.createdBy.id, fullName: v.createdBy.fullName }
+        : null,
+      createdAt: v.createdAt,
+      submittedAt: v.submittedAt,
+      approvedAt: v.approvedAt,
+      images: d.images.map((a) => ConceptImageResponseDto.from(a)),
+    });
+  }
 }

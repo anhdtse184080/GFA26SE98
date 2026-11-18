@@ -63,7 +63,7 @@ export class DesignCommentsService {
     versionId: string,
     actor: AuthUser,
   ): Promise<VersionComments> {
-    const { version } = await this.designs.getAccessibleVersion(
+    const { version } = await this.designs.getAccessibleDrawingVersion(
       versionId,
       actor,
     );
@@ -101,7 +101,7 @@ export class DesignCommentsService {
     actor: AuthUser,
     input: CreateCommentInput,
   ): Promise<VersionComments> {
-    const { version, project } = await this.designs.getAccessibleVersion(
+    const { version, project } = await this.designs.getAccessibleDrawingVersion(
       versionId,
       actor,
     );
@@ -176,7 +176,7 @@ export class DesignCommentsService {
     change: CommentStatusChange,
   ): Promise<VersionComments> {
     const comment = await this.getCommentOrThrow(commentId);
-    const { version, project } = await this.designs.getAccessibleVersion(
+    const { version, project } = await this.designs.getAccessibleDrawingVersion(
       comment.designVersionId,
       actor,
     );

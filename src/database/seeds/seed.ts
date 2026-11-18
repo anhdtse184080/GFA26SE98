@@ -735,7 +735,8 @@ const BASE_PRICE: Readonly<Record<CostCategory, number>> = {
  * 1 tầng của customer, mỗi căn 1 dự án IN_DESIGN (staff phụ trách, đã giao designer), mỗi danh mục (trừ OTHER)
  * 2 sản phẩm của supplier (3 với danh mục có block trong DXF mẫu). Đã có thì bỏ qua theo khóa tự nhiên:
  * căn (chủ + `unit_no`), tầng (căn + `level`), dự án (`code`), sản phẩm (supplier + `sku`).
- * Dự án đã có thì giữ nguyên (kể cả trạng thái). Cùng ngoại lệ ARCHITECTURE §4–5 như `seedDatabase`.
+ * Dự án đã có thì giữ nguyên (kể cả trạng thái). Dự án IN_DESIGN chưa có concept được thêm 1 concept APPROVED (quy tắc 5).
+ * Cùng ngoại lệ ARCHITECTURE §4–5 như `seedDatabase`.
  */
 export async function seedDevData(
   dataSource: DataSource,
@@ -830,6 +831,18 @@ export async function seedDevData(
           [project.id, memberId, designerId],
         );
       }
+      // Quy tắc 5: bản LAYOUT_2D đầu tiên cần concept APPROVED. Dự án dev IN_DESIGN chưa có concept → 1 concept mẫu đã chọn
+      // (không ảnh: seed không ghi file; quy tắc 1–10 ảnh chỉ áp cho API), để `seedDevDrawing` / demo upload được Layout.
+      await manager.query(
+        `INSERT INTO design_versions (project_id, version_type, version_no, source_type, title, description, status,
+                                      created_by, submitted_at, approved_at)
+         SELECT p.id, 'CONCEPT', 1, 'UPLOAD', 'Concept mẫu (seed)', 'Concept tạo sẵn cho dữ liệu dev', 'APPROVED',
+                p.designer_id, now(), now()
+         FROM projects p
+         WHERE p.id = $1 AND p.status = 'IN_DESIGN' AND p.designer_id IS NOT NULL
+           AND NOT EXISTS (SELECT 1 FROM design_versions v WHERE v.project_id = p.id AND v.version_type = 'CONCEPT')`,
+        [project.id],
+      );
       result.projects.push({
         code: a.project.code,
         id: project.id,

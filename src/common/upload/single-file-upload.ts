@@ -59,3 +59,17 @@ export function requiredFile(field = 'file'): ParseFilePipe {
       ]),
   });
 }
+
+const MAX_UPLOADED_FILE_NAME_LENGTH = 255;
+
+/**
+ * Tên file client gửi: multer đọc theo latin1, client gửi UTF-8 (tên tiếng Việt) → giải mã lại, cắt ≤ 255 ký tự
+ * (cột `file_name`). Rỗng → `fallback`.
+ */
+export function normalizeUploadedFileName(
+  originalName: string,
+  fallback: string,
+): string {
+  const name = Buffer.from(originalName, 'latin1').toString('utf8').trim();
+  return (name || fallback).slice(0, MAX_UPLOADED_FILE_NAME_LENGTH);
+}

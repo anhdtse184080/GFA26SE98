@@ -23,11 +23,15 @@ import {
 } from '../../common/ports/file-storage.js';
 import { MAILER, type Mailer } from '../../common/ports/mailer.js';
 import { detectImageType } from '../../common/upload/image-type.js';
-import type { UploadedFileData } from '../../common/upload/single-file-upload.js';
+import {
+  normalizeUploadedFileName,
+  type UploadedFileData,
+} from '../../common/upload/single-file-upload.js';
 import { UnitOfWork } from '../../database/unit-of-work.js';
 import type { Contract } from '../contracts/entities/contract.entity.js';
 import type { PaymentMilestone } from '../contracts/entities/payment-milestone.entity.js';
 import { ContractsService } from '../contracts/contracts.service.js';
+import { DesignConceptsService } from '../designs/design-concepts.service.js';
 import { DesignsService } from '../designs/designs.service.js';
 import {
   type DesignAsset,
@@ -66,7 +70,6 @@ const ALLOWED_FILES: Readonly<Record<HandoverAssetType, string>> = {
 const PDF_SIGNATURE = Buffer.from('%PDF-', 'ascii');
 const ZIP_SIGNATURE = Buffer.from([0x50, 0x4b, 0x03, 0x04]);
 const GLB_SIGNATURE = Buffer.from('glTF', 'ascii');
-const MAX_FILE_NAME_LENGTH = 255;
 /** Giờ Việt Nam (UTC+7) để hiển thị hạn duyệt trong email. */
 const VN_OFFSET_MS = 7 * 60 * 60 * 1000;
 
@@ -138,6 +141,7 @@ export class HandoverService {
   constructor(
     private readonly quotations: QuotationsRepository,
     private readonly designs: DesignsService,
+    private readonly concepts: DesignConceptsService,
     private readonly contracts: ContractsService,
     private readonly users: UsersService,
     private readonly uow: UnitOfWork,
@@ -166,6 +170,10 @@ export class HandoverService {
    * @throws ForbiddenError `DOWNLOAD_FORBIDDEN`
    */
   async downloadAsset(assetId: string, actor: AuthUser): Promise<HandoverFile> {
+    // Route `/design-assets/:id` dùng chung: ảnh concept do `DesignConceptsService` xử lý (quyền như xem concept).
+    if (await this.concepts.isConceptImage(assetId)) {
+      return this.concepts.downloadImage(assetId, actor);
+    }
     const asset = await this.getHandoverAssetOrThrow(assetId);
     const state = await this.loadStateOfAsset(asset, actor);
     if (actor.role === 'CUSTOMER' && state.status !== 'APPROVED') {
@@ -264,6 +272,9 @@ export class HandoverService {
    * @throws BusinessRuleError `INVALID_HANDOVER_STATUS`
    */
   async deleteAsset(assetId: string, actor: AuthUser): Promise<void> {
+    if (await this.concepts.isConceptImage(assetId)) {
+      return this.concepts.deleteImage(assetId, actor);
+    }
     const asset = await this.getHandoverAssetOrThrow(assetId);
     const state = await this.loadStateOfAsset(asset, actor);
     this.designs.assertProjectDesigner(state.project, actor);
@@ -521,7 +532,7 @@ export class HandoverService {
     file: UploadedFileData,
   ): { data: Buffer; ext: string; contentType: string; fileName: string } {
     const data = file.buffer;
-    const fileName = this.normalizeFileName(file.originalname);
+    const fileName = normalizeUploadedFileName(file.originalname, 'file');
     const invalid = () =>
       invalidAssetFile(
         `File "${fileName}" không hợp lệ cho loại ${assetType} (chấp nhận ${ALLOWED_FILES[assetType]}, tối đa ${HANDOVER_ASSET_LIMITS[assetType].maxBytes / MB} MB)`,
@@ -585,12 +596,6 @@ export class HandoverService {
     } catch {
       return false;
     }
-  }
-
-  /** Multer đọc tên file theo latin1; client gửi UTF-8 (tên tiếng Việt) → giải mã lại. */
-  private normalizeFileName(originalName: string): string {
-    const name = Buffer.from(originalName, 'latin1').toString('utf8').trim();
-    return (name || 'file').slice(0, MAX_FILE_NAME_LENGTH);
   }
 
   private async detailOf(state: HandoverState): Promise<HandoverDetail> {

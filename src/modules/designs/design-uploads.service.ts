@@ -146,12 +146,13 @@ export class DesignUploadsService {
    * bản trước giữ sản phẩm đã chọn (cả `unit_price_snapshot`) nếu vẫn cùng danh mục; món mới = Not chosen;
    * bản trước → SUPERSEDED, yêu cầu sửa đang mở của bản trước → RESOLVED, `addressedCommentIds` → ADDRESSED,
    * tạo tầng mới (một transaction). File lưu lên storage trước transaction; ghi DB lỗi thì xóa các file vừa lưu.
+   * Bản LAYOUT_2D đầu tiên cần concept APPROVED (quy tắc 5), concept đó là `parent_version_id`.
    * @throws ForbiddenError `NOT_PROJECT_DESIGNER`
    * @throws RequestValidationError thiếu file, file không phải DXF, `floors` không khớp số file
    * @throws NotFoundError `COMMENT_NOT_FOUND`
    * @throws BusinessRuleError `PROJECT_NOT_IN_DESIGN` | `STAGE_ALREADY_APPROVED` | `REVISION_TYPE_REQUIRED`
    *   | `REVISION_TYPE_NOT_ALLOWED` | `REVISION_LIMIT_REACHED` | `FLOOR_NOT_IN_APARTMENT` | `DUPLICATE_FLOOR`
-   *   | `INVALID_ADDRESSED_VERSION` | `INVALID_COMMENT_STATUS_TRANSITION`
+   *   | `INVALID_ADDRESSED_VERSION` | `INVALID_COMMENT_STATUS_TRANSITION` | `CONCEPT_NOT_APPROVED`
    * @throws ConflictError `DESIGN_VERSION_CONFLICT` | `FLOOR_LEVEL_EXISTS`
    */
   async uploadLayout(
@@ -167,11 +168,18 @@ export class DesignUploadsService {
     const floors = await this.designs.apartmentFloors(project);
     const pairs = this.pairFilesWithFloors(input.floors, received, floors);
     // kiểm tra sớm để không lưu file vô ích; kiểm lại trong transaction (đã khóa các version của giai đoạn)
+    const currentStage = await this.versions.findByStage(
+      project.id,
+      versionType,
+    );
     await this.designs.assertCanAddRevision(
       project.id,
-      await this.versions.findByStage(project.id, versionType),
+      currentStage,
       input.revisionType,
     );
+    if (versionType === LAYOUT && currentStage.length === 0) {
+      await this.approvedConceptOf(project.id);
+    }
     const drawings: FloorDrawing[] = [];
     for (const { target, file, field } of pairs) {
       const drawing = this.cad.readDxf(file.buffer, {
@@ -225,7 +233,6 @@ export class DesignUploadsService {
   ): Promise<{ project: Project; versionType: DesignVersionType }> {
     const project = await this.projects.getAccessibleProject(projectId, actor);
     this.designs.assertProjectDesigner(project, actor);
-    // TODO(concept): quy tắc 5 yêu cầu đã có concept APPROVED trước khi tạo LAYOUT_2D; chưa làm giai đoạn concept nên chưa kiểm.
     if (project.status === 'IN_DESIGN') return { project, versionType: LAYOUT };
     if (project.status === 'PRODUCT_SELECTION') {
       return { project, versionType: RENDER };
@@ -235,6 +242,23 @@ export class DesignUploadsService {
       'Dự án không ở giai đoạn thiết kế mặt bằng hoặc chọn sản phẩm',
       { status: project.status },
     );
+  }
+
+  /**
+   * Quy tắc 5: bản LAYOUT_2D đầu tiên chỉ tạo khi khách đã chọn concept; concept đó làm `parent_version_id`.
+   * @throws BusinessRuleError `CONCEPT_NOT_APPROVED`
+   */
+  private async approvedConceptOf(projectId: string): Promise<DesignVersion> {
+    const concepts = await this.versions.findByStage(projectId, 'CONCEPT');
+    const approved = concepts.find((c) => c.status === 'APPROVED');
+    if (!approved) {
+      throw new BusinessRuleError(
+        'CONCEPT_NOT_APPROVED',
+        'Khách hàng chưa chọn concept: chưa tạo được bản mặt bằng đầu tiên',
+        { projectId },
+      );
+    }
+    return approved;
   }
 
   /**
@@ -382,6 +406,11 @@ export class DesignUploadsService {
     );
 
     const parent = stage.at(-1) ?? null;
+    // Bản LAYOUT_2D đầu tiên: cha là concept khách đã chọn (chỉ ghi `parent_version_id`, không chép gì từ concept).
+    const concept =
+      !parent && versionType === LAYOUT
+        ? await this.approvedConceptOf(project.id)
+        : null;
     const uploaded = new Set(drawings.map((d) => floorOf(d).id));
     const plan = DesignVersion.planFloors(
       parent
@@ -457,7 +486,7 @@ export class DesignUploadsService {
       projectId: project.id,
       // TODO(payments): gắn đợt thanh toán của giai đoạn khi có payment_milestones
       milestoneId: null,
-      parentVersionId: parent?.id ?? null,
+      parentVersionId: parent?.id ?? concept?.id ?? null,
       versionType,
       versionNo: (parent?.versionNo ?? 0) + 1,
       revisionType: input.revisionType,

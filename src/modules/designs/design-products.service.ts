@@ -23,6 +23,7 @@ import type { Project } from '../projects/entities/project.entity.js';
 import { ProjectsService } from '../projects/projects.service.js';
 import { CommentsRepository } from './comments.repository.js';
 import { DesignCommentsService } from './design-comments.service.js';
+import { DesignConceptsService } from './design-concepts.service.js';
 import {
   DesignRoomUploadsService,
   type PreparedLayoutMerge,
@@ -129,6 +130,7 @@ export class DesignProductsService {
     private readonly comments: CommentsRepository,
     private readonly designs: DesignsService,
     private readonly designComments: DesignCommentsService,
+    private readonly concepts: DesignConceptsService,
     private readonly rooms: DesignRoomsService,
     private readonly roomUploads: DesignRoomUploadsService,
     private readonly projects: ProjectsService,
@@ -141,6 +143,7 @@ export class DesignProductsService {
   // ---------- Duyệt giai đoạn ----------
 
   /**
+   * CONCEPT: khách chọn 1 concept (`DesignConceptsService.approve`), các concept khác giữ nguyên.
    * Khách duyệt bản hiện tại hoặc một bản cũ (quy tắc 7) → APPROVED, các bản mới hơn → SUPERSEDED; trong cùng transaction:
    * - LAYOUT_2D: không còn món "Chưa xác định"; tạo bản RENDER_3D đầu tiên (quy tắc 5), dự án → PRODUCT_SELECTION
    * - RENDER_3D: mọi món FURNITURE/DECOR/LIGHTING phải đã chọn mẫu, dự án → QUOTING
@@ -148,7 +151,7 @@ export class DesignProductsService {
    * Thứ tự kiểm tra: `UNKNOWN_BLOCKS` → `COMMENTS_OPEN` → `PRODUCTS_NOT_CHOSEN`.
    * @throws ForbiddenError `NOT_PROJECT_CUSTOMER`
    * @throws BusinessRuleError `STAGE_ALREADY_APPROVED` | `UNKNOWN_BLOCKS` | `COMMENTS_OPEN` | `PRODUCTS_NOT_CHOSEN`
-   *   | `VERSION_NOT_APPROVABLE` | `INVALID_PROJECT_STATUS_TRANSITION`
+   *   | `INVALID_PROJECT_STATUS_TRANSITION` | `PROJECT_NOT_IN_DESIGN` | `INVALID_DESIGN_VERSION_STATUS_TRANSITION`
    */
   async approve(versionId: string, actor: AuthUser): Promise<VersionDetail> {
     const { version, project } = await this.designs.getAccessibleVersion(
@@ -157,11 +160,9 @@ export class DesignProductsService {
     );
     this.designs.assertProjectCustomer(project, actor);
     if (version.versionType === 'CONCEPT') {
-      throw new BusinessRuleError(
-        'VERSION_NOT_APPROVABLE',
-        'Chưa hỗ trợ duyệt concept',
-        { versionType: version.versionType },
-      );
+      // Khách chọn 1 concept: không có đợt thanh toán, không kiểm UNKNOWN_BLOCKS / COMMENTS_OPEN / PRODUCTS_NOT_CHOSEN.
+      await this.concepts.approve(version, project);
+      return this.designs.getVersion(versionId, actor);
     }
     await this.uow.run(async () => {
       const stage = await this.versions.findByStageForUpdate(
@@ -282,7 +283,7 @@ export class DesignProductsService {
     actor: AuthUser,
     input: SaveEditInput,
   ): Promise<SavedEdit> {
-    const { version, project } = await this.designs.getAccessibleVersion(
+    const { version, project } = await this.designs.getAccessibleDrawingVersion(
       versionId,
       actor,
     );
@@ -534,11 +535,11 @@ export class DesignProductsService {
     actor: AuthUser,
     floorId?: string,
   ): Promise<VersionComparison> {
-    const { version: from } = await this.designs.getAccessibleVersion(
+    const { version: from } = await this.designs.getAccessibleDrawingVersion(
       versionId,
       actor,
     );
-    const { version: to } = await this.designs.getAccessibleVersion(
+    const { version: to } = await this.designs.getAccessibleDrawingVersion(
       withId,
       actor,
     );
