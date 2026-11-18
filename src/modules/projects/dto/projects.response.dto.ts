@@ -63,18 +63,20 @@ export class ProjectResponseDto {
   preferredStyle: ProjectStyleRefDto | null;
   customer: ProjectPersonDto;
   staff: ProjectPersonDto;
-  apartment: ProjectApartmentSummaryDto;
+  /** null = chưa có căn hộ (customer chưa xác nhận kết quả khảo sát hiện trạng) */
+  apartment: ProjectApartmentSummaryDto | null;
   createdAt: Date;
   updatedAt: Date;
   completedAt: Date | null;
 
-  /** `project` phải được tải kèm `apartment`, `customer`, `staff`, `preferredStyle`, `designer.user`. */
+  /** `project` phải được tải kèm `apartment` (nếu có), `customer`, `staff`, `preferredStyle`, `designer.user`. */
   static from(project: Project): ProjectResponseDto {
     const { apartment, customer, staff } = project;
-    if (!apartment || !customer || !staff) {
-      throw new Error(
-        'Project must be loaded with apartment, customer and staff',
-      );
+    if (!customer || !staff) {
+      throw new Error('Project must be loaded with customer and staff');
+    }
+    if (project.apartmentId && !apartment) {
+      throw new Error('Project must be loaded with apartment');
     }
     const style = project.preferredStyle;
     return Object.assign(new ProjectResponseDto(), {
@@ -106,13 +108,15 @@ export class ProjectResponseDto {
         email: customer.email,
       },
       staff: { id: staff.id, fullName: staff.fullName, email: staff.email },
-      apartment: {
-        id: apartment.id,
-        buildingName: apartment.buildingName,
-        address: apartment.address,
-        tower: apartment.tower,
-        unitNo: apartment.unitNo,
-      },
+      apartment: apartment
+        ? {
+            id: apartment.id,
+            buildingName: apartment.buildingName,
+            address: apartment.address,
+            tower: apartment.tower,
+            unitNo: apartment.unitNo,
+          }
+        : null,
       createdAt: project.createdAt,
       updatedAt: project.updatedAt,
       completedAt: project.completedAt,
@@ -294,9 +298,9 @@ export class ProjectMemberListResponseDto {
   }
 }
 
-/** Chi tiết dự án: `apartment` đầy đủ kèm danh sách phòng, đội thiết kế. */
+/** Chi tiết dự án: `apartment` đầy đủ kèm danh sách phòng (null = chưa khảo sát xong), đội thiết kế. */
 export class ProjectDetailResponseDto extends ProjectResponseDto {
-  declare apartment: ApartmentWithRoomsResponseDto;
+  declare apartment: ApartmentWithRoomsResponseDto | null;
   /** Member (Lead ở field `designer`) */
   members: ProjectMemberResponseDto[];
   /** Vai của người đang xem trong đội thiết kế; không phải designer của dự án = null */
@@ -307,7 +311,9 @@ export class ProjectDetailResponseDto extends ProjectResponseDto {
       new ProjectDetailResponseDto(),
       ProjectResponseDto.from(detail.project),
       {
-        apartment: ApartmentWithRoomsResponseDto.from(detail.apartment),
+        apartment: detail.apartment
+          ? ApartmentWithRoomsResponseDto.from(detail.apartment)
+          : null,
         members: detail.members.map((m) => ProjectMemberResponseDto.from(m)),
         myProjectRole: detail.myProjectRole,
       },

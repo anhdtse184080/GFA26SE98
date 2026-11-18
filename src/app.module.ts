@@ -11,6 +11,7 @@ import { DesignsModule } from './modules/designs/designs.module.js';
 import { PaymentsModule } from './modules/payments/payments.module.js';
 import { ProductsModule } from './modules/products/products.module.js';
 import { ProjectsModule } from './modules/projects/projects.module.js';
+import { SiteSurveysModule } from './modules/site-surveys/site-surveys.module.js';
 import { UsersModule } from './modules/users/users.module.js';
 
 @Module({
@@ -25,6 +26,7 @@ import { UsersModule } from './modules/users/users.module.js';
     ProductsModule,
     ApartmentsModule,
     ProjectsModule,
+    SiteSurveysModule,
     ContractsModule,
     PaymentsModule,
     DesignsModule,

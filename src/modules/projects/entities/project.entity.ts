@@ -45,8 +45,9 @@ const PROJECT_STATUS_TRANSITIONS: Readonly<
 };
 
 /**
- * Dự án thiết kế, do Staff tạo. `customer_id` = chủ căn hộ (`apartments.owner_id`), `apartment_id`,
- * `staff_id`, `code`, hạn mức AI không đổi sau khi tạo.
+ * Dự án thiết kế, do Staff tạo cho một customer (chọn theo email). `apartment_id` null đến khi customer xác nhận
+ * kết quả khảo sát; sau đó `customer_id` = chủ căn hộ (`apartments.owner_id`) và căn không đổi.
+ * `customer_id`, `staff_id`, `code`, hạn mức AI không đổi sau khi tạo.
  */
 @Entity({ name: 'projects' })
 @Unique('uq_projects_code', ['code'])
@@ -82,15 +83,16 @@ export class Project {
   })
   customer?: Relation<User>;
 
-  @Column({ name: 'apartment_id', type: 'uuid' })
-  apartmentId: string;
+  /** `null` = chưa có căn hộ: căn tạo khi customer xác nhận kết quả khảo sát hiện trạng (v12). */
+  @Column({ name: 'apartment_id', type: 'uuid', nullable: true })
+  apartmentId: string | null;
 
-  @ManyToOne(() => Apartment, { nullable: false })
+  @ManyToOne(() => Apartment, { nullable: true })
   @JoinColumn({
     name: 'apartment_id',
     foreignKeyConstraintName: 'fk_projects_apartment_id',
   })
-  apartment?: Relation<Apartment>;
+  apartment?: Relation<Apartment> | null;
 
   @Column({ name: 'preferred_style_id', type: 'uuid', nullable: true })
   preferredStyleId: string | null;
@@ -192,6 +194,52 @@ export class Project {
         'INVALID_PROJECT_STATUS',
         'Dự án đã kết thúc, không thay đổi được đội thiết kế',
         { status: this.status },
+      );
+    }
+  }
+
+  /**
+   * Căn hộ của dự án. Chỉ gọi ở giai đoạn đã có căn (hợp đồng, thiết kế: phải xác nhận khảo sát trước).
+   * @throws BusinessRuleError `APARTMENT_NOT_SURVEYED`
+   */
+  requireApartmentId(): string {
+    if (!this.apartmentId) {
+      throw new BusinessRuleError(
+        'APARTMENT_NOT_SURVEYED',
+        'Dự án chưa có căn hộ: khách hàng chưa xác nhận kết quả khảo sát hiện trạng',
+        { projectId: this.id },
+      );
+    }
+    return this.apartmentId;
+  }
+
+  /**
+   * Gắn căn hộ khi customer xác nhận kết quả khảo sát (chỉ khi DRAFT và chưa có căn).
+   * @throws BusinessRuleError `PROJECT_NOT_EDITABLE` | `PROJECT_ALREADY_SURVEYED`
+   */
+  attachApartment(apartmentId: string): void {
+    this.assertAwaitingSurvey();
+    this.apartmentId = apartmentId;
+    this.apartment = undefined;
+  }
+
+  /**
+   * Dự án đang chờ khảo sát: DRAFT, chưa có căn.
+   * @throws BusinessRuleError `PROJECT_NOT_EDITABLE` | `PROJECT_ALREADY_SURVEYED`
+   */
+  assertAwaitingSurvey(): void {
+    if (this.status !== 'DRAFT') {
+      throw new BusinessRuleError(
+        'PROJECT_NOT_EDITABLE',
+        'Chỉ khảo sát hiện trạng khi dự án đang ở trạng thái DRAFT',
+        { status: this.status },
+      );
+    }
+    if (this.apartmentId) {
+      throw new BusinessRuleError(
+        'PROJECT_ALREADY_SURVEYED',
+        'Dự án đã có căn hộ (khảo sát đã được xác nhận)',
+        { apartmentId: this.apartmentId },
       );
     }
   }

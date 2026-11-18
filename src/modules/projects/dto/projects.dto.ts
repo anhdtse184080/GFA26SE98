@@ -2,6 +2,7 @@ import { Transform, Type } from 'class-transformer';
 import {
   ArrayMaxSize,
   IsArray,
+  IsEmail,
   IsIn,
   IsInt,
   IsNotEmpty,
@@ -19,6 +20,7 @@ import {
 import { PaginationQueryDto } from '../../../common/pagination/pagination-query.dto.js';
 import { IsOptionalNotNull } from '../../../common/validation/optional.js';
 import {
+  normalizeEmail,
   POSITIVE_MONEY_PATTERN,
   toMoneyString,
   trim,
@@ -45,9 +47,14 @@ export class ListProjectsQueryDto extends PaginationQueryDto {
 }
 
 export class CreateProjectDto {
-  /** Căn hộ của customer; customer của dự án = chủ căn hộ */
-  @IsUUID()
-  apartmentId: string;
+  /**
+   * Email customer đã tự đăng ký và ACTIVE. Dự án chưa có căn hộ: căn tạo khi customer xác nhận kết quả khảo sát.
+   * @example customer@fa26se095.local
+   */
+  @Transform(normalizeEmail)
+  @IsEmail()
+  @MaxLength(255)
+  customerEmail: string;
 
   /** @example Thiết kế nội thất căn hộ 2PN Vinhomes */
   @Transform(trim)

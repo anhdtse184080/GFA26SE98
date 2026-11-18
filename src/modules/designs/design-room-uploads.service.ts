@@ -419,7 +419,7 @@ export class DesignRoomUploadsService {
     );
     for (const f of prepared.floors) {
       const attached = await this.rooms.attachRooms(
-        project.apartmentId,
+        project.requireApartmentId(),
         f.floorId,
         f.drawing,
         DesignVersion.sceneOf(parent.sceneJson, f.floorId)?.rooms ?? [],

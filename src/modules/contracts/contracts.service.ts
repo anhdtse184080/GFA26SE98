@@ -166,6 +166,13 @@ export class ContractsService {
     if (await this.contracts.findByProjectId(project.id)) {
       throw this.contractAlreadyExists(project.id);
     }
+    if (!project.apartmentId) {
+      throw new BusinessRuleError(
+        'SITE_SURVEY_NOT_CONFIRMED',
+        'Khách hàng chưa xác nhận kết quả khảo sát hiện trạng, chưa tạo được hợp đồng',
+        { projectId: project.id },
+      );
+    }
     this.assertValidMilestones(input.totalDesignFee, input.milestones);
 
     for (let attempt = 0; attempt < CONTRACT_NO_MAX_ATTEMPTS; attempt++) {

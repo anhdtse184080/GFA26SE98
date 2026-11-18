@@ -354,8 +354,9 @@ export class DesignUploadsService {
       versionType,
     );
     this.designs.assertCanAddRevision(stage, input.revisionType);
+    const apartmentId = project.requireApartmentId();
     const created = await this.apartments.createFloors(
-      project.apartmentId,
+      apartmentId,
       drawings
         .flatMap((d) => ('newFloor' in d.target ? [d.target.newFloor] : []))
         .map((f) => ({
@@ -398,7 +399,7 @@ export class DesignUploadsService {
     for (const d of drawings) {
       const floorId = floorOf(d).id;
       const attached = await this.rooms.attachRooms(
-        project.apartmentId,
+        apartmentId,
         floorId,
         d.drawing,
         DesignVersion.sceneOf(parent?.sceneJson ?? null, floorId)?.rooms ?? [],

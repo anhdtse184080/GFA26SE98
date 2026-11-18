@@ -110,7 +110,9 @@ export class DesignsService {
       versions,
       labels: DesignVersion.labelsOf(versions),
       revisionLimit: this.revisionLimitOf(versions),
-      floors: await this.apartments.getFloors(project.apartmentId),
+      floors: project.apartmentId
+        ? await this.apartments.getFloors(project.apartmentId)
+        : [],
     };
   }
 
@@ -132,7 +134,7 @@ export class DesignsService {
       label: DesignVersion.labelsOf(stage).get(version.id) ?? '',
       floors: this.versionFloors(
         version,
-        await this.apartments.getFloors(project.apartmentId),
+        await this.apartments.getFloors(project.requireApartmentId()),
       ),
       elements,
       provisionalTotal: products
@@ -366,7 +368,7 @@ export class DesignsService {
 
   /** Các tầng của căn nhà của dự án (xếp theo `level`). */
   apartmentFloors(project: Project): Promise<Floor[]> {
-    return this.apartments.getFloors(project.apartmentId);
+    return this.apartments.getFloors(project.requireApartmentId());
   }
 
   /** Yêu cầu sửa đang mở của bản cha → RESOLVED khi có bản sửa `versionId` (gọi trong transaction). */

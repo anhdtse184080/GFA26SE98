@@ -1,5 +1,4 @@
 import { Injectable } from '@nestjs/common';
-import { In } from 'typeorm';
 import type {
   PageRequest,
   Paginated,
@@ -58,23 +57,13 @@ export class ProjectsRepository {
     });
   }
 
-  /** Một dự án trên căn hộ có trạng thái thuộc `statuses`; không có → `null`. */
-  findOneByApartmentInStatuses(
-    apartmentId: string,
-    statuses: readonly ProjectStatus[],
-  ): Promise<Project | null> {
-    return this.repo.findOne({
-      where: { apartmentId, status: In([...statuses]) },
-    });
-  }
-
   async search(
     filter: ProjectSearchFilter,
     page: PageRequest,
   ): Promise<Paginated<Project>> {
     const qb = this.repo
       .createQueryBuilder('p')
-      .innerJoinAndSelect('p.apartment', 'a')
+      .leftJoinAndSelect('p.apartment', 'a')
       .innerJoinAndSelect('p.customer', 'c')
       .innerJoinAndSelect('p.staff', 's')
       .leftJoinAndSelect('p.preferredStyle', 'st')

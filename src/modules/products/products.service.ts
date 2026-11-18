@@ -16,6 +16,7 @@ import {
   FILE_STORAGE,
   type FileStorage,
 } from '../../common/ports/file-storage.js';
+import { detectImageType } from '../../common/upload/image-type.js';
 import type { UploadedFileData } from '../../common/upload/single-file-upload.js';
 import { UnitOfWork } from '../../database/unit-of-work.js';
 import { CatalogService } from '../catalog/catalog.service.js';
@@ -74,10 +75,6 @@ const CONTENT_TYPES: Readonly<Record<string, string>> = {
   glb: 'model/gltf-binary',
 };
 
-const PNG_SIGNATURE = Buffer.from([
-  0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
-]);
-const JPEG_SIGNATURE = Buffer.from([0xff, 0xd8, 0xff]);
 /** Header glTF binary: magic `glTF`, version (uint32 LE) = 2, length (uint32 LE) = kích thước file. */
 const GLB_MAGIC = Buffer.from('glTF', 'ascii');
 const GLB_HEADER_BYTES = 12;
@@ -416,20 +413,7 @@ export class ProductsService {
   /** Nhận diện ảnh theo magic bytes. Không nhận diện được hoặc quá 5 MB → `null`. */
   private detectImageExtension(data: Buffer): string | null {
     if (data.length > MAX_THUMBNAIL_BYTES) return null;
-    if (data.subarray(0, PNG_SIGNATURE.length).equals(PNG_SIGNATURE)) {
-      return 'png';
-    }
-    if (data.subarray(0, JPEG_SIGNATURE.length).equals(JPEG_SIGNATURE)) {
-      return 'jpg';
-    }
-    if (
-      data.length >= 12 &&
-      data.toString('ascii', 0, 4) === 'RIFF' &&
-      data.toString('ascii', 8, 12) === 'WEBP'
-    ) {
-      return 'webp';
-    }
-    return null;
+    return detectImageType(data)?.ext ?? null;
   }
 
   /** Header glTF binary v2 hợp lệ, `length` khai báo khớp kích thước file, ≤ 25 MB. */

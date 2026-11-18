@@ -65,8 +65,9 @@ export class ProjectsController {
   }
 
   /**
-   * Staff tạo dự án (DRAFT) trên căn hộ của customer; Staff tạo là Staff phụ trách.
-   * Chủ căn không còn ACTIVE → 422 USER_NOT_ACTIVE; căn đang có dự án chưa kết thúc → 409 APARTMENT_HAS_ACTIVE_PROJECT.
+   * Staff tạo dự án (DRAFT, chưa có căn hộ) cho customer theo email; Staff tạo là Staff phụ trách.
+   * Căn hộ do Lead khảo sát, tạo khi customer xác nhận (`/site-surveys`).
+   * Email chưa đăng ký customer → 404 USER_NOT_FOUND; chưa ACTIVE → 422 USER_NOT_ACTIVE.
    */
   @Roles('STAFF')
   @Post()
@@ -75,7 +76,7 @@ export class ProjectsController {
     @CurrentUser() actor: AuthUser,
   ): Promise<ProjectResponseDto> {
     const project = await this.projects.create(actor, {
-      apartmentId: dto.apartmentId,
+      customerEmail: dto.customerEmail,
       title: dto.title,
       description: dto.description ?? null,
       householdSize: dto.householdSize ?? null,

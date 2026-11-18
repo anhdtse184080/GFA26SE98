@@ -34,7 +34,7 @@ export type NewFloor = Pick<
   'apartmentId' | 'level' | 'name' | 'floorHeightMm'
 >;
 
-/** Dự án trên một căn hộ (chỉ các cột cần để quyết định quyền sửa căn). */
+/** Dự án trên một căn hộ (chỉ các cột cần để kiểm tra căn đang có dự án mở). */
 export interface ApartmentProjectRef {
   id: string;
   staffId: string;
@@ -195,6 +195,10 @@ export class ApartmentsRepository {
       where: { apartmentId },
       order: { level: 'ASC' },
     });
+  }
+
+  saveFloor(floor: Floor): Promise<Floor> {
+    return this.floorRepo.save(floor);
   }
 
   createFloors(floors: readonly NewFloor[]): Promise<Floor[]> {

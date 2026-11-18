@@ -35,21 +35,13 @@ const CODE_MAX_ATTEMPTS = 3;
 /** Giờ Việt Nam (UTC+7) để mã dự án theo ngày địa phương. */
 const VN_OFFSET_MS = 7 * 60 * 60 * 1000;
 const DEFAULT_TOLERANCE_PERCENT = '10';
-/** Dự án chưa kết thúc; mỗi căn hộ tối đa một dự án ở các trạng thái này. */
-const OPEN_PROJECT_STATUSES: readonly ProjectStatus[] = [
-  'DRAFT',
-  'CONTRACT_PENDING',
-  'REQUIREMENT_ANALYSIS',
-  'IN_DESIGN',
-  'PRODUCT_SELECTION',
-  'QUOTING',
-];
 /** UUID không tồn tại, dùng để lọc ra danh sách rỗng cho role không có quyền xem dự án. */
 const NO_MATCH_ID = '00000000-0000-0000-0000-000000000000';
 
 /** Tiền và phần trăm là string (NUMERIC), DTO đã kiểm tra định dạng. */
 export interface CreateProjectInput {
-  apartmentId: string;
+  /** Email customer đã tự đăng ký và ACTIVE (đã chuẩn hóa). Căn hộ tạo sau, khi customer xác nhận khảo sát. */
+  customerEmail: string;
   title: string;
   description: string | null;
   householdSize: number | null;
@@ -77,8 +69,8 @@ export interface ProjectAccess {
 
 export interface ProjectDetail {
   project: Project;
-  /** Kèm `owner` và `rooms`. */
-  apartment: Apartment;
+  /** Kèm `owner` và `rooms`; `null` = chưa khảo sát xong. */
+  apartment: Apartment | null;
   /** Kèm `designer.user`. */
   members: ProjectMember[];
   myProjectRole: ProjectRole | null;
@@ -159,7 +151,9 @@ export class ProjectsService {
   /** @throws NotFoundError `PROJECT_NOT_FOUND` */
   async getDetail(id: string, actor: AuthUser): Promise<ProjectDetail> {
     const project = await this.getAccessibleProject(id, actor);
-    const apartment = await this.apartments.getWithRooms(project.apartmentId);
+    const apartment = project.apartmentId
+      ? await this.apartments.getWithRooms(project.apartmentId)
+      : null;
     const [members, access] = await Promise.all([
       this.members.findMembers(id),
       this.getProjectAccess(project, actor),
@@ -170,17 +164,16 @@ export class ProjectsService {
   // ---------- Ghi ----------
 
   /**
-   * @throws NotFoundError `APARTMENT_NOT_FOUND` | `DESIGN_STYLE_NOT_FOUND`
+   * Staff tạo dự án DRAFT cho customer (chưa có căn hộ). Căn hộ do Lead khảo sát và tạo khi customer xác nhận.
+   * @throws NotFoundError `USER_NOT_FOUND` | `DESIGN_STYLE_NOT_FOUND`
    * @throws BusinessRuleError `USER_NOT_ACTIVE` | `DESIGN_STYLE_INACTIVE` | `INVALID_BUDGET_RANGE`
-   * @throws ConflictError `APARTMENT_HAS_ACTIVE_PROJECT` | `PROJECT_CODE_GENERATION_FAILED`
+   * @throws ConflictError `PROJECT_CODE_GENERATION_FAILED`
    */
   async create(actor: AuthUser, input: CreateProjectInput): Promise<Project> {
     this.assertBudgetRange(input.budgetMin, input.budgetMax);
-    const apartment = await this.apartments.getApartmentOrThrow(
-      input.apartmentId,
+    const customer = await this.users.findInvitableCustomerByEmail(
+      input.customerEmail,
     );
-    await this.assertOwnerActive(apartment.ownerId);
-    await this.assertNoOpenProject(apartment.id);
     if (input.preferredStyleId !== null) {
       await this.assertUsableStyle(input.preferredStyleId);
     }
@@ -189,8 +182,8 @@ export class ProjectsService {
     for (let attempt = 0; attempt < CODE_MAX_ATTEMPTS; attempt++) {
       const created = await this.projects.createIfCodeAvailable({
         code: this.generateCode(),
-        customerId: apartment.ownerId,
-        apartmentId: apartment.id,
+        customerId: customer.id,
+        apartmentId: null,
         preferredStyleId: input.preferredStyleId,
         staffId: actor.id,
         title: input.title,
@@ -377,6 +370,21 @@ export class ProjectsService {
   }
 
   /**
+   * Gắn căn hộ vừa tạo/cập nhật từ kết quả khảo sát (module site-surveys gọi trong transaction của nó, khi customer
+   * xác nhận). Không kiểm tra quyền.
+   * @throws NotFoundError `PROJECT_NOT_FOUND`
+   * @throws BusinessRuleError `PROJECT_NOT_EDITABLE` | `PROJECT_ALREADY_SURVEYED`
+   */
+  async attachSurveyedApartment(
+    id: string,
+    apartmentId: string,
+  ): Promise<void> {
+    const project = await this.getProjectOrThrow(id);
+    project.attachApartment(apartmentId);
+    await this.projects.save(project);
+  }
+
+  /**
    * Chuyển giai đoạn dự án theo thiết kế được duyệt (module designs gọi trong transaction của nó):
    * duyệt mặt bằng → PRODUCT_SELECTION, duyệt sản phẩm → QUOTING.
    * @throws NotFoundError `PROJECT_NOT_FOUND`
@@ -453,33 +461,6 @@ export class ProjectsService {
         'INVALID_BUDGET_RANGE',
         'Ngân sách tối thiểu phải > 0 và không lớn hơn ngân sách tối đa',
         { budgetMin, budgetMax },
-      );
-    }
-  }
-
-  /** Chủ căn phải còn ACTIVE mới tạo được dự án. @throws BusinessRuleError `USER_NOT_ACTIVE` */
-  private async assertOwnerActive(ownerId: string): Promise<void> {
-    const owner = await this.users.findById(ownerId);
-    if (!owner || owner.status !== 'ACTIVE') {
-      throw new BusinessRuleError(
-        'USER_NOT_ACTIVE',
-        'Chủ căn hộ không còn hoạt động, không thể tạo dự án',
-        { status: owner?.status ?? null },
-      );
-    }
-  }
-
-  /** Mỗi căn hộ tối đa một dự án chưa kết thúc. @throws ConflictError `APARTMENT_HAS_ACTIVE_PROJECT` */
-  private async assertNoOpenProject(apartmentId: string): Promise<void> {
-    const open = await this.projects.findOneByApartmentInStatuses(
-      apartmentId,
-      OPEN_PROJECT_STATUSES,
-    );
-    if (open) {
-      throw new ConflictError(
-        'APARTMENT_HAS_ACTIVE_PROJECT',
-        'Căn hộ đang có dự án chưa kết thúc',
-        { projectId: open.id, projectCode: open.code, status: open.status },
       );
     }
   }

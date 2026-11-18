@@ -272,7 +272,7 @@ export class ProjectTeamService {
       ]);
     }
     const { rooms = [] } = await this.apartments.getWithRooms(
-      project.apartmentId,
+      project.requireApartmentId(),
     );
     const team = new Set([
       project.designerId,
