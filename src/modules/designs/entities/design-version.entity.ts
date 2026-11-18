@@ -41,14 +41,31 @@ export const DESIGN_VERSION_STATUSES = [
 export type DesignVersionStatus = (typeof DESIGN_VERSION_STATUSES)[number];
 
 /**
- * Số version `MAJOR` tối đa trong một `(project_id, version_type)` (DB_CONTEXT §6 quy tắc 7).
- * TODO(contracts): đổi sang `contracts.max_revisions_per_stage` khi có module contracts.
+ * Số version `MAJOR` tối đa mỗi giai đoạn khi dự án chưa có hợp đồng (dữ liệu dev). Có hợp đồng thì dùng
+ * `contracts.max_revisions_per_stage` (DB_CONTEXT §6 quy tắc 7).
  */
-export const MAX_MAJOR_REVISIONS_PER_STAGE = 3;
+export const DEFAULT_MAX_MAJOR_REVISIONS_PER_STAGE = 3;
+
+/**
+ * Khách duyệt bản RENDER_3D (Products), phát trong transaction duyệt bằng `emitAsync`: listener chạy cùng transaction,
+ * ném lỗi thì duyệt bị rollback (listener phải khai báo `suppressErrors: false`, và KHÔNG dùng `async: true` vì
+ * eventemitter2 khi đó gọi listener qua setImmediate, `emitAsync` không chờ, lỗi bị mất).
+ * Event chạy MỖI LẦN khách duyệt bản RENDER_3D, kể cả lần duyệt lại sau khi khách yêu cầu đổi báo giá
+ * (module quotations tạo báo giá `revision_no + 1`). Listener khác (vd sau này phát hành đợt RENDER_3D)
+ * phải chống làm lặp: đợt đã INVOICED / PAID thì bỏ qua.
+ */
+export const RENDER_APPROVED_EVENT = 'design.render-approved';
+
+export interface RenderApprovedEvent {
+  versionId: string;
+  projectId: string;
+  /** Người duyệt (customer). */
+  actorId: string;
+}
 
 /**
  * Chuyển trạng thái hợp lệ. `SUPERSEDED → APPROVED`: khách chọn duyệt một bản cũ (quy tắc 7).
- * `APPROVED` là trạng thái cuối.
+ * `APPROVED → REVISION_REQUESTED`: chỉ bản RENDER_3D, khi khách yêu cầu đổi báo giá (mở lại giai đoạn Products).
  */
 const DESIGN_VERSION_STATUS_TRANSITIONS: Readonly<
   Record<DesignVersionStatus, readonly DesignVersionStatus[]>
@@ -57,7 +74,7 @@ const DESIGN_VERSION_STATUS_TRANSITIONS: Readonly<
   SUBMITTED: ['REVISION_REQUESTED', 'APPROVED', 'SUPERSEDED'],
   REVISION_REQUESTED: ['APPROVED', 'SUPERSEDED'],
   SUPERSEDED: ['APPROVED'],
-  APPROVED: [],
+  APPROVED: ['REVISION_REQUESTED'],
 };
 
 /** Phần bản vẽ của một tầng (tường, cửa, phòng tự nhận…, đọc từ file DXF của tầng đó). */
@@ -402,6 +419,22 @@ export class DesignVersion {
   approve(at: Date): void {
     this.transitionTo('APPROVED');
     this.approvedAt = at;
+  }
+
+  /**
+   * APPROVED → REVISION_REQUESTED: khách yêu cầu đổi báo giá, Lead sửa tiếp giai đoạn Products. Chỉ bản RENDER_3D.
+   * @throws BusinessRuleError `INVALID_DESIGN_VERSION_STATUS_TRANSITION`
+   */
+  reopen(): void {
+    if (this.versionType !== 'RENDER_3D') {
+      throw new BusinessRuleError(
+        'INVALID_DESIGN_VERSION_STATUS_TRANSITION',
+        'Chỉ mở lại được bản RENDER_3D đã duyệt',
+        { versionType: this.versionType },
+      );
+    }
+    this.transitionTo('REVISION_REQUESTED');
+    this.approvedAt = null;
   }
 
   /** Bản mới hơn thay bản này (upload bản sửa, hoặc khách duyệt một bản cũ hơn). */

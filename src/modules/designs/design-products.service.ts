@@ -1,5 +1,6 @@
 import { Decimal } from 'decimal.js';
 import { Inject, Injectable } from '@nestjs/common';
+import { EventEmitter2 } from '@nestjs/event-emitter';
 import type { AuthUser } from '../../common/auth/auth-user.js';
 import {
   BusinessRuleError,
@@ -49,6 +50,8 @@ import {
   DesignVersion,
   type DesignVersionType,
   type FloorSceneChange,
+  RENDER_APPROVED_EVENT,
+  type RenderApprovedEvent,
   type RevisionType,
 } from './entities/design-version.entity.js';
 import {
@@ -131,6 +134,7 @@ export class DesignProductsService {
     private readonly projects: ProjectsService,
     private readonly products: ProductsService,
     private readonly uow: UnitOfWork,
+    private readonly events: EventEmitter2,
     @Inject(CLOCK) private readonly clock: Clock,
   ) {}
 
@@ -178,8 +182,13 @@ export class DesignProductsService {
         await this.projects.advanceDesignStage(project.id, 'PRODUCT_SELECTION');
       } else {
         // TODO(payments): ghi approved_version_id, đợt RENDER_3D → INVOICED (quy tắc 8).
-        // TODO(quotation): Core 5 tạo báo giá (quotations) từ bản đã duyệt này.
         await this.projects.advanceDesignStage(project.id, 'QUOTING');
+        // Module quotations tạo báo giá DRAFT trong cùng transaction (listener lỗi → rollback cả lần duyệt).
+        await this.events.emitAsync(RENDER_APPROVED_EVENT, {
+          versionId: target.id,
+          projectId: project.id,
+          actorId: actor.id,
+        } satisfies RenderApprovedEvent);
       }
     });
     return this.designs.getVersion(versionId, actor);
@@ -318,7 +327,11 @@ export class DesignProductsService {
           project.id,
           stageType,
         );
-        this.designs.assertCanAddRevision(stage, revisionType);
+        await this.designs.assertCanAddRevision(
+          project.id,
+          stage,
+          revisionType,
+        );
         if (stage.at(-1)?.id !== versionId) {
           throw new ConflictError(
             'VERSION_NOT_CURRENT',

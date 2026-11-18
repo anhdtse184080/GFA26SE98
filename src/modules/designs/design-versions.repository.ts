@@ -99,6 +99,17 @@ export class DesignVersionsRepository {
     });
   }
 
+  /** Lựa chọn sản phẩm của các món trong version, kèm sản phẩm + danh mục, theo thứ tự tạo (dựng báo giá). */
+  findSelectionsWithProducts(
+    designVersionId: string,
+  ): Promise<ProductSelection[]> {
+    return this.selections.find({
+      where: { designElement: { designVersionId } },
+      relations: { product: { category: true } },
+      order: { createdAt: 'ASC', id: 'ASC' },
+    });
+  }
+
   findElementById(id: string): Promise<DesignElement | null> {
     return this.elements.findOne({ where: { id } });
   }

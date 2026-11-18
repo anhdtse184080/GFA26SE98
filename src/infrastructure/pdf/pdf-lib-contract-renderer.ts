@@ -1,17 +1,10 @@
-import { readFile } from 'node:fs/promises';
-import { createRequire } from 'node:module';
 import fontkit from '@pdf-lib/fontkit';
 import { PDFDocument, type PDFFont, rgb } from 'pdf-lib';
 import type {
   ContractPdfRenderer,
   SignatureCertificateData,
 } from '../../common/ports/contract-pdf-renderer.js';
-
-const require = createRequire(import.meta.url);
-/** DejaVu Sans có đủ dấu tiếng Việt (font chuẩn của PDF chỉ có WinAnsi). */
-const FONT_PATH = require.resolve('dejavu-fonts-ttf/ttf/DejaVuSans.ttf');
-const BOLD_FONT_PATH =
-  require.resolve('dejavu-fonts-ttf/ttf/DejaVuSans-Bold.ttf');
+import { loadDejaVuFonts, wrapText } from './pdf-text.js';
 
 /** A4 (pt). */
 const PAGE_WIDTH = 595.28;
@@ -21,8 +14,6 @@ const LINE_GAP = 6;
 const VN_TIME_ZONE = 'Asia/Ho_Chi_Minh';
 
 export class PdfLibContractRenderer implements ContractPdfRenderer {
-  private fonts?: Promise<{ regular: Buffer; bold: Buffer }>;
-
   async isReadablePdf(pdf: Buffer): Promise<boolean> {
     try {
       // Mặc định pdf-lib ném EncryptedPDFError với file mã hóa (không ghép trang chứng nhận được).
@@ -39,7 +30,7 @@ export class PdfLibContractRenderer implements ContractPdfRenderer {
   ): Promise<Buffer> {
     const doc = await PDFDocument.load(pdf, { updateMetadata: false });
     doc.registerFontkit(fontkit);
-    const fonts = await this.loadFonts();
+    const fonts = await loadDejaVuFonts();
     // `subset`: chỉ nhúng glyph dùng tới, file đã ký không phình thêm cả font.
     const regular = await doc.embedFont(fonts.regular, { subset: true });
     const bold = await doc.embedFont(fonts.bold, { subset: true });
@@ -48,7 +39,7 @@ export class PdfLibContractRenderer implements ContractPdfRenderer {
     const maxWidth = PAGE_WIDTH - MARGIN * 2;
     let y = PAGE_HEIGHT - MARGIN;
     const write = (text: string, font: PDFFont, size: number) => {
-      for (const line of wrap(text, font, size, maxWidth)) {
+      for (const line of wrapText(text, font, size, maxWidth)) {
         y -= size;
         page.drawText(line, {
           x: MARGIN,
@@ -97,43 +88,4 @@ export class PdfLibContractRenderer implements ContractPdfRenderer {
 
     return Buffer.from(await doc.save());
   }
-
-  private loadFonts(): Promise<{ regular: Buffer; bold: Buffer }> {
-    this.fonts ??= Promise.all([
-      readFile(FONT_PATH),
-      readFile(BOLD_FONT_PATH),
-    ]).then(([regular, bold]) => ({ regular, bold }));
-    return this.fonts;
-  }
-}
-
-/** Ngắt dòng theo từ; từ dài hơn một dòng (vd mã hash) thì cắt theo ký tự. */
-function wrap(
-  text: string,
-  font: PDFFont,
-  size: number,
-  maxWidth: number,
-): string[] {
-  const fits = (s: string) => font.widthOfTextAtSize(s, size) <= maxWidth;
-  const lines: string[] = [];
-  let line = '';
-  for (const word of text.split(' ')) {
-    const candidate = line ? `${line} ${word}` : word;
-    if (fits(candidate)) {
-      line = candidate;
-      continue;
-    }
-    if (line) lines.push(line);
-    line = '';
-    let rest = word;
-    while (!fits(rest)) {
-      let cut = rest.length - 1;
-      while (cut > 1 && !fits(rest.slice(0, cut))) cut--;
-      lines.push(rest.slice(0, cut));
-      rest = rest.slice(cut);
-    }
-    line = rest;
-  }
-  if (line) lines.push(line);
-  return lines;
 }

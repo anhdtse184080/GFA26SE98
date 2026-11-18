@@ -400,6 +400,13 @@ export class ProjectsService {
     await this.projects.save(project);
   }
 
+  /** QUOTING → PRODUCT_SELECTION khi khách yêu cầu đổi báo giá (gọi trong transaction của module quotations). */
+  async reopenProductSelection(id: string): Promise<void> {
+    const project = await this.getProjectOrThrow(id);
+    project.reopenProductSelection();
+    await this.projects.save(project);
+  }
+
   // ---------- Private ----------
 
   /** Không kiểm tra quyền: chỉ dùng cho thao tác hệ thống (webhook thanh toán, email). @throws NotFoundError `PROJECT_NOT_FOUND` */

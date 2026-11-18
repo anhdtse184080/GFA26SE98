@@ -2,6 +2,7 @@ import { Module } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { ApartmentsModule } from '../apartments/apartments.module.js';
 import { CatalogModule } from '../catalog/catalog.module.js';
+import { ContractsModule } from '../contracts/contracts.module.js';
 import { ProductsModule } from '../products/products.module.js';
 import { ProjectsModule } from '../projects/projects.module.js';
 import { CommentsRepository } from './comments.repository.js';
@@ -26,7 +27,8 @@ import { RoomEditDraftsRepository } from './room-edit-drafts.repository.js';
 /**
  * `design_versions`, `design_elements`, `design_assets`, `revision_requests`, `comments`.
  * Phụ thuộc `projects` (quyền xem dự án), `apartments` (tầng của căn nhà), `catalog` + `products`
- * (gán danh mục cho món theo tên block).
+ * (gán danh mục cho món theo tên block), `contracts` (giới hạn sửa Major theo hợp đồng).
+ * Duyệt bản RENDER_3D phát event `design.render-approved` (module quotations nghe, cùng transaction).
  */
 @Module({
   imports: [
@@ -43,6 +45,7 @@ import { RoomEditDraftsRepository } from './room-edit-drafts.repository.js';
     ApartmentsModule,
     CatalogModule,
     ProductsModule,
+    ContractsModule,
   ],
   controllers: [DesignsController],
   providers: [

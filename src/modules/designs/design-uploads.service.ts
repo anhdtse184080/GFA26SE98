@@ -167,7 +167,8 @@ export class DesignUploadsService {
     const floors = await this.designs.apartmentFloors(project);
     const pairs = this.pairFilesWithFloors(input.floors, received, floors);
     // kiểm tra sớm để không lưu file vô ích; kiểm lại trong transaction (đã khóa các version của giai đoạn)
-    this.designs.assertCanAddRevision(
+    await this.designs.assertCanAddRevision(
+      project.id,
       await this.versions.findByStage(project.id, versionType),
       input.revisionType,
     );
@@ -353,7 +354,11 @@ export class DesignUploadsService {
       project.id,
       versionType,
     );
-    this.designs.assertCanAddRevision(stage, input.revisionType);
+    await this.designs.assertCanAddRevision(
+      project.id,
+      stage,
+      input.revisionType,
+    );
     const apartmentId = project.requireApartmentId();
     const created = await this.apartments.createFloors(
       apartmentId,

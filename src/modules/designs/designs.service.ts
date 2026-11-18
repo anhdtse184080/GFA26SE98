@@ -1,4 +1,4 @@
-import { Inject, Injectable } from '@nestjs/common';
+import { Inject, Injectable, Logger } from '@nestjs/common';
 import type { AuthUser } from '../../common/auth/auth-user.js';
 import {
   BusinessRuleError,
@@ -14,6 +14,9 @@ import {
 import { UnitOfWork } from '../../database/unit-of-work.js';
 import { ApartmentsService } from '../apartments/apartments.service.js';
 import type { Floor } from '../apartments/entities/floor.entity.js';
+import type { CostCategory } from '../catalog/entities/product-category.entity.js';
+import { ContractsService } from '../contracts/contracts.service.js';
+import type { ProductUnit } from '../products/entities/product.entity.js';
 import type { Project } from '../projects/entities/project.entity.js';
 import { ProjectsService } from '../projects/projects.service.js';
 import {
@@ -25,7 +28,7 @@ import { DesignElement } from './entities/design-element.entity.js';
 import {
   DesignVersion,
   type DesignVersionType,
-  MAX_MAJOR_REVISIONS_PER_STAGE,
+  DEFAULT_MAX_MAJOR_REVISIONS_PER_STAGE,
   type RevisionType,
 } from './entities/design-version.entity.js';
 import {
@@ -71,6 +74,21 @@ export interface VersionDetail {
   unchosenCount: number | null;
 }
 
+/** Một món đã chọn sản phẩm, đủ để dựng dòng báo giá (snapshot). */
+export interface QuotableSelection {
+  selectionId: string;
+  productId: string;
+  productName: string;
+  supplierId: string;
+  unit: ProductUnit;
+  /** NUMERIC(12,2) dạng string. */
+  quantity: string;
+  /** Giá lúc chọn (quy tắc 9), NUMERIC(15,2) dạng string. */
+  unitPriceSnapshot: string;
+  /** Nhóm dự toán của danh mục sản phẩm; danh mục chưa gán nhóm → `null`. */
+  costCategory: CostCategory | null;
+}
+
 export interface DesignFile {
   data: Buffer;
   contentType: string;
@@ -87,10 +105,13 @@ export interface DesignFile {
  */
 @Injectable()
 export class DesignsService {
+  private readonly logger = new Logger(DesignsService.name);
+
   constructor(
     private readonly versions: DesignVersionsRepository,
     private readonly revisions: RevisionRequestsRepository,
     private readonly projects: ProjectsService,
+    private readonly contracts: ContractsService,
     private readonly apartments: ApartmentsService,
     private readonly uow: UnitOfWork,
     @Inject(FILE_STORAGE) private readonly storage: FileStorage,
@@ -109,7 +130,7 @@ export class DesignsService {
     return {
       versions,
       labels: DesignVersion.labelsOf(versions),
-      revisionLimit: this.revisionLimitOf(versions),
+      revisionLimit: await this.revisionLimitOf(project.id, versions),
       floors: project.apartmentId
         ? await this.apartments.getFloors(project.apartmentId)
         : [],
@@ -230,6 +251,63 @@ export class DesignsService {
     });
   }
 
+  // ---------- Dùng cho module quotations (không kiểm tra quyền, chạy trong transaction của bên gọi) ----------
+
+  /** Món đã chọn sản phẩm của version: dữ liệu để chụp thành dòng báo giá. */
+  async findQuotableSelections(
+    versionId: string,
+  ): Promise<QuotableSelection[]> {
+    const selections =
+      await this.versions.findSelectionsWithProducts(versionId);
+    return selections.map((s) => {
+      const product = s.product!;
+      return {
+        selectionId: s.id,
+        productId: product.id,
+        productName: product.name,
+        supplierId: product.supplierId,
+        unit: product.unit,
+        quantity: s.quantity,
+        unitPriceSnapshot: s.unitPriceSnapshot,
+        costCategory: product.category?.costCategory ?? null,
+      };
+    });
+  }
+
+  /**
+   * Khách yêu cầu đổi báo giá: bản RENDER_3D đã duyệt → REVISION_REQUESTED, ghi `revision_requests` (lý do, OPEN)
+   * để Lead sửa tiếp giai đoạn Products như một vòng sửa thường.
+   * TODO(reopen-old-version): khách hết lượt sửa, chọn duyệt một bản cũ (các bản sau SUPERSEDED) rồi yêu cầu đổi báo giá
+   * → bản được mở lại không phải bản mới nhất, Lead không sửa tiếp được (sửa trên web bám `stage.at(-1)`). Khi làm:
+   * theo quy tắc 6, tạo version mới chép từ bản cũ đó (như khôi phục bản cũ) rồi Lead sửa tiếp trên version mới.
+   * @throws NotFoundError `DESIGN_VERSION_NOT_FOUND`
+   * @throws BusinessRuleError `INVALID_DESIGN_VERSION_STATUS_TRANSITION`
+   */
+  async reopenApprovedRender(
+    versionId: string,
+    reason: string,
+    actorId: string,
+  ): Promise<void> {
+    const version = await this.getVersionOrThrow(versionId);
+    const stage = await this.versions.findByStageForUpdate(
+      version.projectId,
+      version.versionType,
+    );
+    const target = stage.find((v) => v.id === versionId) ?? version;
+    target.reopen();
+    await this.versions.saveStatuses([target]);
+    await this.revisions.save(
+      Object.assign(new RevisionRequest(), {
+        designVersionId: target.id,
+        requestedById: actorId,
+        content: reason,
+        status: 'OPEN',
+        resolvedInVersionId: null,
+        resolvedAt: null,
+      } satisfies Partial<RevisionRequest>),
+    );
+  }
+
   // ---------- Dùng chung với DesignCommentsService, DesignProductsService ----------
 
   /**
@@ -287,10 +365,11 @@ export class DesignsService {
    * @throws BusinessRuleError `STAGE_ALREADY_APPROVED` | `REVISION_TYPE_NOT_ALLOWED` | `REVISION_TYPE_REQUIRED`
    *   | `REVISION_LIMIT_REACHED`
    */
-  assertCanAddRevision(
+  async assertCanAddRevision(
+    projectId: string,
     stage: readonly DesignVersion[],
     revisionType: RevisionType | null,
-  ): void {
+  ): Promise<void> {
     this.assertStageOpen(stage);
     if (stage.length === 0 && revisionType !== null) {
       throw new BusinessRuleError(
@@ -305,7 +384,7 @@ export class DesignsService {
         'Bản sửa phải chọn MINOR hoặc MAJOR',
       );
     }
-    const limit = this.revisionLimitOf(stage);
+    const limit = await this.revisionLimitOf(projectId, stage);
     if (revisionType === 'MAJOR' && limit.remaining === 0) {
       throw new BusinessRuleError(
         'REVISION_LIMIT_REACHED',
@@ -442,8 +521,19 @@ export class DesignsService {
       .sort((a, b) => a.floor.level - b.floor.level);
   }
 
-  private revisionLimitOf(stage: readonly DesignVersion[]): RevisionLimit {
-    const limit = MAX_MAJOR_REVISIONS_PER_STAGE;
+  /** Quy tắc 7: `contracts.max_revisions_per_stage`; dự án chưa có hợp đồng (dữ liệu dev) → 3 + log cảnh báo. */
+  private async revisionLimitOf(
+    projectId: string,
+    stage: readonly DesignVersion[],
+  ): Promise<RevisionLimit> {
+    const terms = await this.contracts.findTermsByProject(projectId);
+    if (!terms) {
+      this.logger.warn(
+        `Dự án ${projectId} chưa có hợp đồng: giới hạn sửa Major tạm dùng ${DEFAULT_MAX_MAJOR_REVISIONS_PER_STAGE}`,
+      );
+    }
+    const limit =
+      terms?.maxRevisionsPerStage ?? DEFAULT_MAX_MAJOR_REVISIONS_PER_STAGE;
     const used = DesignVersion.countMajor(stage);
     return { limit, used, remaining: Math.max(0, limit - used) };
   }

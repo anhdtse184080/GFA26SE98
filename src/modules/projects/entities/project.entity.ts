@@ -39,7 +39,8 @@ const PROJECT_STATUS_TRANSITIONS: Readonly<
   REQUIREMENT_ANALYSIS: ['IN_DESIGN', 'CANCELLED'],
   IN_DESIGN: ['PRODUCT_SELECTION', 'CANCELLED'],
   PRODUCT_SELECTION: ['QUOTING', 'CANCELLED'],
-  QUOTING: ['COMPLETED', 'CANCELLED'],
+  // QUOTING → PRODUCT_SELECTION: khách yêu cầu đổi báo giá, Lead đổi mẫu rồi khách duyệt lại.
+  QUOTING: ['PRODUCT_SELECTION', 'COMPLETED', 'CANCELLED'],
   COMPLETED: [],
   CANCELLED: [],
 };
@@ -286,6 +287,11 @@ export class Project {
   /** PRODUCT_SELECTION → QUOTING (khách duyệt sản phẩm, sang Core 5). */
   startQuoting(): void {
     this.transitionTo('QUOTING');
+  }
+
+  /** QUOTING → PRODUCT_SELECTION (khách yêu cầu đổi báo giá). */
+  reopenProductSelection(): void {
+    this.transitionTo('PRODUCT_SELECTION');
   }
 
   private transitionTo(next: ProjectStatus): void {

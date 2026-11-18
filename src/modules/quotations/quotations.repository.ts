@@ -1,0 +1,102 @@
+import { Injectable } from '@nestjs/common';
+import { TransactionContext } from '../../database/transaction-context.js';
+import { QuotationItem } from './entities/quotation-item.entity.js';
+import {
+  Quotation,
+  type QuotationStatus,
+} from './entities/quotation.entity.js';
+
+/** `quotations` + `quotation_items` (dòng luôn ghi cùng báo giá). */
+@Injectable()
+export class QuotationsRepository {
+  constructor(private readonly tx: TransactionContext) {}
+
+  private get repo() {
+    return this.tx.manager.getRepository(Quotation);
+  }
+
+  private get items() {
+    return this.tx.manager.getRepository(QuotationItem);
+  }
+
+  /** Kèm `designVersion` (để biết dự án). */
+  findById(id: string): Promise<Quotation | null> {
+    return this.repo.findOne({
+      where: { id },
+      relations: { designVersion: true },
+    });
+  }
+
+  /** Khóa dòng báo giá (`FOR UPDATE`) đến hết transaction. */
+  findByIdForUpdate(id: string): Promise<Quotation | null> {
+    return this.repo.findOne({
+      where: { id },
+      lock: { mode: 'pessimistic_write' },
+    });
+  }
+
+  /** Dòng báo giá, kèm nhà cung cấp; xếp theo nhóm rồi tên. */
+  findItems(quotationId: string): Promise<QuotationItem[]> {
+    return this.items.find({
+      where: { quotationId },
+      relations: { supplier: true },
+      order: { costCategory: 'ASC', productNameSnapshot: 'ASC', id: 'ASC' },
+    });
+  }
+
+  /** Báo giá của dự án (qua `design_versions.project_id`), `revision_no` giảm dần, bỏ các trạng thái `excludeStatuses`. */
+  listByProject(
+    projectId: string,
+    excludeStatuses: readonly QuotationStatus[] = [],
+  ): Promise<Quotation[]> {
+    const qb = this.repo
+      .createQueryBuilder('q')
+      .innerJoin('q.designVersion', 'v')
+      .where('v.project_id = :projectId', { projectId })
+      .orderBy('q.revision_no', 'DESC');
+    if (excludeStatuses.length > 0) {
+      qb.andWhere('q.status NOT IN (:...excluded)', {
+        excluded: excludeStatuses,
+      });
+    }
+    return qb.getMany();
+  }
+
+  /** `revision_no` lớn nhất của dự án; chưa có báo giá → 0. */
+  async maxRevisionNoByProject(projectId: string): Promise<number> {
+    const row = await this.repo
+      .createQueryBuilder('q')
+      .innerJoin('q.designVersion', 'v')
+      .where('v.project_id = :projectId', { projectId })
+      .select('MAX(q.revision_no)', 'max')
+      .getRawOne<{ max: number | null }>();
+    return Number(row?.max ?? 0);
+  }
+
+  async existsAcceptedByProject(projectId: string): Promise<boolean> {
+    const count = await this.repo
+      .createQueryBuilder('q')
+      .innerJoin('q.designVersion', 'v')
+      .where('v.project_id = :projectId', { projectId })
+      .andWhere("q.status = 'ACCEPTED'")
+      .getCount();
+    return count > 0;
+  }
+
+  /** Tạo báo giá kèm dòng. */
+  create(quotation: Quotation): Promise<Quotation> {
+    return this.repo.save(quotation);
+  }
+
+  /** Chỉ ghi trạng thái, hạn hiệu lực, thời điểm chấp nhận. */
+  async saveState(quotation: Quotation): Promise<void> {
+    await this.repo.update(
+      { id: quotation.id },
+      {
+        status: quotation.status,
+        validUntil: quotation.validUntil,
+        acceptedAt: quotation.acceptedAt,
+      },
+    );
+  }
+}

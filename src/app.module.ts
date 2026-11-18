@@ -1,4 +1,5 @@
 import { Module } from '@nestjs/common';
+import { EventEmitterModule } from '@nestjs/event-emitter';
 import { CommonModule } from './common/common.module.js';
 import { AppConfigModule } from './config/config.module.js';
 import { DatabaseModule } from './database/database.module.js';
@@ -11,6 +12,7 @@ import { DesignsModule } from './modules/designs/designs.module.js';
 import { PaymentsModule } from './modules/payments/payments.module.js';
 import { ProductsModule } from './modules/products/products.module.js';
 import { ProjectsModule } from './modules/projects/projects.module.js';
+import { QuotationsModule } from './modules/quotations/quotations.module.js';
 import { SiteSurveysModule } from './modules/site-surveys/site-surveys.module.js';
 import { UsersModule } from './modules/users/users.module.js';
 
@@ -18,6 +20,7 @@ import { UsersModule } from './modules/users/users.module.js';
   imports: [
     AppConfigModule,
     CommonModule,
+    EventEmitterModule.forRoot(),
     DatabaseModule,
     AuthModule,
     UsersModule,
@@ -30,6 +33,7 @@ import { UsersModule } from './modules/users/users.module.js';
     ContractsModule,
     PaymentsModule,
     DesignsModule,
+    QuotationsModule,
   ],
 })
 export class AppModule {}

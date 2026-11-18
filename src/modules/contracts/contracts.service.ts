@@ -63,6 +63,13 @@ export interface MilestoneContext {
   project: Project;
 }
 
+/** Điều khoản hợp đồng module khác cần (designs: giới hạn sửa; quotations: phí thiết kế). */
+export interface ContractTerms {
+  /** NUMERIC(15,2) dạng string. */
+  totalDesignFee: string;
+  maxRevisionsPerStage: number;
+}
+
 /** File tải về: nội dung + metadata để controller dựng response. */
 export interface ContractFile {
   data: Buffer;
@@ -119,6 +126,19 @@ export class ContractsService {
       throw this.contractNotFound({ projectId });
     }
     return contract;
+  }
+
+  /**
+   * Điều khoản dùng cho nghiệp vụ khác (giới hạn sửa, phí thiết kế trong báo giá), không kiểm tra quyền.
+   * Dự án chưa có hợp đồng hoặc hợp đồng đã hủy → `null`.
+   */
+  async findTermsByProject(projectId: string): Promise<ContractTerms | null> {
+    const contract = await this.contracts.findByProjectId(projectId);
+    if (!contract || contract.status === 'CANCELLED') return null;
+    return {
+      totalDesignFee: contract.totalDesignFee,
+      maxRevisionsPerStage: contract.maxRevisionsPerStage,
+    };
   }
 
   /** @throws NotFoundError `CONTRACT_NOT_FOUND` */
