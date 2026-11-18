@@ -16,6 +16,7 @@ import {
   FILE_STORAGE,
   type FileStorage,
 } from '../../common/ports/file-storage.js';
+import { isGlb } from '../../common/upload/glb.js';
 import { detectImageType } from '../../common/upload/image-type.js';
 import type { UploadedFileData } from '../../common/upload/single-file-upload.js';
 import { UnitOfWork } from '../../database/unit-of-work.js';
@@ -74,11 +75,6 @@ const CONTENT_TYPES: Readonly<Record<string, string>> = {
   webp: 'image/webp',
   glb: 'model/gltf-binary',
 };
-
-/** Header glTF binary: magic `glTF`, version (uint32 LE) = 2, length (uint32 LE) = kích thước file. */
-const GLB_MAGIC = Buffer.from('glTF', 'ascii');
-const GLB_HEADER_BYTES = 12;
-const GLB_VERSION = 2;
 
 /** Dùng cả ở interceptor upload (multer chặn file vượt giới hạn). */
 export function invalidImageFile(
@@ -266,7 +262,7 @@ export class ProductsService {
     actor: AuthUser,
     file: UploadedFileData,
   ): Promise<Product> {
-    if (!this.isGlb(file.buffer)) throw invalidModelFile();
+    if (!isGlb(file.buffer, MAX_MODEL_3D_BYTES)) throw invalidModelFile();
     return this.replaceProductFile(id, actor, {
       key: `products/${id}/model-3d-${this.clock.now().getTime()}.glb`,
       data: file.buffer,
@@ -414,17 +410,6 @@ export class ProductsService {
   private detectImageExtension(data: Buffer): string | null {
     if (data.length > MAX_THUMBNAIL_BYTES) return null;
     return detectImageType(data)?.ext ?? null;
-  }
-
-  /** Header glTF binary v2 hợp lệ, `length` khai báo khớp kích thước file, ≤ 25 MB. */
-  private isGlb(data: Buffer): boolean {
-    return (
-      data.length >= GLB_HEADER_BYTES &&
-      data.length <= MAX_MODEL_3D_BYTES &&
-      data.subarray(0, GLB_MAGIC.length).equals(GLB_MAGIC) &&
-      data.readUInt32LE(4) === GLB_VERSION &&
-      data.readUInt32LE(8) === data.length
-    );
   }
 
   private async getProductOrThrow(id: string): Promise<Product> {

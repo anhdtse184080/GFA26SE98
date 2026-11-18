@@ -59,7 +59,11 @@ export class ProductCategory {
   @Column({ name: 'is_active', type: 'boolean', default: true })
   isActive: boolean;
 
-  /** Model minh họa (.glb) dùng khi món chưa có sản phẩm thật; đường dẫn tĩnh, không phải khóa FileStorage. */
+  /**
+   * Model mẫu (.glb) dùng khi món chưa có sản phẩm thật: **khóa FileStorage** (`catalog/categories/<id>/<uuid>.glb`,
+   * Admin upload, tải qua `GET /product-categories/:id/model-3d`). Dữ liệu seed cũ có thể là đường dẫn tĩnh tạm
+   * `/models/placeholders/ph-*.glb` (frontend tự phục vụ). Không trả cột này ra API: dùng `modelUrl()`.
+   */
   @Column({
     name: 'default_model_url',
     type: 'varchar',
@@ -88,6 +92,41 @@ export class ProductCategory {
     this.parentId = parentId;
     this.parent = undefined;
   }
+
+  /** Đường dẫn tĩnh tạm của seed (`/models/...`), không phải khóa FileStorage. */
+  isPlaceholderModel(): boolean {
+    return (
+      this.defaultModelUrl !== null &&
+      this.defaultModelUrl.startsWith(PLACEHOLDER_MODEL_PREFIX)
+    );
+  }
+
+  /** Khóa FileStorage của model mẫu; chưa có hoặc đang là đường dẫn tạm → `null`. */
+  storedModelKey(): string | null {
+    return this.defaultModelUrl && !this.isPlaceholderModel()
+      ? this.defaultModelUrl
+      : null;
+  }
+
+  /** Gắn / gỡ (`null`) model mẫu, trả giá trị cũ (bên gọi xóa file cũ sau khi commit). */
+  replaceDefaultModel(key: string | null): string | null {
+    const previous = this.defaultModelUrl;
+    this.defaultModelUrl = key;
+    return previous;
+  }
+
+  /** Đường dẫn trả cho client: API tải model (khóa FileStorage), đường dẫn tĩnh tạm giữ nguyên, hoặc `null`. */
+  modelUrl(): string | null {
+    if (this.storedModelKey()) return categoryModelPath(this.id);
+    return this.defaultModelUrl;
+  }
+}
+
+export const PLACEHOLDER_MODEL_PREFIX = '/models/';
+
+/** API tải model mẫu của danh mục. */
+export function categoryModelPath(categoryId: string): string {
+  return `/product-categories/${categoryId}/model-3d`;
 }
 
 export type ProductCategoryPatch = Partial<

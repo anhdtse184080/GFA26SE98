@@ -263,7 +263,10 @@ export class DesignElementResponseDto {
   elementType: DesignElementType;
   /** null = chưa gán được danh mục */
   category: CategoryRefDto | null;
-  /** Model minh họa của danh mục, dùng khi món chưa chọn sản phẩm thật */
+  /**
+   * Model mẫu của danh mục, dùng khi món chưa chọn sản phẩm thật: `/product-categories/:id/model-3d` (cần token)
+   * hoặc đường dẫn tĩnh tạm `/models/placeholders/...`; null = hình hộp
+   */
   defaultModelUrl: string | null;
   /** Tâm món trên mặt bằng (mét), góc xoay (độ) */
   position: ElementPosition | null;
@@ -293,7 +296,7 @@ export class DesignElementResponseDto {
       category: category
         ? { id: category.id, code: category.code, name: category.name }
         : null,
-      defaultModelUrl: category?.defaultModelUrl ?? null,
+      defaultModelUrl: category?.modelUrl() ?? null,
       position: element.position,
       widthMm: element.widthMm,
       depthMm: element.depthMm,

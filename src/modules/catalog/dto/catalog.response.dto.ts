@@ -10,7 +10,12 @@ export class CategoryResponseDto {
   code: string;
   name: string;
   isActive: boolean;
-  /** Model minh họa (.glb) khi món chưa có sản phẩm thật */
+  /** Danh mục có model mẫu (file upload hoặc đường dẫn tạm của seed) */
+  hasDefaultModel: boolean;
+  /**
+   * Nơi tải model mẫu khi món chưa có sản phẩm thật: `/product-categories/:id/model-3d` (file Admin upload, cần token)
+   * hoặc đường dẫn tĩnh tạm `/models/placeholders/...` (frontend tự phục vụ); null = chưa có
+   */
   defaultModelUrl: string | null;
   costCategory: CostCategory | null;
 
@@ -21,7 +26,8 @@ export class CategoryResponseDto {
       code: category.code,
       name: category.name,
       isActive: category.isActive,
-      defaultModelUrl: category.defaultModelUrl,
+      hasDefaultModel: category.defaultModelUrl !== null,
+      defaultModelUrl: category.modelUrl(),
       costCategory: category.costCategory,
     });
   }

@@ -23,6 +23,13 @@ import {
   type CostCategory,
 } from '../entities/product-category.entity.js';
 
+/** Đường dẫn tĩnh tạm của seed (field cũ `defaultModelUrl`), vd `/models/placeholders/ph-kitchen-base.glb`. */
+const PLACEHOLDER_MODEL_PATTERN =
+  /^\/models\/placeholders\/ph-[a-z0-9]+(?:-[a-z0-9]+)*\.glb$/;
+/** PATCH còn nhận đường dẫn API model của chính danh mục (form cũ gửi lại giá trị đọc được); service kiểm id. */
+const LEGACY_MODEL_PATTERN =
+  /^(?:\/models\/placeholders\/ph-[a-z0-9]+(?:-[a-z0-9]+)*\.glb|\/product-categories\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\/model-3d)$/;
+
 /** `code` + `-NNNN` (block_code của sản phẩm) phải vừa `products.block_code` VARCHAR(50). */
 const CATEGORY_CODE_MAX_LENGTH = 44;
 
@@ -69,15 +76,17 @@ export class CreateCategoryDto {
   isActive?: boolean;
 
   /**
-   * Model minh họa (.glb) khi món chưa có sản phẩm thật
+   * @deprecated Chỉ nhận đường dẫn tạm `/models/placeholders/ph-<tên>.glb`. Upload model qua
+   * `PUT /admin/product-categories/:id/model-3d`; bỏ field này khi frontend chuyển sang 2 bước.
    * @example /models/placeholders/ph-sofa.glb
    */
   @IsOptional()
   @Transform(trim)
   @IsString()
-  @IsNotEmpty()
-  @MaxLength(500)
-  defaultModelUrl?: string;
+  @Matches(PLACEHOLDER_MODEL_PATTERN, {
+    message: 'defaultModelUrl chỉ nhận /models/placeholders/ph-<tên>.glb',
+  })
+  defaultModelUrl?: string | null;
 
   /** Nhóm dự toán */
   @IsOptional()
@@ -105,11 +114,17 @@ export class UpdateCategoryDto {
   @IsBoolean()
   isActive?: boolean;
 
+  /**
+   * @deprecated Chỉ nhận `null`, `/models/placeholders/ph-<tên>.glb` hoặc đường dẫn API model của chính danh mục
+   * (bỏ qua). Danh mục đã có model upload thì field bị bỏ qua: gỡ model qua `DELETE .../model-3d`.
+   */
   @IsOptional()
   @Transform(trim)
   @IsString()
-  @IsNotEmpty()
-  @MaxLength(500)
+  @Matches(LEGACY_MODEL_PATTERN, {
+    message:
+      'defaultModelUrl chỉ nhận null, /models/placeholders/ph-<tên>.glb hoặc /product-categories/<id>/model-3d',
+  })
   defaultModelUrl?: string | null;
 
   @IsOptional()

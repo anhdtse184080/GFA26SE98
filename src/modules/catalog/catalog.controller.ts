@@ -1,16 +1,35 @@
 import {
   Body,
   Controller,
+  Delete,
   Get,
+  Headers,
+  HttpCode,
+  HttpStatus,
   Param,
   ParseUUIDPipe,
   Patch,
   Post,
+  Put,
   Query,
+  Res,
+  StreamableFile,
+  UploadedFile,
+  UseInterceptors,
 } from '@nestjs/common';
-import { ApiTags } from '@nestjs/swagger';
+import { ApiBody, ApiConsumes, ApiProduces, ApiTags } from '@nestjs/swagger';
+import type { Response } from 'express';
 import { Roles } from '../../common/auth/decorators.js';
-import { CatalogService } from './catalog.service.js';
+import {
+  requiredFile,
+  SingleFileUpload,
+  type UploadedFileData,
+} from '../../common/upload/single-file-upload.js';
+import {
+  CatalogService,
+  invalidCategoryModelFile,
+  MAX_CATEGORY_MODEL_BYTES,
+} from './catalog.service.js';
 import {
   AdminListCategoriesQueryDto,
   CreateCategoryDto,
@@ -21,9 +40,19 @@ import {
   CategoryResponseDto,
 } from './dto/catalog.response.dto.js';
 
+const FILE_BODY: Parameters<typeof ApiBody>[0] = {
+  schema: {
+    type: 'object',
+    required: ['file'],
+    properties: { file: { type: 'string', format: 'binary' } },
+  },
+};
+
 /**
  * Danh mục sản phẩm dùng chung: `/product-categories` (Supplier/Designer/Staff xem để chọn),
- * `/admin/product-categories` (Admin tạo/sửa/ẩn). Không có DELETE: danh mục ẩn bằng `isActive`.
+ * `/admin/product-categories` (Admin tạo/sửa/ẩn). Không có DELETE danh mục: ẩn bằng `isActive`.
+ * Model mẫu (.glb): Admin upload / gỡ ở `/admin/product-categories/:id/model-3d`, mọi người đã đăng nhập tải
+ * ở `/product-categories/:id/model-3d`.
  */
 @ApiTags('catalog')
 @Controller()
@@ -36,6 +65,32 @@ export class CatalogController {
   async listActive(): Promise<CategoryResponseDto[]> {
     const categories = await this.catalog.listActiveCategories();
     return categories.map((c) => CategoryResponseDto.from(c));
+  }
+
+  /**
+   * Model mẫu (.glb) của danh mục (mọi người đã đăng nhập, kể cả khách xem 3D). Có `ETag`; `If-None-Match` khớp → 304.
+   * Chưa upload / đang dùng đường dẫn tạm `/models/...` → 404 CATEGORY_MODEL_NOT_FOUND.
+   */
+  @Roles('CUSTOMER', 'DESIGNER', 'STAFF', 'SUPPLIER', 'ADMIN')
+  @Get('product-categories/:id/model-3d')
+  @ApiProduces('model/gltf-binary')
+  async downloadModel3d(
+    @Param('id', new ParseUUIDPipe()) id: string,
+    @Headers('if-none-match') ifNoneMatch: string | undefined,
+    @Res({ passthrough: true }) res: Response,
+  ): Promise<StreamableFile | undefined> {
+    const file = await this.catalog.downloadDefaultModel(id, ifNoneMatch);
+    res.setHeader('ETag', file.etag);
+    res.setHeader('Cache-Control', 'private, no-cache');
+    if (!file.data) {
+      res.status(HttpStatus.NOT_MODIFIED);
+      return undefined;
+    }
+    return new StreamableFile(file.data, {
+      type: file.contentType,
+      length: file.data.length,
+      disposition: `inline; filename="${file.fileName}"`,
+    });
   }
 
   // ---------- Admin ----------
@@ -91,5 +146,37 @@ export class CatalogController {
       costCategory: dto.costCategory,
     });
     return CategoryResponseDto.from(category);
+  }
+
+  /**
+   * Upload / thay model mẫu (multipart field `file`): glTF binary `.glb` ≤ 50 MB; file cũ bị xóa sau khi lưu xong.
+   * Sai định dạng / quá lớn → 422 INVALID_MODEL_FILE.
+   */
+  @Roles('ADMIN')
+  @Put('admin/product-categories/:id/model-3d')
+  @UseInterceptors(
+    SingleFileUpload('file', MAX_CATEGORY_MODEL_BYTES, () =>
+      invalidCategoryModelFile(),
+    ),
+  )
+  @ApiConsumes('multipart/form-data')
+  @ApiBody(FILE_BODY)
+  async uploadModel3d(
+    @Param('id', new ParseUUIDPipe()) id: string,
+    @UploadedFile(requiredFile()) file: UploadedFileData,
+  ): Promise<CategoryResponseDto> {
+    return CategoryResponseDto.from(
+      await this.catalog.uploadDefaultModel(id, file),
+    );
+  }
+
+  /** Gỡ model mẫu (xóa file); món chưa chọn sản phẩm thì phía 3D dùng hình hộp. */
+  @Roles('ADMIN')
+  @Delete('admin/product-categories/:id/model-3d')
+  @HttpCode(HttpStatus.NO_CONTENT)
+  async removeModel3d(
+    @Param('id', new ParseUUIDPipe()) id: string,
+  ): Promise<void> {
+    await this.catalog.removeDefaultModel(id);
   }
 }
