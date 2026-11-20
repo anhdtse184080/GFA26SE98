@@ -26,6 +26,10 @@ import {
   Floor,
 } from '../apartments/entities/floor.entity.js';
 import { CatalogService } from '../catalog/catalog.service.js';
+import {
+  ContractsService,
+  type StageReview,
+} from '../contracts/contracts.service.js';
 import { ProductsService } from '../products/products.service.js';
 import type { Project } from '../projects/entities/project.entity.js';
 import { ProjectsService } from '../projects/projects.service.js';
@@ -40,6 +44,7 @@ import {
   copyElement,
   DesignsService,
   selectionData,
+  stageMilestoneOf,
   type VersionDetail,
 } from './designs.service.js';
 import {
@@ -134,6 +139,7 @@ export class DesignUploadsService {
     private readonly projects: ProjectsService,
     private readonly catalog: CatalogService,
     private readonly products: ProductsService,
+    private readonly contracts: ContractsService,
     private readonly uow: UnitOfWork,
     @Inject(CLOCK) private readonly clock: Clock,
     @Inject(FILE_STORAGE) private readonly storage: FileStorage,
@@ -198,13 +204,13 @@ export class DesignUploadsService {
     }
 
     const saved: string[] = [];
-    let id: string;
+    let created: { id: string; review: StageReview | null };
     try {
       for (const d of drawings) {
         await this.storage.save(d.key, d.file.buffer, DXF_CONTENT_TYPE);
         saved.push(d.key);
       }
-      id = await this.uow.run(() =>
+      created = await this.uow.run(() =>
         this.createUploadVersion(
           project,
           versionType,
@@ -218,7 +224,12 @@ export class DesignUploadsService {
       for (const key of saved) await this.deleteFileQuietly(key);
       throw error;
     }
-    return this.designs.getVersion(id, actor);
+    await this.contracts.notifyStageReview(
+      project,
+      created.review,
+      input.title,
+    );
+    return this.designs.getVersion(created.id, actor);
   }
 
   // ---------- Private ----------
@@ -365,7 +376,10 @@ export class DesignUploadsService {
     });
   }
 
-  /** Phần chạy trong transaction của `uploadLayout`; trả id version mới. */
+  /**
+   * Phần chạy trong transaction của `uploadLayout`: trả id version mới và hạn duyệt vừa ghi cho đợt của giai đoạn
+   * (quy tắc 8; không có đợt / đợt đã phát hành → không ghi).
+   */
   private async createUploadVersion(
     project: Project,
     versionType: DesignVersionType,
@@ -373,7 +387,7 @@ export class DesignUploadsService {
     input: UploadLayoutInput,
     drawings: readonly FloorDrawing[],
     floors: readonly Floor[],
-  ): Promise<string> {
+  ): Promise<{ id: string; review: StageReview | null }> {
     const stage = await this.versions.findByStageForUpdate(
       project.id,
       versionType,
@@ -427,6 +441,11 @@ export class DesignUploadsService {
       parent.supersede();
       await this.versions.saveStatuses([parent]);
     }
+    const review = await this.contracts.tryStartStageReview(
+      project.id,
+      stageMilestoneOf(versionType),
+      now,
+    );
 
     const newScenes: FloorScene[] = [];
     const newElements: NewVersionElement[] = [];
@@ -484,8 +503,7 @@ export class DesignUploadsService {
 
     const version = Object.assign(new DesignVersion(), {
       projectId: project.id,
-      // TODO(payments): gắn đợt thanh toán của giai đoạn khi có payment_milestones
-      milestoneId: null,
+      milestoneId: review?.milestone.id ?? null,
       parentVersionId: parent?.id ?? concept?.id ?? null,
       versionType,
       versionNo: (parent?.versionNo ?? 0) + 1,
@@ -521,7 +539,7 @@ export class DesignUploadsService {
     }
     await this.comments.markAddressedIn(input.addressedCommentIds, saved);
     if (parent) await this.rooms.carryForward(parent.id, saved);
-    return saved.id;
+    return { id: saved.id, review };
   }
 
   /**

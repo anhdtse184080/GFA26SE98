@@ -11,11 +11,7 @@ import {
   handoverChangesRequestedEmail,
   handoverSubmittedEmail,
 } from '../../common/mail-templates/handover.template.js';
-import {
-  formatVnd,
-  type MailContent,
-} from '../../common/mail-templates/mail-layout.js';
-import { paymentRequestEmail } from '../../common/mail-templates/payment-request.template.js';
+import type { MailContent } from '../../common/mail-templates/mail-layout.js';
 import { CLOCK, type Clock } from '../../common/ports/clock.js';
 import {
   FILE_STORAGE,
@@ -41,6 +37,7 @@ import {
 import type { DesignVersion } from '../designs/entities/design-version.entity.js';
 import type { RevisionRequest } from '../designs/entities/revision-request.entity.js';
 import type { Project } from '../projects/entities/project.entity.js';
+import { ProjectsService } from '../projects/projects.service.js';
 import type { User } from '../users/entities/user.entity.js';
 import { UsersService } from '../users/users.service.js';
 import type { Quotation } from './entities/quotation.entity.js';
@@ -143,6 +140,7 @@ export class HandoverService {
     private readonly designs: DesignsService,
     private readonly concepts: DesignConceptsService,
     private readonly contracts: ContractsService,
+    private readonly projects: ProjectsService,
     private readonly users: UsersService,
     private readonly uow: UnitOfWork,
     @Inject(CLOCK) private readonly clock: Clock,
@@ -349,21 +347,51 @@ export class HandoverService {
       ),
     );
     if (!released) throw this.invalidStatus(state, 'APPROVED');
+    await this.contracts.notifyMilestoneInvoiced(state.project, released);
+    return this.getHandover(versionId, actor);
+  }
 
-    const customer = await this.users.findById(state.project.customerId);
-    if (customer) {
-      await this.sendQuietly(
-        customer,
-        paymentRequestEmail({
-          fullName: customer.fullName,
-          contractNo: released.contract.contractNo,
-          projectTitle: state.project.title,
-          milestoneName: released.milestone.name,
-          amount: formatVnd(released.milestone.amount),
-        }),
+  /**
+   * Job tự duyệt bản cuối (quy tắc 8): hồ sơ đã nộp (đợt FINAL_PACKAGE PENDING có `review_deadline`) quá hạn mà khách
+   * chưa duyệt / chưa yêu cầu sửa → đợt INVOICED với bản bàn giao, `auto_approved = true`. Commit xong email yêu cầu
+   * thanh toán đợt cuối. Lỗi nghiệp vụ (bên gọi bỏ hạn duyệt và báo Staff):
+   * @throws BusinessRuleError `QUOTATION_NOT_ACCEPTED` | `INVALID_HANDOVER_STATUS` | `STAGE_MILESTONE_NOT_FOUND`
+   */
+  async autoApprove(projectId: string): Promise<void> {
+    const project = await this.projects.getProjectOrThrow(projectId);
+    const quotation = await this.quotations.findAcceptedByProject(projectId);
+    if (!quotation) {
+      throw new BusinessRuleError(
+        'QUOTATION_NOT_ACCEPTED',
+        'Dự án chưa có báo giá được chấp nhận (bản bàn giao)',
+        { projectId },
       );
     }
-    return this.getHandover(versionId, actor);
+    if (project.status !== 'QUOTING') {
+      throw new BusinessRuleError(
+        'INVALID_HANDOVER_STATUS',
+        'Dự án không còn ở giai đoạn bàn giao',
+        { projectId, projectStatus: project.status },
+      );
+    }
+    const now = this.clock.now();
+    const released = await this.uow.run(() =>
+      this.contracts.approveStageMilestone(
+        projectId,
+        'FINAL_PACKAGE',
+        quotation.designVersionId,
+        now,
+        true,
+      ),
+    );
+    if (!released) {
+      throw new BusinessRuleError(
+        'INVALID_HANDOVER_STATUS',
+        'Đợt thanh toán bàn giao đã được phát hành',
+        { projectId },
+      );
+    }
+    await this.contracts.notifyMilestoneInvoiced(project, released);
   }
 
   /**

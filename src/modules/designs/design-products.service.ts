@@ -13,6 +13,11 @@ import type {
 } from '../../common/pagination/paginated.js';
 import { CLOCK, type Clock } from '../../common/ports/clock.js';
 import { UnitOfWork } from '../../database/unit-of-work.js';
+import {
+  ContractsService,
+  type StageMilestone,
+  type StageReview,
+} from '../contracts/contracts.service.js';
 import type { Product } from '../products/entities/product.entity.js';
 import {
   type ProductFile,
@@ -38,6 +43,7 @@ import {
   copyElement,
   DesignsService,
   selectionData,
+  stageMilestoneOf,
   type VersionDetail,
 } from './designs.service.js';
 import {
@@ -135,6 +141,7 @@ export class DesignProductsService {
     private readonly roomUploads: DesignRoomUploadsService,
     private readonly projects: ProjectsService,
     private readonly products: ProductsService,
+    private readonly contracts: ContractsService,
     private readonly uow: UnitOfWork,
     private readonly events: EventEmitter2,
     @Inject(CLOCK) private readonly clock: Clock,
@@ -164,35 +171,87 @@ export class DesignProductsService {
       await this.concepts.approve(version, project);
       return this.designs.getVersion(versionId, actor);
     }
-    await this.uow.run(async () => {
-      const stage = await this.versions.findByStageForUpdate(
-        version.projectId,
-        version.versionType,
-      );
-      this.designs.assertStageOpen(stage);
-      const target = stage.find((v) => v.id === versionId) ?? version;
-      await this.assertApprovable(target);
-      const now = this.clock.now();
-      const newer = stage.filter((v) => v.versionNo > target.versionNo);
-      target.approve(now);
-      for (const v of newer) v.supersede();
-      await this.versions.saveStatuses([target, ...newer]);
-      if (target.versionType === LAYOUT) {
-        // TODO(payments): ghi approved_version_id, đợt LAYOUT_2D → INVOICED (quy tắc 8).
-        await this.createFirstRender(target, project, now);
-        await this.projects.advanceDesignStage(project.id, 'PRODUCT_SELECTION');
-      } else {
-        // TODO(payments): ghi approved_version_id, đợt RENDER_3D → INVOICED (quy tắc 8).
-        await this.projects.advanceDesignStage(project.id, 'QUOTING');
-        // Module quotations tạo báo giá DRAFT trong cùng transaction (listener lỗi → rollback cả lần duyệt).
-        await this.events.emitAsync(RENDER_APPROVED_EVENT, {
-          versionId: target.id,
-          projectId: project.id,
-          actorId: actor.id,
-        } satisfies RenderApprovedEvent);
-      }
-    });
+    const released = await this.uow.run(() =>
+      this.approveInStage(version, project, actor.id, false),
+    );
+    await this.contracts.notifyMilestoneInvoiced(project, released);
     return this.designs.getVersion(versionId, actor);
+  }
+
+  /**
+   * Job tự duyệt (quy tắc 8): hết hạn duyệt mà khách chưa duyệt / chưa yêu cầu sửa → hệ thống duyệt bản hiện tại của
+   * giai đoạn thay khách (`auto_approved = true`), cùng điều kiện và hệ quả như khách duyệt. Commit xong email yêu cầu
+   * thanh toán. Lỗi nghiệp vụ (bên gọi bỏ hạn duyệt và báo Staff):
+   * @throws BusinessRuleError `VERSION_NOT_SUBMITTED` (bản hiện tại không chờ duyệt) | `UNKNOWN_BLOCKS` | `COMMENTS_OPEN`
+   *   | `PRODUCTS_NOT_CHOSEN` | `STAGE_ALREADY_APPROVED` | `INVALID_PROJECT_STATUS_TRANSITION`
+   */
+  async autoApproveStage(
+    projectId: string,
+    stageType: 'LAYOUT_2D' | 'RENDER_3D',
+  ): Promise<void> {
+    const project = await this.projects.getProjectOrThrow(projectId);
+    const released = await this.uow.run(async () => {
+      const stage = await this.versions.findByStageForUpdate(
+        projectId,
+        stageType,
+      );
+      const current = stage.at(-1);
+      if (current?.status !== 'SUBMITTED') {
+        throw new BusinessRuleError(
+          'VERSION_NOT_SUBMITTED',
+          'Bản hiện tại của giai đoạn không ở trạng thái chờ khách duyệt',
+          { projectId, stageType, status: current?.status ?? null },
+        );
+      }
+      // Hệ thống duyệt thay khách: ghi theo customer của dự án (vd người tạo báo giá).
+      return this.approveInStage(current, project, project.customerId, true);
+    });
+    await this.contracts.notifyMilestoneInvoiced(project, released);
+  }
+
+  /**
+   * Phần chạy trong transaction duyệt (khách hoặc job): version → APPROVED, bản mới hơn → SUPERSEDED; Layout → bản
+   * RENDER_3D đầu tiên + dự án PRODUCT_SELECTION; Products → dự án QUOTING + event tạo báo giá; đợt của giai đoạn
+   * PENDING → INVOICED (không có đợt / đã phát hành → `null`). Trả đợt vừa phát hành để gửi email sau commit.
+   */
+  private async approveInStage(
+    version: DesignVersion,
+    project: Project,
+    actorId: string,
+    autoApproved: boolean,
+  ): Promise<StageMilestone | null> {
+    const stage = await this.versions.findByStageForUpdate(
+      version.projectId,
+      version.versionType,
+    );
+    this.designs.assertStageOpen(stage);
+    const target = stage.find((v) => v.id === version.id) ?? version;
+    await this.assertApprovable(target);
+    const now = this.clock.now();
+    const newer = stage.filter((v) => v.versionNo > target.versionNo);
+    target.approve(now);
+    for (const v of newer) v.supersede();
+    await this.versions.saveStatuses([target, ...newer]);
+    if (target.versionType === LAYOUT) {
+      await this.createFirstRender(target, project, now);
+      await this.projects.advanceDesignStage(project.id, 'PRODUCT_SELECTION');
+    } else {
+      await this.projects.advanceDesignStage(project.id, 'QUOTING');
+      // Module quotations tạo báo giá DRAFT trong cùng transaction (listener lỗi → rollback cả lần duyệt).
+      await this.events.emitAsync(RENDER_APPROVED_EVENT, {
+        versionId: target.id,
+        projectId: project.id,
+        actorId,
+      } satisfies RenderApprovedEvent);
+    }
+    // Quy tắc 8: đợt của giai đoạn → INVOICED (duyệt lại sau khi khách yêu cầu đổi báo giá → đã phát hành, bỏ qua).
+    return this.contracts.tryApproveStageMilestone(
+      project.id,
+      stageMilestoneOf(target.versionType),
+      target.id,
+      now,
+      autoApproved,
+    );
   }
 
   // ---------- Chọn sản phẩm (Core 4) ----------
@@ -321,7 +380,12 @@ export class DesignProductsService {
       input.roomDraftIds,
     );
     const revisionType: RevisionType = prepared ? 'MAJOR' : input.revisionType;
-    let result: { id: string; skippedRoomIds: string[]; sourceKeys: string[] };
+    let result: {
+      id: string;
+      skippedRoomIds: string[];
+      sourceKeys: string[];
+      review: StageReview | null;
+    };
     try {
       result = await this.uow.run(async () => {
         const stage = await this.versions.findByStageForUpdate(
@@ -435,10 +499,17 @@ export class DesignProductsService {
         const now = this.clock.now();
         parent.supersede();
         await this.versions.saveStatuses([parent]);
+        // Quy tắc 8: bản mới chờ khách duyệt → hạn duyệt của đợt giai đoạn.
+        const review = await this.contracts.tryStartStageReview(
+          project.id,
+          stageMilestoneOf(stageType),
+          now,
+        );
         const byId = new Map(elements.map((e) => [e.id, e]));
         const saved = await this.createVersion(
           {
             projectId: project.id,
+            milestoneId: review?.milestone.id ?? null,
             parentVersionId: parent.id,
             versionNo: (stage.at(-1)?.versionNo ?? 0) + 1,
             revisionType,
@@ -472,6 +543,7 @@ export class DesignProductsService {
           id: saved.id,
           skippedRoomIds: plan?.skippedRoomIds ?? [],
           sourceKeys: merged.drafts.flatMap((d) => d.sourceFileKey ?? []),
+          review,
         };
       });
     } catch (error) {
@@ -479,6 +551,7 @@ export class DesignProductsService {
       throw error;
     }
     await this.roomUploads.cleanupSourceFiles(result.sourceKeys);
+    await this.contracts.notifyStageReview(project, result.review, input.title);
     return {
       ...(await this.designs.getVersion(result.id, actor)),
       skippedRoomIds: result.skippedRoomIds,
@@ -662,9 +735,15 @@ export class DesignProductsService {
     // Hành động hệ thống khi khách duyệt: ghi cho designer của dự án (người làm tiếp Core 4).
     const owner = project.designerId ?? layout.createdById;
     const label = (await this.designs.labelsOfStage(layout)).get(layout.id);
+    // Bản đầu tiên do hệ thống tạo (Lead chưa chọn sản phẩm): gắn đợt RENDER_3D, không ghi hạn duyệt.
+    const milestone = await this.contracts.findStageMilestone(
+      project.id,
+      'RENDER_3D',
+    );
     const first = await this.createVersion(
       {
         projectId: project.id,
+        milestoneId: milestone?.milestone.id ?? null,
         parentVersionId: layout.id,
         versionNo: (stage.at(-1)?.versionNo ?? 0) + 1,
         revisionType: null,
@@ -698,6 +777,7 @@ export class DesignProductsService {
     fields: Pick<
       DesignVersion,
       | 'projectId'
+      | 'milestoneId'
       | 'parentVersionId'
       | 'versionNo'
       | 'revisionType'
@@ -713,8 +793,6 @@ export class DesignProductsService {
     versionType: DesignVersionType = RENDER,
   ): Promise<DesignVersion> {
     const version = Object.assign(new DesignVersion(), fields, {
-      // TODO(payments): gắn đợt thanh toán RENDER_3D khi có payment_milestones
-      milestoneId: null,
       versionType,
       sourceType,
       status: 'SUBMITTED',

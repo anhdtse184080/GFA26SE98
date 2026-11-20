@@ -125,8 +125,8 @@ export class PaymentMilestone {
   @Column({ name: 'paid_at', type: 'timestamptz', nullable: true })
   paidAt: Date | null;
 
-  /** Phát hành yêu cầu thanh toán: PENDING → INVOICED. */
-  invoice(now: Date): void {
+  /** Phát hành yêu cầu thanh toán: PENDING → INVOICED, hạn trả `dueDate` (`YYYY-MM-DD`, giờ Việt Nam). */
+  invoice(now: Date, dueDate: string): void {
     if (!MILESTONE_STATUS_TRANSITIONS[this.status].includes('INVOICED')) {
       throw new BusinessRuleError(
         'INVALID_MILESTONE_STATUS_TRANSITION',
@@ -136,6 +136,28 @@ export class PaymentMilestone {
     }
     this.status = 'INVOICED';
     this.invoicedAt = now;
+    this.dueDate = dueDate;
+  }
+
+  /** Quá hạn trả: INVOICED và `due_date` trước `today` (`YYYY-MM-DD`, giờ Việt Nam). */
+  isOverdueOn(today: string): boolean {
+    return (
+      this.status === 'INVOICED' &&
+      this.dueDate !== null &&
+      this.dueDate < today
+    );
+  }
+
+  /** Quá hạn chưa trả: INVOICED → OVERDUE (job). */
+  markOverdue(): void {
+    if (!MILESTONE_STATUS_TRANSITIONS[this.status].includes('OVERDUE')) {
+      throw new BusinessRuleError(
+        'INVALID_MILESTONE_STATUS_TRANSITION',
+        `Không thể chuyển đợt thanh toán từ ${this.status} sang OVERDUE`,
+        { milestoneId: this.id, from: this.status, to: 'OVERDUE' },
+      );
+    }
+    this.status = 'OVERDUE';
   }
 
   /** Khách thanh toán thành công: INVOICED | OVERDUE → PAID. */
@@ -191,9 +213,14 @@ export class PaymentMilestone {
    * (chống làm lặp: khách yêu cầu đổi báo giá rồi duyệt lại một version mới).
    * @throws BusinessRuleError `INVALID_MILESTONE_STATUS_TRANSITION` (đợt CANCELLED)
    */
-  approveStage(versionId: string, now: Date, autoApproved: boolean): boolean {
+  approveStage(
+    versionId: string,
+    now: Date,
+    autoApproved: boolean,
+    dueDate: string,
+  ): boolean {
     if (this.isReleased()) return false;
-    this.invoice(now);
+    this.invoice(now, dueDate);
     this.approvedVersionId = versionId;
     this.approvedAt = now;
     this.autoApproved = autoApproved;

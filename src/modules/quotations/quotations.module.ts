@@ -27,6 +27,6 @@ import { QuotationsService } from './quotations.service.js';
   ],
   controllers: [QuotationsController],
   providers: [QuotationsService, HandoverService, QuotationsRepository],
-  exports: [QuotationsService],
+  exports: [QuotationsService, HandoverService],
 })
 export class QuotationsModule {}

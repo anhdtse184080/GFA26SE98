@@ -218,7 +218,8 @@ export class DesignsService {
   }
 
   /**
-   * Khách yêu cầu sửa bản hiện tại → `revision_requests` OPEN, version → REVISION_REQUESTED.
+   * Khách yêu cầu sửa bản hiện tại → `revision_requests` OPEN, version → REVISION_REQUESTED, bỏ `review_deadline` của
+   * đợt giai đoạn (nếu có).
    * Hết lượt Major vẫn ghi được (Designer còn sửa Minor được); chỉ chặn upload Major.
    * @throws ForbiddenError `NOT_PROJECT_CUSTOMER`
    * @throws BusinessRuleError `STAGE_ALREADY_APPROVED` | `VERSION_NOT_CURRENT`
@@ -242,6 +243,11 @@ export class DesignsService {
       const current = this.currentOf(stage, versionId);
       current.requestRevision();
       await this.versions.saveStatuses([current]);
+      // Bản bị trả về để sửa: bỏ hạn duyệt của đợt giai đoạn (job tự duyệt không xét).
+      await this.contracts.tryClearStageReview(
+        version.projectId,
+        stageMilestoneOf(version.versionType),
+      );
       return this.revisions.save(
         Object.assign(new RevisionRequest(), {
           designVersionId: current.id,
@@ -682,4 +688,14 @@ export function copyElement(e: DesignElement): NewVersionElement {
     overrides: e.overrides,
     selection: selectionData(e),
   };
+}
+
+/** Đợt thanh toán của giai đoạn thiết kế (Layout, Products); concept không có đợt riêng (DB_CONTEXT §4.5). */
+export function stageMilestoneOf(
+  versionType: DesignVersionType,
+): 'LAYOUT_2D' | 'RENDER_3D' {
+  if (versionType === 'CONCEPT') {
+    throw new Error('Concept không có đợt thanh toán riêng');
+  }
+  return versionType;
 }

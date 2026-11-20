@@ -90,6 +90,17 @@ export class QuotationsRepository {
     });
   }
 
+  /** Báo giá ACCEPTED của dự án (bản bàn giao; mỗi dự án tối đa một), mới nhất trước; không có → `null`. */
+  findAcceptedByProject(projectId: string): Promise<Quotation | null> {
+    return this.repo
+      .createQueryBuilder('q')
+      .innerJoin('q.designVersion', 'v')
+      .where('v.project_id = :projectId', { projectId })
+      .andWhere("q.status = 'ACCEPTED'")
+      .orderBy('q.revision_no', 'DESC')
+      .getOne();
+  }
+
   /** Tạo báo giá kèm dòng. */
   create(quotation: Quotation): Promise<Quotation> {
     return this.repo.save(quotation);

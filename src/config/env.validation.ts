@@ -221,6 +221,12 @@ export class EnvironmentVariables {
   @Max(1440)
   PAYMENT_LINK_TTL_MINUTES: number = 15;
 
+  /** Hạn thanh toán của một đợt (`payment_milestones.due_date`) = ngày phát hành (giờ Việt Nam) + số ngày này. */
+  @IsInt()
+  @Min(1)
+  @Max(365)
+  PAYMENT_DUE_DAYS: number = 7;
+
   /** Bật Swagger UI tại `/docs` (mặc định bật). Chuyển tay như `MAIL_SECURE`. */
   @Transform(({ obj }: { obj: Record<string, unknown> }) =>
     obj.SWAGGER_ENABLED === undefined

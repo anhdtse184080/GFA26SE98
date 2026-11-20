@@ -9,11 +9,7 @@ import {
 import { contractSignedEmail } from '../../common/mail-templates/contract-signed.template.js';
 import { contractSigningOtpEmail } from '../../common/mail-templates/contract-signing-otp.template.js';
 import { contractSigningRequestEmail } from '../../common/mail-templates/contract-signing-request.template.js';
-import {
-  formatVnd,
-  type MailContent,
-} from '../../common/mail-templates/mail-layout.js';
-import { paymentRequestEmail } from '../../common/mail-templates/payment-request.template.js';
+import type { MailContent } from '../../common/mail-templates/mail-layout.js';
 import { CLOCK, type Clock } from '../../common/ports/clock.js';
 import {
   CONTRACT_PDF_RENDERER,
@@ -270,16 +266,10 @@ export class ContractSigningService {
       );
     }
     for (const milestone of invoiced) {
-      await this.sendQuietly(
-        customer,
-        paymentRequestEmail({
-          fullName: customer.fullName,
-          contractNo: contract.contractNo,
-          projectTitle: project.title,
-          milestoneName: milestone.name,
-          amount: formatVnd(milestone.amount),
-        }),
-      );
+      await this.contractsService.notifyMilestoneInvoiced(project, {
+        milestone,
+        contract,
+      });
     }
     return this.contractsService.getContractOrThrow(id);
   }
@@ -306,7 +296,8 @@ export class ContractSigningService {
     const invoiced = milestones.filter(
       (m) => m.dueTrigger === 'ON_CONTRACT_ACTIVE',
     );
-    for (const m of invoiced) m.invoice(now);
+    const dueDate = this.contractsService.paymentDueDate(now);
+    for (const m of invoiced) m.invoice(now, dueDate);
     await this.contracts.saveActivation(contract, invoiced);
     return invoiced;
   }

@@ -1,4 +1,5 @@
 import { Injectable } from '@nestjs/common';
+import { In, LessThan, Not } from 'typeorm';
 import { isUniqueViolation } from '../../database/postgres/unique-violation.js';
 import { TransactionContext } from '../../database/transaction-context.js';
 import { ContractSignature } from './entities/contract-signature.entity.js';
@@ -166,7 +167,7 @@ export class ContractsRepository {
     for (const m of milestones) {
       await this.milestoneRepo.update(
         { id: m.id },
-        { status: m.status, invoicedAt: m.invoicedAt },
+        { status: m.status, invoicedAt: m.invoicedAt, dueDate: m.dueDate },
       );
     }
   }
@@ -217,8 +218,47 @@ export class ContractsRepository {
         autoApproved: milestone.autoApproved,
         status: milestone.status,
         invoicedAt: milestone.invoicedAt,
+        dueDate: milestone.dueDate,
       },
     );
+  }
+
+  /** Ghi trạng thái đợt (job đánh dấu OVERDUE). */
+  async saveMilestoneStatus(milestone: PaymentMilestone): Promise<void> {
+    await this.milestoneRepo.update(
+      { id: milestone.id },
+      { status: milestone.status },
+    );
+  }
+
+  /**
+   * Đợt theo giai đoạn đang chờ khách duyệt đã quá hạn (job tự duyệt): PENDING, `review_deadline < now`,
+   * hợp đồng ACTIVE, không phải đợt cọc. Kèm `contract`; hạn sớm trước.
+   */
+  findPendingPastReviewDeadline(now: Date): Promise<PaymentMilestone[]> {
+    return this.milestoneRepo.find({
+      where: {
+        status: 'PENDING',
+        stageType: In(['LAYOUT_2D', 'RENDER_3D', 'FINAL_PACKAGE']),
+        reviewDeadline: LessThan(now),
+        contract: { status: 'ACTIVE' },
+      },
+      relations: { contract: true },
+      order: { reviewDeadline: 'ASC' },
+    });
+  }
+
+  /** Đợt đã phát hành quá hạn trả (job OVERDUE): INVOICED, `due_date < today`; kèm `contract`. */
+  findInvoicedPastDueDate(today: string): Promise<PaymentMilestone[]> {
+    return this.milestoneRepo.find({
+      where: {
+        status: 'INVOICED',
+        dueDate: LessThan(today),
+        contract: { status: Not('CANCELLED') },
+      },
+      relations: { contract: true },
+      order: { dueDate: 'ASC' },
+    });
   }
 
   /** Ghi hợp đồng hoàn tất. */
