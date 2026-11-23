@@ -227,6 +227,14 @@ export class EnvironmentVariables {
   @Max(365)
   PAYMENT_DUE_DAYS: number = 7;
 
+  /**
+   * ICE server cho gọi video WebRTC (chat, v18): JSON mảng `RTCIceServer` (`[{ "urls": "stun:..." }, { "urls":
+   * "turn:...", "username": "...", "credential": "..." }]`). Mặc định chỉ STUN công khai của Google; mạng 4G / NAT
+   * chặt cần thêm TURN.
+   */
+  @IsIceServersJson()
+  WEBRTC_ICE_SERVERS: string = DEFAULT_WEBRTC_ICE_SERVERS;
+
   /** Bật Swagger UI tại `/docs` (mặc định bật). Chuyển tay như `MAIL_SECURE`. */
   @Transform(({ obj }: { obj: Record<string, unknown> }) =>
     obj.SWAGGER_ENABLED === undefined
@@ -235,6 +243,58 @@ export class EnvironmentVariables {
   )
   @IsBoolean()
   SWAGGER_ENABLED: boolean = true;
+}
+
+/** Một ICE server trả cho trình duyệt (`RTCIceServer`). */
+export interface IceServerConfig {
+  urls: string | string[];
+  username?: string;
+  credential?: string;
+}
+
+const DEFAULT_WEBRTC_ICE_SERVERS = '[{"urls":"stun:stun.l.google.com:19302"}]';
+
+/** `WEBRTC_ICE_SERVERS` → danh sách ICE server; sai cấu trúc → `null`. */
+export function parseIceServers(value: string): IceServerConfig[] | null {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(value);
+  } catch {
+    return null;
+  }
+  if (!Array.isArray(parsed) || parsed.length === 0) return null;
+  const servers: IceServerConfig[] = [];
+  for (const item of parsed as unknown[]) {
+    if (typeof item !== 'object' || item === null) return null;
+    const { urls, username, credential } = item as Record<string, unknown>;
+    const validUrls =
+      (typeof urls === 'string' && urls.length > 0) ||
+      (Array.isArray(urls) &&
+        urls.length > 0 &&
+        urls.every((u) => typeof u === 'string' && u.length > 0));
+    if (!validUrls) return null;
+    if (username !== undefined && typeof username !== 'string') return null;
+    if (credential !== undefined && typeof credential !== 'string') return null;
+    servers.push({
+      urls: urls as string | string[],
+      ...(username !== undefined ? { username } : {}),
+      ...(credential !== undefined ? { credential } : {}),
+    });
+  }
+  return servers;
+}
+
+/** Không in giá trị (có thể chứa mật khẩu TURN). */
+function IsIceServersJson() {
+  return ValidateBy({
+    name: 'isIceServersJson',
+    validator: {
+      validate: (value: unknown) =>
+        typeof value === 'string' && parseIceServers(value) !== null,
+      defaultMessage: () =>
+        'WEBRTC_ICE_SERVERS phải là JSON mảng ICE server, mỗi phần tử có "urls" (chuỗi hoặc mảng chuỗi)',
+    },
+  });
 }
 
 /** Không in giá trị trong thông báo lỗi (là secret). */

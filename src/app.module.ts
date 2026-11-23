@@ -7,6 +7,7 @@ import { DatabaseModule } from './database/database.module.js';
 import { ApartmentsModule } from './modules/apartments/apartments.module.js';
 import { AuthModule } from './modules/auth/auth.module.js';
 import { CatalogModule } from './modules/catalog/catalog.module.js';
+import { ChatModule } from './modules/chat/chat.module.js';
 import { ContractsModule } from './modules/contracts/contracts.module.js';
 import { DesignStylesModule } from './modules/design-styles/design-styles.module.js';
 import { DesignsModule } from './modules/designs/designs.module.js';
@@ -37,6 +38,7 @@ import { UsersModule } from './modules/users/users.module.js';
     PaymentsModule,
     DesignsModule,
     QuotationsModule,
+    ChatModule,
     SchedulerModule,
   ],
 })

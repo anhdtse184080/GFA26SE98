@@ -17,6 +17,9 @@ export class JwtAuthGuard extends AuthGuard(JWT_STRATEGY) {
   }
 
   override canActivate(context: ExecutionContext) {
+    // Guard toàn cục cũng chạy cho handler WebSocket (chat): socket đã xác thực lúc kết nối (ChatGateway), không có
+    // HTTP header để đọc token.
+    if (context.getType() !== 'http') return true;
     const isPublic = this.reflector.getAllAndOverride<boolean | undefined>(
       IS_PUBLIC_KEY,
       [context.getHandler(), context.getClass()],

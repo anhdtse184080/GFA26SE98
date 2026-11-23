@@ -1,6 +1,7 @@
 import { Injectable, Logger } from '@nestjs/common';
-import { Cron, CronExpression } from '@nestjs/schedule';
+import { Cron, CronExpression, Interval } from '@nestjs/schedule';
 import { BusinessRuleError } from '../../common/errors/index.js';
+import { VideoCallsService } from '../chat/video-calls.service.js';
 import { ContractsService } from '../contracts/contracts.service.js';
 import type { MilestoneStageType } from '../contracts/entities/payment-milestone.entity.js';
 import { DesignProductsService } from '../designs/design-products.service.js';
@@ -12,6 +13,7 @@ import { HandoverService } from '../quotations/handover.service.js';
  *   chưa yêu cầu sửa → hệ thống duyệt thay khách (`auto_approved = true`), đợt INVOICED. Không duyệt được (bản không đạt
  *   điều kiện duyệt…) → bỏ hạn duyệt và báo Staff phụ trách.
  * - OVERDUE: đợt INVOICED quá `due_date` → OVERDUE, báo khách và Staff phụ trách.
+ * - Gọi video (v18): cuộc gọi đổ chuông quá 45 giây → MISSED (15 giây/lần).
  * Mỗi đợt xử lý trong transaction riêng; lỗi một đợt không dừng cả job. Một lần chạy chưa xong thì lần sau bỏ qua.
  */
 @Injectable()
@@ -19,11 +21,13 @@ export class SchedulerService {
   private readonly logger = new Logger(SchedulerService.name);
   private autoApproving = false;
   private markingOverdue = false;
+  private expiringCalls = false;
 
   constructor(
     private readonly contracts: ContractsService,
     private readonly designProducts: DesignProductsService,
     private readonly handover: HandoverService,
+    private readonly videoCalls: VideoCallsService,
   ) {}
 
   @Cron(CronExpression.EVERY_10_MINUTES, { name: 'auto-approve-stages' })
@@ -84,6 +88,26 @@ export class SchedulerService {
       );
     } finally {
       this.markingOverdue = false;
+    }
+  }
+
+  /** Cuộc gọi video đổ chuông quá 45 giây → MISSED (DB_CONTEXT §6 quy tắc 16). */
+  @Interval('expire-ringing-video-calls', 15_000)
+  async expireRingingVideoCalls(): Promise<void> {
+    if (this.expiringCalls) return;
+    this.expiringCalls = true;
+    try {
+      const expired = await this.videoCalls.expireRingingCalls(new Date());
+      if (expired > 0) {
+        this.logger.log(`Đóng ${expired} cuộc gọi video không ai nhận`);
+      }
+    } catch (error) {
+      this.logger.error(
+        'Job hết giờ đổ chuông lỗi',
+        error instanceof Error ? error.stack : String(error),
+      );
+    } finally {
+      this.expiringCalls = false;
     }
   }
 

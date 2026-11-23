@@ -1,4 +1,5 @@
 import { Injectable } from '@nestjs/common';
+import { In } from 'typeorm';
 import { ROLE_IDS } from '../../common/auth/role-code.js';
 import type {
   PageRequest,
@@ -83,6 +84,48 @@ export class UsersRepository {
       where: { id },
       relations: { designerProfile: true, supplierProfile: true },
     });
+  }
+
+  /** Kèm hồ sơ designer / supplier; id không tồn tại thì không có trong kết quả. */
+  findByIdsWithProfiles(ids: readonly string[]): Promise<User[]> {
+    if (!ids.length) return Promise.resolve([]);
+    return this.repo.find({
+      where: { id: In([...ids]) },
+      relations: { designerProfile: true, supplierProfile: true },
+    });
+  }
+
+  /**
+   * User `ACTIVE` của một role, theo họ tên; supplier chỉ khi `partnership_status = ACTIVE`.
+   * Kèm hồ sơ (designer / supplier).
+   */
+  async searchActiveByRole(
+    filter: { roleId: number; keyword?: string; partnersOnly?: boolean },
+    skip: number,
+    take: number,
+  ): Promise<{ items: User[]; total: number }> {
+    const qb = this.repo
+      .createQueryBuilder('u')
+      .leftJoinAndSelect('u.designerProfile', 'dp')
+      .leftJoinAndSelect('u.supplierProfile', 'sp')
+      .where('u.roleId = :roleId', { roleId: filter.roleId })
+      .andWhere(`u.status = 'ACTIVE'`);
+    if (filter.partnersOnly) {
+      qb.andWhere(`sp.partnershipStatus = 'ACTIVE'`);
+    }
+    if (filter.keyword) {
+      qb.andWhere(
+        '(u.email ILIKE :keyword OR u.fullName ILIKE :keyword OR sp.companyName ILIKE :keyword)',
+        { keyword: `%${escapeLike(filter.keyword)}%` },
+      );
+    }
+    const [items, total] = await qb
+      .orderBy('u.fullName', 'ASC')
+      .addOrderBy('u.id', 'ASC')
+      .skip(skip)
+      .take(take)
+      .getManyAndCount();
+    return { items, total };
   }
 
   async createIfEmailAvailable(user: NewUser): Promise<User | null> {

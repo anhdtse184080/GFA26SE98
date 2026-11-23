@@ -35,6 +35,18 @@ export interface ProjectSearchFilter {
   keyword?: string;
 }
 
+/** Người tham gia một dự án (để suy ra cặp được chat, DB_CONTEXT §6 quy tắc 16). */
+export interface ProjectChatLink {
+  projectId: string;
+  code: string;
+  title: string;
+  customerId: string;
+  staffId: string;
+  /** Lead (`projects.designer_id`). */
+  leadId: string | null;
+  memberIds: string[];
+}
+
 /** `projects`. Không có `delete`: dự án kết thúc bằng `CANCELLED`/`COMPLETED`. */
 @Injectable()
 export class ProjectsRepository {
@@ -100,6 +112,42 @@ export class ProjectsRepository {
       .take(page.limit)
       .getManyAndCount();
     return { items, page: page.page, limit: page.limit, total };
+  }
+
+  /**
+   * Dự án chưa hủy mà user tham gia (customer, Staff phụ trách, Lead hoặc Member), kèm toàn bộ người tham gia.
+   * Mới tạo trước.
+   */
+  async findChatLinks(userId: string): Promise<ProjectChatLink[]> {
+    const rows: {
+      id: string;
+      code: string;
+      title: string;
+      customer_id: string;
+      staff_id: string;
+      designer_id: string | null;
+      member_ids: string[];
+    }[] = await this.tx.manager.query(
+      `SELECT p.id, p.code, p.title, p.customer_id, p.staff_id, p.designer_id,
+              COALESCE(array_agg(pm.designer_id) FILTER (WHERE pm.designer_id IS NOT NULL), '{}')::text[] AS member_ids
+       FROM projects p
+       LEFT JOIN project_members pm ON pm.project_id = p.id
+       WHERE p.status <> 'CANCELLED'
+         AND (p.customer_id = $1 OR p.staff_id = $1 OR p.designer_id = $1
+              OR EXISTS (SELECT 1 FROM project_members x WHERE x.project_id = p.id AND x.designer_id = $1))
+       GROUP BY p.id
+       ORDER BY p.created_at DESC, p.id`,
+      [userId],
+    );
+    return rows.map((r) => ({
+      projectId: r.id,
+      code: r.code,
+      title: r.title,
+      customerId: r.customer_id,
+      staffId: r.staff_id,
+      leadId: r.designer_id,
+      memberIds: r.member_ids,
+    }));
   }
 
   /** Trùng `code` (`uq_projects_code`) → `null`. */

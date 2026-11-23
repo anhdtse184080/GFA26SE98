@@ -27,7 +27,12 @@ import type {
   ProjectStatus,
 } from './entities/project.entity.js';
 import { ProjectMembersRepository } from './project-members.repository.js';
-import { ProjectsRepository } from './projects.repository.js';
+import {
+  type ProjectChatLink,
+  ProjectsRepository,
+} from './projects.repository.js';
+
+export type { ProjectChatLink } from './projects.repository.js';
 
 const CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 const CODE_SUFFIX_LENGTH = 4;
@@ -293,6 +298,14 @@ export class ProjectsService {
       this.members.findAssignedRoomIds(project.id, actor.id),
     ]);
     return { isLead, isMember, roomIds };
+  }
+
+  /**
+   * Dự án chưa hủy mà user tham gia (customer, Staff phụ trách, Lead, Member) kèm mọi người tham gia: module chat suy
+   * ra cặp được chat và dự án chung (DB_CONTEXT §6 quy tắc 16).
+   */
+  findChatLinks(userId: string): Promise<ProjectChatLink[]> {
+    return this.projects.findChatLinks(userId);
   }
 
   /** Phòng đang giao cho Member (không tính phòng giao cho Lead). */

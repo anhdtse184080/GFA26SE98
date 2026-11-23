@@ -296,6 +296,37 @@ export class AuthService {
     return { id: user.id, email: user.email, role: payload.role };
   }
 
+  /**
+   * Xác thực access token ngoài HTTP (kết nối socket.io của chat): kiểm chữ ký / hạn như JwtStrategy rồi `authenticate`.
+   * Trả kèm thời điểm token hết hạn để gateway ngắt kết nối đúng lúc.
+   *
+   * @throws UnauthorizedError `TOKEN_EXPIRED` | `INVALID_TOKEN` | lỗi của `authenticate`
+   */
+  async authenticateAccessToken(
+    token: string,
+  ): Promise<{ user: AuthUser; expiresAt: Date }> {
+    let payload: JwtPayload & { exp?: number };
+    try {
+      payload = await this.jwt.verifyAsync<JwtPayload & { exp?: number }>(
+        token,
+        { algorithms: ['HS256'] },
+      );
+    } catch (error) {
+      if (error instanceof Error && error.name === 'TokenExpiredError') {
+        throw new UnauthorizedError(
+          'TOKEN_EXPIRED',
+          'Phiên đăng nhập đã hết hạn',
+        );
+      }
+      throw new UnauthorizedError('INVALID_TOKEN', 'Access token không hợp lệ');
+    }
+    if (typeof payload.exp !== 'number') {
+      throw new UnauthorizedError('INVALID_TOKEN', 'Access token không hợp lệ');
+    }
+    const user = await this.authenticate(payload);
+    return { user, expiresAt: new Date(payload.exp * 1000) };
+  }
+
   // ---------- Mật khẩu ----------
 
   /**

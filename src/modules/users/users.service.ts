@@ -116,6 +116,38 @@ export class UsersService {
     return this.users.findById(id);
   }
 
+  /** Kèm hồ sơ designer / supplier; không có → `null`. */
+  findWithProfiles(id: string): Promise<User | null> {
+    return this.users.findByIdWithProfiles(id);
+  }
+
+  /** Kèm hồ sơ designer / supplier; id không tồn tại bị bỏ qua. */
+  findManyWithProfiles(ids: readonly string[]): Promise<User[]> {
+    return this.users.findByIdsWithProfiles(ids);
+  }
+
+  /**
+   * Đối tác chat không theo dự án (DB_CONTEXT §6 quy tắc 16): designer `ACTIVE`, hoặc supplier `ACTIVE` đang hợp tác
+   * (`partnership_status = ACTIVE`). Tìm theo email / họ tên / tên công ty. `skip` / `take` vì danh bạ chat ghép thêm
+   * người từ dự án ở trước.
+   */
+  listChatPartners(
+    role: 'DESIGNER' | 'SUPPLIER',
+    keyword: string | undefined,
+    skip: number,
+    take: number,
+  ): Promise<{ items: User[]; total: number }> {
+    return this.users.searchActiveByRole(
+      {
+        roleId: ROLE_IDS[role],
+        keyword: keyword || undefined,
+        partnersOnly: role === 'SUPPLIER',
+      },
+      skip,
+      take,
+    );
+  }
+
   /** `email` phải đã chuẩn hóa (trim + lowercase). */
   findByEmail(email: string): Promise<User | null> {
     return this.users.findByEmail(email);

@@ -59,5 +59,7 @@ const MS_PER_SECOND = 1_000;
     { provide: APP_GUARD, useClass: JwtAuthGuard },
     { provide: APP_GUARD, useClass: RolesGuard },
   ],
+  // Chat gateway xác thực kết nối socket.io bằng `authenticateAccessToken`.
+  exports: [AuthService],
 })
 export class AuthModule {}
