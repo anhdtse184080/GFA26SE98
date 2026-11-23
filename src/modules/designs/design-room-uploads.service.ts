@@ -278,6 +278,44 @@ export class DesignRoomUploadsService {
     };
   }
 
+  /**
+   * Bỏ nháp của phòng (cả đổi mẫu lẫn thay đổi vị trí từ DXF), chỉ trên version hiện tại của giai đoạn. Chủ nháp hoặc
+   * Lead. Commit xong xóa file DXF Member upload nếu không còn nháp nào giữ.
+   * @throws NotFoundError `ROOM_DRAFT_NOT_FOUND`
+   * @throws ForbiddenError `ROOM_NOT_ASSIGNED`
+   * @throws ConflictError `VERSION_NOT_CURRENT`
+   * @throws BusinessRuleError `PROJECT_CLOSED` | `PROJECT_NOT_IN_PRODUCT_SELECTION` | `PROJECT_NOT_IN_DESIGN`
+   */
+  async deleteDraft(
+    versionId: string,
+    roomId: string,
+    actor: AuthUser,
+  ): Promise<void> {
+    const sourceKey = await this.uow.run(async () => {
+      const { version, project } = await this.rooms.lockDraftableVersion(
+        versionId,
+        actor,
+      );
+      const draft = await this.drafts.findByVersionAndRoom(version.id, roomId);
+      if (!draft) {
+        throw new NotFoundError(
+          'ROOM_DRAFT_NOT_FOUND',
+          'Phòng này chưa có bản nháp',
+          { designVersionId: versionId, roomId },
+        );
+      }
+      if (
+        draft.designerId !== actor.id &&
+        !this.projects.isProjectLead(project, actor)
+      ) {
+        throw this.roomNotAssigned(roomId);
+      }
+      await this.drafts.remove([draft.id]);
+      return draft.sourceFileKey;
+    });
+    if (sourceKey) await this.cleanupSourceFiles([sourceKey]);
+  }
+
   // ---------- Gộp (Lead Merge & save) ----------
 
   /**

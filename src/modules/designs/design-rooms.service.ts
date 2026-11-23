@@ -348,6 +348,8 @@ export class DesignRoomsService {
       draftIds: string[];
       drafts: RoomEditDraft[];
       layoutChanges: DraftLayoutChange[];
+      /** Comment Member đánh dấu đã xử lý trong các nháp (hợp, chưa kiểm còn hợp lệ). */
+      addressedCommentIds: string[];
     }
   > {
     const ids = [...new Set(draftIds)];
@@ -424,6 +426,9 @@ export class DesignRoomsService {
       draftIds: ids,
       drafts: found,
       layoutChanges: found.flatMap((d) => d.layoutChanges),
+      addressedCommentIds: [
+        ...new Set(found.flatMap((d) => d.changes.addressedCommentIds)),
+      ],
     };
   }
 

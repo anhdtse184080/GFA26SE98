@@ -410,6 +410,28 @@ export class DesignVersion {
     return this.status === 'SUBMITTED' || this.status === 'REVISION_REQUESTED';
   }
 
+  /**
+   * Bản RENDER_3D đầu tiên do hệ thống tạo khi khách duyệt Layout (cha là bản LAYOUT_2D, không thuộc `stage`), Lead chưa
+   * lưu lần nào (vẫn là bản mới nhất, đang chờ khách): khách chưa duyệt / yêu cầu sửa được (comment vẫn viết được); lần
+   * lưu / upload đầu của Lead luôn MINOR (bỏ qua giá trị client gửi). `stage` = các version RENDER_3D của dự án, cũ trước.
+   */
+  static isAwaitingDesigner(
+    version: Pick<
+      DesignVersion,
+      'id' | 'versionType' | 'parentVersionId' | 'status'
+    >,
+    stage: readonly Pick<DesignVersion, 'id'>[],
+  ): boolean {
+    return (
+      version.versionType === 'RENDER_3D' &&
+      stage.at(-1)?.id === version.id &&
+      version.parentVersionId !== null &&
+      !stage.some((v) => v.id === version.parentVersionId) &&
+      (version.status === 'SUBMITTED' ||
+        version.status === 'REVISION_REQUESTED')
+    );
+  }
+
   /** SUBMITTED → REVISION_REQUESTED; đã ở REVISION_REQUESTED thì giữ nguyên (khách gửi thêm yêu cầu). */
   requestRevision(): void {
     if (this.status === 'REVISION_REQUESTED') return;

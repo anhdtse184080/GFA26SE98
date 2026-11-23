@@ -150,15 +150,16 @@ export class DesignUploadsService {
    * Designer của dự án upload DXF → version `LAYOUT_2D` (dự án IN_DESIGN) hoặc `RENDER_3D` (dự án PRODUCT_SELECTION)
    * (`UPLOAD`, SUBMITTED) + món + file `DRAWING_2D` từng tầng. RENDER_3D: món khớp khóa `(floor_id, dxf_handle)` với
    * bản trước giữ sản phẩm đã chọn (cả `unit_price_snapshot`) nếu vẫn cùng danh mục; món mới = Not chosen;
-   * bản trước → SUPERSEDED, yêu cầu sửa đang mở của bản trước → RESOLVED, `addressedCommentIds` → ADDRESSED,
+   * bản trước → SUPERSEDED, yêu cầu sửa đang mở của bản trước → RESOLVED, `addressedCommentIds` (comment gốc OPEN
+   * đang hiện ở bản trước, kiểm trước khi lưu file và kiểm lại trong transaction) → ADDRESSED,
    * tạo tầng mới (một transaction). File lưu lên storage trước transaction; ghi DB lỗi thì xóa các file vừa lưu.
    * Bản LAYOUT_2D đầu tiên cần concept APPROVED (quy tắc 5), concept đó là `parent_version_id`.
    * @throws ForbiddenError `NOT_PROJECT_DESIGNER`
    * @throws RequestValidationError thiếu file, file không phải DXF, `floors` không khớp số file
-   * @throws NotFoundError `COMMENT_NOT_FOUND`
+   * @throws BadRequestError `INVALID_ADDRESSED_COMMENTS` (id sai, hoặc gửi kèm bản đầu của giai đoạn)
    * @throws BusinessRuleError `PROJECT_NOT_IN_DESIGN` | `STAGE_ALREADY_APPROVED` | `REVISION_TYPE_REQUIRED`
    *   | `REVISION_TYPE_NOT_ALLOWED` | `REVISION_LIMIT_REACHED` | `FLOOR_NOT_IN_APARTMENT` | `DUPLICATE_FLOOR`
-   *   | `INVALID_ADDRESSED_VERSION` | `INVALID_COMMENT_STATUS_TRANSITION` | `CONCEPT_NOT_APPROVED`
+   *   | `CONCEPT_NOT_APPROVED`
    * @throws ConflictError `DESIGN_VERSION_CONFLICT` | `FLOOR_LEVEL_EXISTS`
    */
   async uploadLayout(
@@ -181,11 +182,15 @@ export class DesignUploadsService {
     await this.designs.assertCanAddRevision(
       project.id,
       currentStage,
-      input.revisionType,
+      this.designs.revisionTypeFor(currentStage, input.revisionType),
     );
     if (versionType === LAYOUT && currentStage.length === 0) {
       await this.approvedConceptOf(project.id);
     }
+    await this.comments.assertOpenRootsVisibleAt(
+      input.addressedCommentIds,
+      currentStage.at(-1) ?? null,
+    );
     const drawings: FloorDrawing[] = [];
     for (const { target, file, field } of pairs) {
       const drawing = this.cad.readDxf(file.buffer, {
@@ -392,11 +397,12 @@ export class DesignUploadsService {
       project.id,
       versionType,
     );
-    await this.designs.assertCanAddRevision(
-      project.id,
+    // Lần upload đầu từ bản RENDER_3D do hệ thống tạo: luôn MINOR (bỏ qua giá trị client gửi).
+    const revisionType = this.designs.revisionTypeFor(
       stage,
       input.revisionType,
     );
+    await this.designs.assertCanAddRevision(project.id, stage, revisionType);
     const apartmentId = project.requireApartmentId();
     const created = await this.apartments.createFloors(
       apartmentId,
@@ -420,6 +426,10 @@ export class DesignUploadsService {
     );
 
     const parent = stage.at(-1) ?? null;
+    await this.comments.assertOpenRootsVisibleAt(
+      input.addressedCommentIds,
+      parent,
+    );
     // Bản LAYOUT_2D đầu tiên: cha là concept khách đã chọn (chỉ ghi `parent_version_id`, không chép gì từ concept).
     const concept =
       !parent && versionType === LAYOUT
@@ -507,7 +517,7 @@ export class DesignUploadsService {
       parentVersionId: parent?.id ?? concept?.id ?? null,
       versionType,
       versionNo: (parent?.versionNo ?? 0) + 1,
-      revisionType: input.revisionType,
+      revisionType,
       sourceType: 'UPLOAD',
       sceneJson: {
         floors: [...plan.keptFloors, ...newScenes].sort(

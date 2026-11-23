@@ -186,6 +186,14 @@ export class CreateCommentDto {
   @IsOptional()
   @IsUUID()
   parentCommentId?: string;
+
+  /**
+   * Khách đề xuất đổi mẫu (Core 5): chỉ CUSTOMER, comment gốc theo món (`designElementId`) trên bản RENDER_3D; sản phẩm
+   * đang bán, cùng danh mục với món. Sai / vai khác gửi → 422 INVALID_PROPOSED_PRODUCT
+   */
+  @IsOptional()
+  @IsUUID()
+  proposedProductId?: string;
 }
 
 export const COMMENT_STATUS_ACTIONS = ['ADDRESS', 'ACCEPT', 'REOPEN'] as const;
@@ -211,6 +219,16 @@ export class UpdateCommentStatusDto {
   @IsNotEmpty()
   @MaxLength(CONTENT_MAX_LENGTH)
   reply?: string;
+}
+
+export class CommentStatusQueryDto {
+  /**
+   * Trả thread nhìn từ version này (cùng dự án, cùng giai đoạn, không cũ hơn version của comment; sai → 400
+   * INVALID_VIEW_VERSION); bỏ trống = version của comment
+   */
+  @IsOptional()
+  @IsUUID()
+  viewVersionId?: string;
 }
 
 /** Giai đoạn có bản vẽ (upload DXF / chỉnh sửa web). Concept lấy qua `GET /projects/:projectId/concepts`. */
@@ -290,8 +308,13 @@ export class SaveDesignEditDto {
   @MaxLength(CONTENT_MAX_LENGTH)
   description?: string;
 
+  /**
+   * Bắt buộc, trừ lần lưu đầu từ bản chọn sản phẩm do hệ thống tạo (`awaitingDesigner = true`): khi đó bỏ qua giá trị
+   * gửi lên, luôn ghi MINOR (không tính Major)
+   */
+  @IsOptional()
   @IsIn(REVISION_TYPES)
-  revisionType: RevisionType;
+  revisionType?: RevisionType;
 
   @IsOptional()
   @IsArray()

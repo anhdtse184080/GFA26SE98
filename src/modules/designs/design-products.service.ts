@@ -84,7 +84,8 @@ export interface ProductOptions extends Paginated<ProductOption> {
 export interface SaveEditInput {
   title: string;
   description: string | null;
-  revisionType: RevisionType;
+  /** Bắt buộc, trừ lần lưu đầu từ bản RENDER_3D do hệ thống tạo (khi đó bỏ qua, luôn MINOR). */
+  revisionType: RevisionType | null;
   selections: { elementId: string; productId: string }[];
   overrides: { elementId: string; overrides: Record<string, unknown> }[];
   chooseAllRemaining: boolean;
@@ -155,9 +156,10 @@ export class DesignProductsService {
    * - LAYOUT_2D: không còn món "Chưa xác định"; tạo bản RENDER_3D đầu tiên (quy tắc 5), dự án → PRODUCT_SELECTION
    * - RENDER_3D: mọi món FURNITURE/DECOR/LIGHTING phải đã chọn mẫu, dự án → QUOTING
    * - cả hai: không còn comment gốc OPEN hiện ở version được duyệt
-   * Thứ tự kiểm tra: `UNKNOWN_BLOCKS` → `COMMENTS_OPEN` → `PRODUCTS_NOT_CHOSEN`.
+   * Bản RENDER_3D do hệ thống tạo mà Lead chưa lưu lần nào → `VERSION_NOT_SUBMITTED_BY_DESIGNER`.
+   * Thứ tự kiểm tra: `VERSION_NOT_SUBMITTED_BY_DESIGNER` → `UNKNOWN_BLOCKS` → `COMMENTS_OPEN` → `PRODUCTS_NOT_CHOSEN`.
    * @throws ForbiddenError `NOT_PROJECT_CUSTOMER`
-   * @throws BusinessRuleError `STAGE_ALREADY_APPROVED` | `UNKNOWN_BLOCKS` | `COMMENTS_OPEN` | `PRODUCTS_NOT_CHOSEN`
+   * @throws BusinessRuleError `STAGE_ALREADY_APPROVED` | `VERSION_NOT_SUBMITTED_BY_DESIGNER` | `UNKNOWN_BLOCKS` | `COMMENTS_OPEN` | `PRODUCTS_NOT_CHOSEN`
    *   | `INVALID_PROJECT_STATUS_TRANSITION` | `PROJECT_NOT_IN_DESIGN` | `INVALID_DESIGN_VERSION_STATUS_TRANSITION`
    */
   async approve(versionId: string, actor: AuthUser): Promise<VersionDetail> {
@@ -182,7 +184,8 @@ export class DesignProductsService {
    * Job tự duyệt (quy tắc 8): hết hạn duyệt mà khách chưa duyệt / chưa yêu cầu sửa → hệ thống duyệt bản hiện tại của
    * giai đoạn thay khách (`auto_approved = true`), cùng điều kiện và hệ quả như khách duyệt. Commit xong email yêu cầu
    * thanh toán. Lỗi nghiệp vụ (bên gọi bỏ hạn duyệt và báo Staff):
-   * @throws BusinessRuleError `VERSION_NOT_SUBMITTED` (bản hiện tại không chờ duyệt) | `UNKNOWN_BLOCKS` | `COMMENTS_OPEN`
+   * @throws BusinessRuleError `VERSION_NOT_SUBMITTED` (bản hiện tại không chờ duyệt) | `VERSION_NOT_SUBMITTED_BY_DESIGNER`
+   *   | `UNKNOWN_BLOCKS` | `COMMENTS_OPEN`
    *   | `PRODUCTS_NOT_CHOSEN` | `STAGE_ALREADY_APPROVED` | `INVALID_PROJECT_STATUS_TRANSITION`
    */
   async autoApproveStage(
@@ -226,6 +229,13 @@ export class DesignProductsService {
     );
     this.designs.assertStageOpen(stage);
     const target = stage.find((v) => v.id === version.id) ?? version;
+    if (DesignVersion.isAwaitingDesigner(target, stage)) {
+      throw new BusinessRuleError(
+        'VERSION_NOT_SUBMITTED_BY_DESIGNER',
+        'Designer đang chọn sản phẩm: bản này do hệ thống tạo khi duyệt mặt bằng, chờ Designer lưu lần đầu rồi mới duyệt được',
+        { designVersionId: target.id },
+      );
+    }
     await this.assertApprovable(target);
     const now = this.clock.now();
     const newer = stage.filter((v) => v.versionNo > target.versionNo);
@@ -328,14 +338,16 @@ export class DesignProductsService {
   /**
    * Designer lưu chỉnh sửa trên bản RENDER_3D hiện tại → version RENDER_3D `EDIT` mới (một transaction):
    * bản cha → SUPERSEDED, chép món + lựa chọn, áp đổi mẫu / overrides / "Choose all remaining",
-   * yêu cầu sửa đang mở của bản cha → RESOLVED, `addressedCommentIds` → ADDRESSED, gộp nháp `roomDraftIds` rồi xóa,
-   * nháp còn lại chuyển sang version mới. Minor / Major và giới hạn Major tính riêng cho RENDER_3D.
+   * yêu cầu sửa đang mở của bản cha → RESOLVED, `addressedCommentIds` (Lead gửi) + comment Member đánh dấu trong các
+   * nháp được gộp → ADDRESSED, gộp nháp `roomDraftIds` rồi xóa, nháp còn lại chuyển sang version mới.
+   * Minor / Major và giới hạn Major tính riêng cho RENDER_3D; lần lưu đầu từ bản do hệ thống tạo luôn MINOR (bỏ qua
+   * `revisionType` client gửi).
    * @throws ForbiddenError `NOT_PROJECT_DESIGNER` (chỉ Lead) | `ROOM_ASSIGNED_TO_MEMBER`
    * @throws BadRequestError `INVALID_ADDRESSED_COMMENTS` | `INVALID_ROOM_DRAFTS`
    * @throws ConflictError `VERSION_NOT_CURRENT` | `ROOM_DRAFT_CONFLICT`
    * @throws BusinessRuleError `VERSION_NOT_EDITABLE` | `PROJECT_NOT_IN_PRODUCT_SELECTION` | `ROOM_DRAFT_NOT_READY`
-   *   | `STAGE_ALREADY_APPROVED` | `REVISION_LIMIT_REACHED` | `ELEMENT_NOT_IN_VERSION` | `PRODUCT_NOT_AVAILABLE`
-   *   | `PRODUCT_CATEGORY_MISMATCH` | `NO_CHANGES`
+   *   | `STAGE_ALREADY_APPROVED` | `REVISION_LIMIT_REACHED` | `REVISION_TYPE_REQUIRED`
+   *   | `ELEMENT_NOT_IN_VERSION` | `PRODUCT_NOT_AVAILABLE` | `PRODUCT_CATEGORY_MISMATCH` | `NO_CHANGES`
    */
   async saveEdit(
     versionId: string,
@@ -379,7 +391,6 @@ export class DesignProductsService {
       version,
       input.roomDraftIds,
     );
-    const revisionType: RevisionType = prepared ? 'MAJOR' : input.revisionType;
     let result: {
       id: string;
       skippedRoomIds: string[];
@@ -392,6 +403,14 @@ export class DesignProductsService {
           project.id,
           stageType,
         );
+        // Lần lưu đầu từ bản RENDER_3D do hệ thống tạo: luôn MINOR (bỏ qua giá trị client gửi, không tính Major), kể cả
+        // khi gộp nháp có thay đổi vị trí (nháp chuyển từ Layout); các lần sau gộp thay đổi vị trí luôn tính 1 lượt Major.
+        const revisionType: RevisionType | null =
+          this.designs.isAwaitingDesigner(stage)
+            ? 'MINOR'
+            : prepared
+              ? 'MAJOR'
+              : input.revisionType;
         await this.designs.assertCanAddRevision(
           project.id,
           stage,
@@ -533,8 +552,15 @@ export class DesignProductsService {
           stageType,
         );
         await this.designs.resolvePendingRevisions(parent.id, saved.id, now);
+        // Comment Member đánh dấu đã xử lý trong nháp được gộp: chỉ lấy comment gốc còn OPEN hiện ở bản cha
+        // (id không còn hợp lệ thì bỏ qua), cùng danh sách Lead gửi (đã kiểm ở trên).
+        const addressedFromDrafts =
+          await this.designComments.openRootIdsVisibleAt(
+            merged.addressedCommentIds,
+            parent,
+          );
         await this.designComments.markAddressedIn(
-          input.addressedCommentIds,
+          [...input.addressedCommentIds, ...addressedFromDrafts],
           saved,
         );
         await this.rooms.removeDrafts(merged.draftIds);

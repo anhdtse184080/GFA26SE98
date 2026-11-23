@@ -2,11 +2,13 @@ import { Inject, Injectable, Logger } from '@nestjs/common';
 import type { AuthUser } from '../../common/auth/auth-user.js';
 import {
   BusinessRuleError,
+  ConflictError,
   ForbiddenError,
   NotFoundError,
   RequestValidationError,
 } from '../../common/errors/index.js';
 import type { CadScene } from '../../common/ports/cad-files.js';
+import { CLOCK, type Clock } from '../../common/ports/clock.js';
 import {
   FILE_STORAGE,
   type FileStorage,
@@ -55,6 +57,8 @@ export interface StageVersions {
   versions: DesignVersion[];
   labels: Map<string, string>;
   revisionLimit: RevisionLimit;
+  /** Bản RENDER_3D do hệ thống tạo, Lead chưa lưu lần nào (khách chưa duyệt được); không có → `null`. */
+  awaitingDesignerId: string | null;
   /** Các tầng của căn nhà (xếp theo `level`): mỗi version chỉ có các tầng nằm trong `scene_json` của nó. */
   floors: Floor[];
 }
@@ -76,6 +80,8 @@ export interface VersionDetail {
   provisionalTotal: string | null;
   /** RENDER_3D: số món chưa chọn mẫu (kể cả món "Chưa xác định"); bản khác `null`. */
   unchosenCount: number | null;
+  /** Bản RENDER_3D do hệ thống tạo, Lead chưa lưu lần nào: khách chưa duyệt được (`DesignVersion.isAwaitingDesigner`). */
+  awaitingDesigner: boolean;
 }
 
 /** Một món đã chọn sản phẩm, đủ để dựng dòng báo giá (snapshot). */
@@ -119,6 +125,7 @@ export class DesignsService {
     private readonly apartments: ApartmentsService,
     private readonly uow: UnitOfWork,
     @Inject(FILE_STORAGE) private readonly storage: FileStorage,
+    @Inject(CLOCK) private readonly clock: Clock,
   ) {}
 
   // ---------- Version ----------
@@ -135,6 +142,9 @@ export class DesignsService {
       versions,
       labels: DesignVersion.labelsOf(versions),
       revisionLimit: await this.revisionLimitOf(project.id, versions),
+      awaitingDesignerId:
+        versions.find((v) => DesignVersion.isAwaitingDesigner(v, versions))
+          ?.id ?? null,
       floors: project.apartmentId
         ? await this.apartments.getFloors(project.apartmentId)
         : [],
@@ -168,6 +178,7 @@ export class DesignsService {
       unchosenCount: products
         ? elements.filter((e) => DesignElement.isUnchosen(e)).length
         : null,
+      awaitingDesigner: DesignVersion.isAwaitingDesigner(version, stage),
     };
   }
 
@@ -222,7 +233,8 @@ export class DesignsService {
    * đợt giai đoạn (nếu có).
    * Hết lượt Major vẫn ghi được (Designer còn sửa Minor được); chỉ chặn upload Major.
    * @throws ForbiddenError `NOT_PROJECT_CUSTOMER`
-   * @throws BusinessRuleError `STAGE_ALREADY_APPROVED` | `VERSION_NOT_CURRENT`
+   * Bản RENDER_3D do hệ thống tạo mà Lead chưa lưu lần nào → chưa yêu cầu sửa được (comment vẫn viết được).
+   * @throws BusinessRuleError `STAGE_ALREADY_APPROVED` | `VERSION_NOT_CURRENT` | `VERSION_NOT_SUBMITTED_BY_DESIGNER`
    */
   async requestRevision(
     versionId: string,
@@ -241,6 +253,13 @@ export class DesignsService {
       );
       this.assertStageOpen(stage);
       const current = this.currentOf(stage, versionId);
+      if (DesignVersion.isAwaitingDesigner(current, stage)) {
+        throw new BusinessRuleError(
+          'VERSION_NOT_SUBMITTED_BY_DESIGNER',
+          'Designer đang chọn sản phẩm: bản này do hệ thống tạo khi duyệt mặt bằng, chờ Designer lưu lần đầu rồi mới yêu cầu sửa được',
+          { designVersionId: current.id },
+        );
+      }
       current.requestRevision();
       await this.versions.saveStatuses([current]);
       // Bản bị trả về để sửa: bỏ hạn duyệt của đợt giai đoạn (job tự duyệt không xét).
@@ -285,13 +304,17 @@ export class DesignsService {
   }
 
   /**
-   * Khách yêu cầu đổi báo giá: bản RENDER_3D đã duyệt → REVISION_REQUESTED, ghi `revision_requests` (lý do, OPEN)
-   * để Lead sửa tiếp giai đoạn Products như một vòng sửa thường.
-   * TODO(reopen-old-version): khách hết lượt sửa, chọn duyệt một bản cũ (các bản sau SUPERSEDED) rồi yêu cầu đổi báo giá
-   * → bản được mở lại không phải bản mới nhất, Lead không sửa tiếp được (sửa trên web bám `stage.at(-1)`). Khi làm:
-   * theo quy tắc 6, tạo version mới chép từ bản cũ đó (như khôi phục bản cũ) rồi Lead sửa tiếp trên version mới.
+   * Khách yêu cầu đổi báo giá: mở lại giai đoạn Products để Lead sửa tiếp như một vòng sửa thường, ghi `revision_requests`
+   * (lý do, OPEN). Chạy trong transaction của bên gọi (module quotations), khóa các version RENDER_3D.
+   * - Bản đã duyệt là bản mới nhất: APPROVED → REVISION_REQUESTED, yêu cầu sửa ghi trên chính bản đó.
+   * - Bản đã duyệt là bản cũ (khách hết lượt sửa, chọn duyệt bản cũ, các bản sau SUPERSEDED): theo quy tắc 6 tạo version
+   *   RENDER_3D mới chép từ bản đó (`EDIT`, `MINOR`: không tính lượt Major, không kiểm `REVISION_LIMIT_REACHED`; giữ
+   *   món, lựa chọn kèm `unit_price_snapshot`, dùng lại file DXF), ở REVISION_REQUESTED, yêu cầu sửa ghi trên version
+   *   mới. Bản đã duyệt APPROVED → REVISION_REQUESTED → SUPERSEDED (giai đoạn không còn bản APPROVED để Lead lưu tiếp).
+   *   Nháp phòng còn nằm ở các bản SUPERSEDED không chuyển sang (như khi khách duyệt bản cũ).
    * @throws NotFoundError `DESIGN_VERSION_NOT_FOUND`
    * @throws BusinessRuleError `INVALID_DESIGN_VERSION_STATUS_TRANSITION`
+   * @throws ConflictError `DESIGN_VERSION_CONFLICT`
    */
   async reopenApprovedRender(
     versionId: string,
@@ -304,11 +327,19 @@ export class DesignsService {
       version.versionType,
     );
     const target = stage.find((v) => v.id === versionId) ?? version;
+    const latest = stage.at(-1) ?? target;
     target.reopen();
-    await this.versions.saveStatuses([target]);
+    let reopened = target;
+    if (latest.id !== target.id) {
+      target.supersede();
+      reopened = await this.copyApprovedRender(target, latest, stage);
+    }
+    await this.versions.saveStatuses(
+      reopened === target ? [target] : [target, reopened],
+    );
     await this.revisions.save(
       Object.assign(new RevisionRequest(), {
-        designVersionId: target.id,
+        designVersionId: reopened.id,
         requestedById: actorId,
         content: reason,
         status: 'OPEN',
@@ -316,6 +347,48 @@ export class DesignsService {
         resolvedAt: null,
       } satisfies Partial<RevisionRequest>),
     );
+  }
+
+  /** Version RENDER_3D mới (REVISION_REQUESTED) chép từ bản cũ đã duyệt `source`, đứng sau bản mới nhất `latest`. */
+  private async copyApprovedRender(
+    source: DesignVersion,
+    latest: DesignVersion,
+    stage: readonly DesignVersion[],
+  ): Promise<DesignVersion> {
+    const project = await this.projects.getProjectOrThrow(source.projectId);
+    const label = DesignVersion.labelsOf(stage).get(source.id) ?? '';
+    const now = this.clock.now();
+    const copy = Object.assign(new DesignVersion(), {
+      projectId: source.projectId,
+      milestoneId: source.milestoneId,
+      parentVersionId: source.id,
+      versionType: source.versionType,
+      versionNo: latest.versionNo + 1,
+      revisionType: 'MINOR',
+      sourceType: 'EDIT',
+      sceneJson: source.sceneJson,
+      title: `Mở lại ${label} theo yêu cầu đổi báo giá`.replace(/\s+/g, ' '),
+      description: null,
+      status: 'SUBMITTED',
+      sourceGenerationId: null,
+      // Hành động hệ thống khi khách yêu cầu đổi báo giá: ghi cho Lead (người sửa tiếp).
+      createdById: project.designerId ?? source.createdById,
+      submittedAt: now,
+      approvedAt: null,
+    } satisfies Partial<DesignVersion>);
+    const saved = await this.versions.createWithContent(
+      copy,
+      (await this.versions.findElements(source.id)).map((e) => copyElement(e)),
+      await this.drawingCopies(source.id),
+    );
+    if (!saved) {
+      throw new ConflictError(
+        'DESIGN_VERSION_CONFLICT',
+        'Có version khác vừa được tạo cùng lúc, vui lòng thử lại',
+      );
+    }
+    saved.requestRevision();
+    return saved;
   }
 
   // ---------- Hồ sơ bàn giao (module quotations dùng; không kiểm tra quyền, ghi trong transaction của bên gọi) ----------
@@ -467,7 +540,28 @@ export class DesignsService {
   }
 
   /**
-   * Quy tắc 6, 7: bản đầu không có `revisionType`; từ bản thứ hai bắt buộc; số bản MAJOR ≤ giới hạn (tính riêng từng giai đoạn).
+   * Bản mới nhất của giai đoạn là bản RENDER_3D do hệ thống tạo mà Lead chưa lưu lần nào
+   * (`DesignVersion.isAwaitingDesigner`): lần lưu / upload đầu này của Lead không phải một vòng sửa.
+   */
+  isAwaitingDesigner(stage: readonly DesignVersion[]): boolean {
+    const latest = stage.at(-1);
+    return !!latest && DesignVersion.isAwaitingDesigner(latest, stage);
+  }
+
+  /**
+   * `revision_type` thật của bản sắp tạo: lần lưu / upload đầu của Lead từ bản RENDER_3D do hệ thống tạo luôn `MINOR`
+   * (bỏ qua giá trị client gửi, không tính Major; quy tắc 6: từ bản thứ hai luôn có `revision_type`); còn lại = `requested`.
+   */
+  revisionTypeFor(
+    stage: readonly DesignVersion[],
+    requested: RevisionType | null,
+  ): RevisionType | null {
+    return this.isAwaitingDesigner(stage) ? 'MINOR' : requested;
+  }
+
+  /**
+   * Quy tắc 6, 7: bản đầu không có `revisionType`; từ bản thứ hai bắt buộc; số bản MAJOR ≤ giới hạn (tính riêng từng
+   * giai đoạn). `revisionType` là giá trị đã qua `revisionTypeFor`.
    * @throws BusinessRuleError `STAGE_ALREADY_APPROVED` | `REVISION_TYPE_NOT_ALLOWED` | `REVISION_TYPE_REQUIRED`
    *   | `REVISION_LIMIT_REACHED`
    */
@@ -477,14 +571,15 @@ export class DesignsService {
     revisionType: RevisionType | null,
   ): Promise<void> {
     this.assertStageOpen(stage);
-    if (stage.length === 0 && revisionType !== null) {
+    const first = stage.length === 0;
+    if (first && revisionType !== null) {
       throw new BusinessRuleError(
         'REVISION_TYPE_NOT_ALLOWED',
         'Bản đầu tiên của giai đoạn không chọn MINOR / MAJOR',
         { revisionType },
       );
     }
-    if (stage.length > 0 && revisionType === null) {
+    if (!first && revisionType === null) {
       throw new BusinessRuleError(
         'REVISION_TYPE_REQUIRED',
         'Bản sửa phải chọn MINOR hoặc MAJOR',

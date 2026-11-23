@@ -63,7 +63,7 @@ export class CommentsRepository {
       .getMany();
   }
 
-  /** Một comment kèm đủ thông tin để trả về API. */
+  /** Một comment kèm đủ thông tin để trả về API (tác giả, version, món, sản phẩm đề xuất kèm supplier). */
   findDetailById(id: string): Promise<Comment | null> {
     return this.withDetails().andWhere('c.id = :id', { id }).getOne();
   }
@@ -112,6 +112,8 @@ export class CommentsRepository {
       .innerJoinAndSelect('c.designVersion', 'v')
       .innerJoinAndSelect('c.author', 'a')
       .innerJoinAndSelect('a.role', 'r')
-      .leftJoinAndSelect('c.designElement', 'e');
+      .leftJoinAndSelect('c.designElement', 'e')
+      .leftJoinAndSelect('c.proposedProduct', 'pp')
+      .leftJoinAndSelect('pp.supplier', 'pps');
   }
 }

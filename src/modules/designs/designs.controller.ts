@@ -1,6 +1,7 @@
 import {
   Body,
   Controller,
+  Delete,
   Get,
   HttpCode,
   HttpStatus,
@@ -57,6 +58,7 @@ import {
   RoomDraftUploadDto,
   SaveDesignEditDto,
   SaveRoomDraftDto,
+  CommentStatusQueryDto,
   UpdateCommentStatusDto,
   UpdateConceptDto,
   UpdateRoomDraftStatusDto,
@@ -154,9 +156,12 @@ export class DesignsController {
   /**
    * Designer của dự án upload DXF mặt bằng theo tầng (multipart, mỗi file ≤ 20 MB): field `files` + `floors` (JSON,
    * cùng thứ tự; tầng có sẵn `{floorId}` hoặc tầng mới `{level, name, floorHeightMm}`), hoặc kiểu cũ một field `file`.
-   * Một lần upload = một version cho cả nhà; tầng không upload chép từ bản trước. `addressedCommentIds` (JSON)
-   * → ADDRESSED. Bản đầu không gửi `revisionType`; từ bản 2 bắt buộc MINOR | MAJOR; hết lượt Major → 422
-   * REVISION_LIMIT_REACHED. File không phải DXF / `floors` không khớp số file → 400.
+   * Một lần upload = một version cho cả nhà; tầng không upload chép từ bản trước. `addressedCommentIds` (JSON: comment
+   * gốc OPEN đang hiện ở bản hiện tại) → ADDRESSED; id sai hoặc gửi kèm bản đầu của giai đoạn → 400
+   * INVALID_ADDRESSED_COMMENTS (`details.invalidCommentIds`, kiểm trước khi lưu file). Bản đầu không gửi `revisionType`
+   * (lần đầu Lead upload từ bản chọn sản phẩm do hệ thống tạo: bỏ qua giá trị gửi lên, luôn MINOR); từ bản 2
+   * bắt buộc MINOR | MAJOR; hết lượt Major → 422 REVISION_LIMIT_REACHED. File không phải DXF / `floors` không khớp số
+   * file → 400.
    */
   @Roles('DESIGNER')
   @Post('projects/:projectId/design-versions')
@@ -235,7 +240,10 @@ export class DesignsController {
     });
   }
 
-  /** Khách yêu cầu sửa bản hiện tại. */
+  /**
+   * Khách yêu cầu sửa bản hiện tại. Bản chọn sản phẩm do hệ thống tạo mà Designer chưa lưu lần nào (`awaitingDesigner`)
+   * → 422 VERSION_NOT_SUBMITTED_BY_DESIGNER.
+   */
   @Roles('CUSTOMER')
   @Post('design-versions/:id/revision-requests')
   async requestRevision(
@@ -368,7 +376,10 @@ export class DesignsController {
    * Designer lưu chỉnh sửa trên bản RENDER_3D hiện tại thành version mới: đổi mẫu cùng danh mục (`selections`),
    * thuộc tính (`overrides`), `chooseAllRemaining`. Sai danh mục → 422 PRODUCT_CATEGORY_MISMATCH.
    * `addressedCommentIds` (comment gốc OPEN đang hiện ở bản đang sửa, kể cả chuyển từ bản trước) → ADDRESSED ở version mới;
-   * id sai → 400 INVALID_ADDRESSED_COMMENTS.
+   * id sai → 400 INVALID_ADDRESSED_COMMENTS. Comment Member đánh dấu trong các nháp được gộp cũng → ADDRESSED (id không
+   * còn hợp lệ thì bỏ qua). `revisionType`: lần lưu đầu từ bản do hệ thống tạo (`awaitingDesigner`) bỏ qua giá trị
+   * gửi lên, luôn MINOR (không tính Major, kể cả gộp nháp có thay đổi vị trí); các lần sau bắt buộc (422
+   * REVISION_TYPE_REQUIRED), gộp nháp có thay đổi vị trí luôn MAJOR.
    * Lead không sửa trực tiếp món trong phòng đang giao cho Member → 403 ROOM_ASSIGNED_TO_MEMBER (`details.roomIds`);
    * thay đổi đến từ `roomDraftIds` vẫn gộp. Một món vừa trong nháp đang gộp vừa được Lead sửa → 409 ROOM_DRAFT_CONFLICT.
    * `chooseAllRemaining` bỏ qua món trong phòng đang giao cho Member, trả các phòng đó ở `skippedRoomIds`.
@@ -384,7 +395,7 @@ export class DesignsController {
       await this.designProducts.saveEdit(id, actor, {
         title: dto.title,
         description: dto.description ?? null,
-        revisionType: dto.revisionType,
+        revisionType: dto.revisionType ?? null,
         selections: dto.selections ?? [],
         overrides: dto.overrides ?? [],
         chooseAllRemaining: dto.chooseAllRemaining ?? false,
@@ -503,6 +514,22 @@ export class DesignsController {
   }
 
   /**
+   * Bỏ nháp của phòng (đổi mẫu + thay đổi vị trí từ DXF), vd khi hết lượt Major không gộp được nháp DXF. Chủ nháp hoặc
+   * Lead; người khác → 403 ROOM_NOT_ASSIGNED. Chưa có nháp → 404 ROOM_DRAFT_NOT_FOUND; không phải bản mới nhất → 409
+   * VERSION_NOT_CURRENT. File DXF Member upload không còn nháp nào giữ thì bị xóa.
+   */
+  @Roles('DESIGNER')
+  @Delete('design-versions/:id/room-drafts/:roomId')
+  @HttpCode(HttpStatus.NO_CONTENT)
+  async deleteRoomDraft(
+    @Param('id', new ParseUUIDPipe()) id: string,
+    @Param('roomId', new ParseUUIDPipe()) roomId: string,
+    @CurrentUser() actor: AuthUser,
+  ): Promise<void> {
+    await this.designRoomUploads.deleteDraft(id, roomId, actor);
+  }
+
+  /**
    * So 2 version cùng dự án, cùng giai đoạn: món thêm / xóa / dời / đổi mẫu / đổi thuộc tính (ghép theo tầng + handle),
    * tường / cửa theo tầng, chênh lệch tổng tiền. `floorId`: chỉ so tầng đó.
    */
@@ -588,7 +615,9 @@ export class DesignsController {
 
   /**
    * Comment theo món (`designElementId`), chỗ trống (`pinPosition` + `floorId` khi version nhiều tầng), chung;
-   * hoặc trả lời (`parentCommentId`).
+   * hoặc trả lời (`parentCommentId`). Comment theo món không gửi `pinPosition` → lấy vị trí món.
+   * `proposedProductId`: chỉ khách đề xuất đổi mẫu (comment gốc theo món, bản RENDER_3D, sản phẩm đang bán cùng danh
+   * mục), sai / vai khác gửi → 422 INVALID_PROPOSED_PRODUCT; response có `proposedProduct`.
    */
   @Roles('CUSTOMER', 'DESIGNER', 'STAFF')
   @Post('design-versions/:id/comments')
@@ -603,6 +632,7 @@ export class DesignsController {
       designElementId: dto.designElementId,
       pinPosition: dto.pinPosition,
       parentCommentId: dto.parentCommentId,
+      proposedProductId: dto.proposedProductId,
     });
     return CommentResponseDto.fromThread(result.threads[0], result.labels);
   }
@@ -610,19 +640,27 @@ export class DesignsController {
   /**
    * Đổi trạng thái comment gốc: `ADDRESS` (Designer, ở bản hiện tại; `addressedInVersionId` bỏ trống = bản hiện tại, bản khác → 422 INVALID_ADDRESSED_VERSION), `ACCEPT` / `REOPEN` (khách;
    * REOPEN kèm `reply`). Sai chuyển trạng thái → 422 INVALID_COMMENT_STATUS_TRANSITION.
+   * `?viewVersionId=`: trả thread nhìn từ version đó (vd bản đang xem mới hơn bản của comment); khác dự án / giai đoạn
+   * hoặc cũ hơn version của comment → 400 INVALID_VIEW_VERSION.
    */
   @Roles('CUSTOMER', 'DESIGNER')
   @Patch('comments/:id/status')
   async changeCommentStatus(
     @Param('id', new ParseUUIDPipe()) id: string,
     @Body() dto: UpdateCommentStatusDto,
+    @Query() query: CommentStatusQueryDto,
     @CurrentUser() actor: AuthUser,
   ): Promise<CommentResponseDto> {
-    const result = await this.designComments.changeCommentStatus(id, actor, {
-      action: dto.action,
-      addressedInVersionId: dto.addressedInVersionId,
-      reply: dto.reply,
-    });
+    const result = await this.designComments.changeCommentStatus(
+      id,
+      actor,
+      {
+        action: dto.action,
+        addressedInVersionId: dto.addressedInVersionId,
+        reply: dto.reply,
+      },
+      query.viewVersionId,
+    );
     return CommentResponseDto.fromThread(result.threads[0], result.labels);
   }
 }

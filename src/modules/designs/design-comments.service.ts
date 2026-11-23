@@ -6,6 +6,7 @@ import {
   NotFoundError,
 } from '../../common/errors/index.js';
 import { UnitOfWork } from '../../database/unit-of-work.js';
+import { ProductsService } from '../products/products.service.js';
 import type { Project } from '../projects/entities/project.entity.js';
 import { CommentsRepository } from './comments.repository.js';
 import { DesignVersionsRepository } from './design-versions.repository.js';
@@ -36,6 +37,8 @@ export interface CreateCommentInput {
   designElementId?: string;
   pinPosition?: PinPosition;
   parentCommentId?: string;
+  /** Khách đề xuất đổi mẫu (Core 5): chỉ comment gốc theo món trên bản RENDER_3D, sản phẩm đang bán cùng danh mục với món. */
+  proposedProductId?: string;
 }
 
 export type CommentStatusChange =
@@ -55,6 +58,7 @@ export class DesignCommentsService {
     private readonly comments: CommentsRepository,
     private readonly versions: DesignVersionsRepository,
     private readonly designs: DesignsService,
+    private readonly products: ProductsService,
     private readonly uow: UnitOfWork,
   ) {}
 
@@ -92,9 +96,12 @@ export class DesignCommentsService {
   /**
    * Comment gốc (theo món / chỗ trống / chung) chỉ viết trên bản hiện tại. Trả lời (1 tầng) được trên mọi comment gốc
    * đang hiện ở version này; câu trả lời lưu ở version của comment gốc.
+   * Comment theo món không gửi `pinPosition` → lấy vị trí món (để món bị xóa ở bản sau vẫn hiện theo điểm ghim + tầng).
+   * `proposedProductId` (khách đề xuất đổi mẫu): chỉ CUSTOMER, comment gốc theo món trên bản RENDER_3D, sản phẩm đang bán và
+   * cùng danh mục với món; Designer áp dụng qua lưu chỉnh sửa như thường.
    * @throws NotFoundError `COMMENT_NOT_FOUND`
    * @throws BusinessRuleError `VERSION_NOT_CURRENT` | `ELEMENT_NOT_IN_VERSION` | `INVALID_REPLY`
-   *   | `FLOOR_MISMATCH` | `FLOOR_REQUIRED` | `FLOOR_NOT_IN_VERSION` | `FLOOR_NOT_ALLOWED`
+   *   | `FLOOR_MISMATCH` | `FLOOR_REQUIRED` | `FLOOR_NOT_IN_VERSION` | `FLOOR_NOT_ALLOWED` | `INVALID_PROPOSED_PRODUCT`
    */
   async createComment(
     versionId: string,
@@ -106,6 +113,18 @@ export class DesignCommentsService {
       actor,
     );
     this.assertVersionNotLocked(version, project);
+    if (
+      input.proposedProductId !== undefined &&
+      (actor.role !== 'CUSTOMER' ||
+        input.parentCommentId !== undefined ||
+        input.designElementId === undefined ||
+        version.versionType !== 'RENDER_3D')
+    ) {
+      throw this.invalidProposedProduct(
+        input.proposedProductId,
+        'Chỉ khách hàng đề xuất đổi mẫu, trong comment gốc theo món ở bản chọn sản phẩm (RENDER_3D)',
+      );
+    }
     const comment: Comment = Object.assign(new Comment(), {
       authorId: actor.id,
       content: input.content,
@@ -126,6 +145,7 @@ export class DesignCommentsService {
       comment.floorId = parent.floorId;
     } else {
       await this.designs.assertCurrentVersion(version, true);
+      let elementPin: PinPosition | null = null;
       if (input.designElementId !== undefined) {
         const element = await this.versions.findElementById(
           input.designElementId,
@@ -146,6 +166,13 @@ export class DesignCommentsService {
         }
         comment.designElementId = element.id;
         comment.floorId = element.floorId;
+        elementPin = this.pinOfElement(element);
+        if (input.proposedProductId !== undefined) {
+          comment.proposedProductId = await this.choosableProposal(
+            input.proposedProductId,
+            element,
+          );
+        }
       } else if (input.pinPosition !== undefined) {
         comment.floorId = this.pinFloorOf(version, input.floorId);
       } else if (input.floorId !== undefined) {
@@ -157,7 +184,7 @@ export class DesignCommentsService {
       comment.designVersionId = version.id;
       comment.pinPosition = input.pinPosition
         ? { x: input.pinPosition.x, y: input.pinPosition.y }
-        : null;
+        : elementPin;
     }
     const saved = await this.comments.save(comment);
     return this.threadOf(saved.id, version);
@@ -166,7 +193,10 @@ export class DesignCommentsService {
   /**
    * Đổi trạng thái comment gốc (quy tắc 14): Designer ADDRESS (ở bản hiện tại của giai đoạn, có thể chính là bản của
    * comment; bỏ trống `addressedInVersionId` = bản hiện tại), khách ACCEPT → RESOLVED hoặc REOPEN ("Not yet", kèm câu trả lời) → OPEN.
+   * `viewVersionId`: trả thread nhìn từ version đó (cùng dự án, cùng giai đoạn, không cũ hơn version của comment; kiểm
+   * trước khi đổi trạng thái); bỏ trống = version của comment.
    * @throws NotFoundError `COMMENT_NOT_FOUND` | `DESIGN_VERSION_NOT_FOUND`
+   * @throws BadRequestError `INVALID_VIEW_VERSION`
    * @throws ForbiddenError `NOT_PROJECT_DESIGNER` | `NOT_PROJECT_CUSTOMER`
    * @throws BusinessRuleError `INVALID_COMMENT_STATUS_TRANSITION` | `INVALID_ADDRESSED_VERSION` | `REPLY_REQUIRED`
    */
@@ -174,6 +204,7 @@ export class DesignCommentsService {
     commentId: string,
     actor: AuthUser,
     change: CommentStatusChange,
+    viewVersionId?: string,
   ): Promise<VersionComments> {
     const comment = await this.getCommentOrThrow(commentId);
     const { version, project } = await this.designs.getAccessibleDrawingVersion(
@@ -181,6 +212,10 @@ export class DesignCommentsService {
       actor,
     );
     this.assertVersionNotLocked(version, project);
+    const view =
+      viewVersionId === undefined
+        ? version
+        : await this.viewVersionOf(version, viewVersionId);
     switch (change.action) {
       case 'ADDRESS': {
         this.designs.assertProjectDesigner(project, actor);
@@ -227,20 +262,23 @@ export class DesignCommentsService {
         break;
       }
     }
-    return this.threadOf(comment.id, version);
+    return this.threadOf(comment.id, view);
   }
 
   /**
-   * Lưu bản sửa trên web chỉ nhận comment gốc OPEN đang hiện ở bản đang sửa: viết ở bản đó hoặc chuyển từ bản trước
-   * cùng dự án, cùng giai đoạn.
+   * Lưu bản sửa (trên web hoặc upload DXF) chỉ nhận comment gốc OPEN đang hiện ở bản đang sửa: viết ở bản đó hoặc
+   * chuyển từ bản trước cùng dự án, cùng giai đoạn. `version = null` (bản đầu của giai đoạn, chưa có bản để sửa):
+   * mọi id đều sai.
    * @throws BadRequestError `INVALID_ADDRESSED_COMMENTS` (kèm `invalidCommentIds`)
    */
   async assertOpenRootsVisibleAt(
     commentIds: readonly string[],
-    version: DesignVersion,
+    version: DesignVersion | null,
   ): Promise<void> {
     const ids = [...new Set(commentIds)];
-    const valid = new Set(await this.openRootIdsVisibleAt(ids, version));
+    const valid = new Set(
+      version ? await this.openRootIdsVisibleAt(ids, version) : [],
+    );
     const invalidCommentIds = ids.filter((id) => !valid.has(id));
     if (invalidCommentIds.length) {
       throw new BadRequestError(
@@ -295,6 +333,71 @@ export class DesignCommentsService {
   }
 
   // ---------- Private ----------
+
+  /**
+   * Version để nhìn thread sau khi đổi trạng thái: cùng dự án, cùng giai đoạn, không cũ hơn version của comment.
+   * @throws BadRequestError `INVALID_VIEW_VERSION`
+   */
+  private async viewVersionOf(
+    commentVersion: DesignVersion,
+    viewVersionId: string,
+  ): Promise<DesignVersion> {
+    const view = await this.versions.findById(viewVersionId);
+    if (
+      !view ||
+      view.projectId !== commentVersion.projectId ||
+      view.versionType !== commentVersion.versionType ||
+      view.versionNo < commentVersion.versionNo
+    ) {
+      throw new BadRequestError(
+        'INVALID_VIEW_VERSION',
+        'Version để xem phải cùng dự án, cùng giai đoạn và không cũ hơn version của comment',
+        { viewVersionId },
+      );
+    }
+    return view;
+  }
+
+  /**
+   * Sản phẩm khách đề xuất cho món: đang bán và cùng danh mục với món (món không có danh mục → không đề xuất được).
+   * @throws BusinessRuleError `INVALID_PROPOSED_PRODUCT`
+   */
+  private async choosableProposal(
+    productId: string,
+    element: DesignElement,
+  ): Promise<string> {
+    const [product] = await this.products.findChoosable({ ids: [productId] });
+    if (
+      !product ||
+      !element.categoryId ||
+      product.categoryId !== element.categoryId
+    ) {
+      throw this.invalidProposedProduct(
+        productId,
+        'Sản phẩm đề xuất phải đang bán và cùng danh mục với món',
+      );
+    }
+    return product.id;
+  }
+
+  private invalidProposedProduct(
+    productId: string,
+    message: string,
+  ): BusinessRuleError {
+    return new BusinessRuleError('INVALID_PROPOSED_PRODUCT', message, {
+      proposedProductId: productId,
+    });
+  }
+
+  /** Điểm ghim mặc định của comment theo món: vị trí món (mét); món chưa có vị trí → `null`. */
+  private pinOfElement(element: DesignElement): PinPosition | null {
+    const position = element.position;
+    return position &&
+      Number.isFinite(position.x) &&
+      Number.isFinite(position.y)
+      ? { x: position.x, y: position.y }
+      : null;
+  }
 
   /**
    * Version ghi nhận ADDRESS: bản hiện tại (mới nhất, chưa SUPERSEDED / APPROVED) trong giai đoạn của comment, nên luôn

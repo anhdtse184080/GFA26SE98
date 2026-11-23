@@ -119,12 +119,20 @@ export class DesignVersionResponseDto {
   createdAt: Date;
   /** Các tầng có bản vẽ trong version, theo `level` */
   floors: VersionFloorRefDto[];
+  /**
+   * true = bản chọn sản phẩm (RENDER_3D) do hệ thống tạo khi khách duyệt Layout, Lead chưa lưu lần nào: khách chưa
+   * duyệt được (422 VERSION_NOT_SUBMITTED_BY_DESIGNER), frontend ẩn nút Approve ("Designer is choosing products");
+   * chưa yêu cầu sửa được (cùng mã lỗi), comment vẫn viết được; lần lưu đầu của Lead luôn MINOR (`revisionType` gửi lên
+   * bị bỏ qua).
+   */
+  awaitingDesigner: boolean;
 
   /** `version` phải được tải kèm `createdBy`. `floors`: các tầng của căn (lọc theo `scene_json` của version). */
   static from(
     version: DesignVersion,
     label: string,
     floors: readonly Floor[],
+    awaitingDesigner = false,
   ): DesignVersionResponseDto {
     const creator = version.createdBy;
     const inVersion = new Set(
@@ -152,6 +160,7 @@ export class DesignVersionResponseDto {
         .filter((f) => inVersion.has(f.id))
         .sort((a, b) => a.level - b.level)
         .map((f) => VersionFloorRefDto.from(f)),
+      awaitingDesigner,
     });
   }
 }
@@ -179,6 +188,7 @@ export class DesignVersionListResponseDto {
           v,
           stage.labels.get(v.id) ?? '',
           stage.floors,
+          v.id === stage.awaitingDesignerId,
         ),
       ),
       revisionLimit: RevisionLimitDto.from(stage.revisionLimit),
@@ -333,6 +343,7 @@ export class DesignVersionDetailResponseDto extends DesignVersionResponseDto {
         detail.version,
         detail.label,
         detail.floors.map((f) => f.floor),
+        detail.awaitingDesigner,
       ),
       {
         floors: detail.floors.map((f): VersionFloorDto =>
@@ -613,6 +624,18 @@ export class CommentReplyDto {
   }
 }
 
+export class ProposedProductDto {
+  id: string;
+  name: string;
+  /** VND, giá hiện tại (so với món đang chọn để hiện chênh lệch) */
+  price: string;
+  supplier: SupplierRefDto;
+  /** API tải ảnh theo quyền dự án; null = chưa có ảnh hoặc sản phẩm đã ngừng bán */
+  thumbnailUrl: string | null;
+  /** false = sản phẩm đã ngừng bán hoặc supplier ngừng hợp tác */
+  available: boolean;
+}
+
 export class CommentResponseDto extends CommentReplyDto {
   /** Nhãn version comment được viết (v1, v1.1…) */
   versionLabel: string;
@@ -631,6 +654,8 @@ export class CommentResponseDto extends CommentReplyDto {
   /** Món đó ở version đang xem (tìm theo floorId + dxfHandle); null = không theo món hoặc món đã bị xóa (dùng pinPosition) */
   currentElement: ElementRefDto | null;
   addressedInVersionId: string | null;
+  /** Khách đề xuất đổi sang mẫu này (comment theo món ở bản RENDER_3D); null = không đề xuất */
+  proposedProduct: ProposedProductDto | null;
   replies: CommentReplyDto[];
 
   static fromThread(
@@ -651,6 +676,7 @@ export class CommentResponseDto extends CommentReplyDto {
         element: elementRef(comment.designElement ?? null),
         currentElement: elementRef(thread.currentElement),
         addressedInVersionId: comment.addressedInVersionId,
+        proposedProduct: proposedProductOf(comment),
         replies: thread.replies.map((r) => CommentReplyDto.from(r)),
       },
     );
@@ -841,6 +867,24 @@ function modelUrl(elementId: string, product: Product): string | null {
   return product.model3dKey
     ? `/design-elements/${elementId}/model-3d?productId=${product.id}`
     : null;
+}
+
+/** Sản phẩm khách đề xuất (`comment` phải được tải kèm `proposedProduct.supplier`). */
+function proposedProductOf(comment: Comment): ProposedProductDto | null {
+  const product = comment.proposedProduct;
+  const supplier = product?.supplier;
+  if (!product || !supplier || !comment.designElementId) return null;
+  const available = product.isVisibleToBuyers();
+  return {
+    id: product.id,
+    name: product.name,
+    price: product.price,
+    supplier: { id: supplier.userId, companyName: supplier.companyName },
+    thumbnailUrl: available
+      ? thumbnailUrl(comment.designElementId, product)
+      : null,
+    available,
+  };
 }
 
 /** API tải ảnh sản phẩm cho món, quyền theo dự án (route `/products/:id/thumbnail` không cho Customer). */
