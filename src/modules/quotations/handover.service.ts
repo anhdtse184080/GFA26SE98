@@ -17,6 +17,10 @@ import {
   FILE_STORAGE,
   type FileStorage,
 } from '../../common/ports/file-storage.js';
+import {
+  IMAGE_PREVIEW_RENDERER,
+  type ImagePreviewRenderer,
+} from '../../common/ports/image-preview-renderer.js';
 import { MAILER, type Mailer } from '../../common/ports/mailer.js';
 import { detectImageType } from '../../common/upload/image-type.js';
 import {
@@ -63,6 +67,9 @@ const ALLOWED_FILES: Readonly<Record<HandoverAssetType, string>> = {
   MODEL_3D: '.glb',
   DOCUMENT: '.pdf, .csv, .xlsx',
 };
+
+/** Ảnh xem trước: cạnh dài tối đa (px). */
+export const HANDOVER_PREVIEW_MAX_EDGE = 1280;
 
 const PDF_SIGNATURE = Buffer.from('%PDF-', 'ascii');
 const ZIP_SIGNATURE = Buffer.from([0x50, 0x4b, 0x03, 0x04]);
@@ -146,6 +153,8 @@ export class HandoverService {
     @Inject(CLOCK) private readonly clock: Clock,
     @Inject(FILE_STORAGE) private readonly storage: FileStorage,
     @Inject(MAILER) private readonly mailer: Mailer,
+    @Inject(IMAGE_PREVIEW_RENDERER)
+    private readonly previews: ImagePreviewRenderer,
   ) {}
 
   // ---------- Đọc ----------
@@ -211,12 +220,73 @@ export class HandoverService {
     return { data, contentType: asset.mimeType, fileName: asset.fileName };
   }
 
+  /**
+   * Xem trước một file hồ sơ (không phải bản gốc tải về): RENDER_IMAGE → JPEG thu nhỏ (cạnh dài ≤ 1280 px) có
+   * watermark `PREVIEW · <mã dự án>`; MODEL_3D → file .glb gốc (bên gọi trả `inline`); DOCUMENT → 404.
+   * Ai xem được: Lead, Member, Staff phụ trách, Admin luôn được; Customer khi hồ sơ SUBMITTED | APPROVED (không cần
+   * đợt FINAL_PACKAGE PAID). Ảnh concept (route `/design-assets/:id` dùng chung) → ảnh gốc, cùng quyền xem concept.
+   * @throws NotFoundError `DESIGN_ASSET_NOT_FOUND` | `DESIGN_FILE_NOT_FOUND` | `PREVIEW_NOT_AVAILABLE`
+   * @throws ForbiddenError `DOWNLOAD_FORBIDDEN` (`details.reason`: `NOT_SUBMITTED`)
+   */
+  async previewAsset(assetId: string, actor: AuthUser): Promise<HandoverFile> {
+    if (await this.concepts.isConceptImage(assetId)) {
+      return this.concepts.downloadImage(assetId, actor);
+    }
+    const asset = await this.getHandoverAssetOrThrow(assetId);
+    const state = await this.loadStateOfAsset(asset, actor);
+    if (asset.assetType === 'DOCUMENT') {
+      throw new NotFoundError(
+        'PREVIEW_NOT_AVAILABLE',
+        'File tài liệu không có bản xem trước',
+        { designAssetId: asset.id, assetType: asset.assetType },
+      );
+    }
+    if (
+      actor.role === 'CUSTOMER' &&
+      state.status !== 'SUBMITTED' &&
+      state.status !== 'APPROVED'
+    ) {
+      throw new ForbiddenError(
+        'DOWNLOAD_FORBIDDEN',
+        'Khách hàng xem trước được hồ sơ sau khi Lead nộp',
+        {
+          designAssetId: asset.id,
+          handoverStatus: state.status,
+          reason: 'NOT_SUBMITTED',
+        },
+      );
+    }
+    const data = await this.designs.readAssetFile(asset);
+    if (!data) {
+      throw new NotFoundError(
+        'DESIGN_FILE_NOT_FOUND',
+        'File hồ sơ không còn trên kho lưu trữ',
+        { designAssetId: asset.id },
+      );
+    }
+    if (asset.assetType === 'MODEL_3D') {
+      return { data, contentType: asset.mimeType, fileName: asset.fileName };
+    }
+    const preview = await this.previews.renderWatermarkedPreview(data, {
+      maxEdge: HANDOVER_PREVIEW_MAX_EDGE,
+      watermark: `PREVIEW · ${state.project.code}`,
+    });
+    const base = asset.fileName.replace(/\.[^.]*$/, '') || 'preview';
+    return {
+      data: preview,
+      contentType: 'image/jpeg',
+      fileName: `${base}-preview.jpg`,
+    };
+  }
+
   // ---------- Lead ----------
 
   /**
-   * Lead thêm file hồ sơ cùng một loại (`assetType`) khi chưa nộp hoặc khách đang yêu cầu sửa.
+   * Lead thêm file hồ sơ cùng một loại (`assetType`) khi chưa nộp hoặc khách đang yêu cầu sửa. Khách phải trả đợt
+   * RENDER_3D trước (không có đợt / CANCELLED → không chặn); kiểm trước khi lưu file. Xóa file không bị chặn.
    * @throws ForbiddenError `NOT_PROJECT_DESIGNER`
-   * @throws BusinessRuleError `INVALID_HANDOVER_STATUS` | `INVALID_ASSET_FILE` | `HANDOVER_ASSET_LIMIT_REACHED`
+   * @throws BusinessRuleError `INVALID_HANDOVER_STATUS` | `PREVIOUS_MILESTONE_UNPAID` | `INVALID_ASSET_FILE` |
+   *   `HANDOVER_ASSET_LIMIT_REACHED`
    * @throws RequestValidationError `files` (không gửi file)
    */
   async uploadAssets(
@@ -228,6 +298,7 @@ export class HandoverService {
     const state = await this.loadState(versionId, actor);
     this.designs.assertProjectDesigner(state.project, actor);
     this.assertEditable(state);
+    await this.contracts.assertStagePaid(state.project.id, 'RENDER_3D');
     if (files.length === 0) {
       throw new RequestValidationError([
         { field: 'files', errors: ['Cần chọn ít nhất một file'] },

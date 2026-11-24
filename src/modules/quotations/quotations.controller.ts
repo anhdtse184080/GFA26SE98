@@ -3,6 +3,7 @@ import {
   Controller,
   Delete,
   Get,
+  Header,
   HttpCode,
   HttpStatus,
   Param,
@@ -178,7 +179,8 @@ export class QuotationsController {
   /**
    * Lead thêm file hồ sơ (multipart `files`, tối đa 10 file/lần, cùng một `assetType`): RENDER_IMAGE .png/.jpg ≤ 20 MB
    * (≤ 30 file), MODEL_3D .glb ≤ 100 MB (≤ 10 file), DOCUMENT .pdf/.csv/.xlsx ≤ 20 MB (≤ 20 file). Chỉ khi chưa nộp hoặc
-   * khách yêu cầu sửa. Sai định dạng → 422 INVALID_ASSET_FILE; quá số file → 422 HANDOVER_ASSET_LIMIT_REACHED.
+   * khách yêu cầu sửa. Khách chưa trả đợt chọn sản phẩm (RENDER_3D) → 422 PREVIOUS_MILESTONE_UNPAID (kiểm trước khi
+   * lưu file). Sai định dạng → 422 INVALID_ASSET_FILE; quá số file → 422 HANDOVER_ASSET_LIMIT_REACHED.
    */
   @Roles('DESIGNER')
   @Post('design-versions/:id/handover-assets')
@@ -240,6 +242,28 @@ export class QuotationsController {
       type: file.contentType,
       length: file.data.length,
       disposition: `attachment; filename*=UTF-8''${encodeURIComponent(file.fileName)}`,
+    });
+  }
+
+  /**
+   * Xem trước một file hồ sơ, trả `inline`, `Cache-Control: private, no-store`: RENDER_IMAGE → JPEG thu nhỏ (cạnh dài
+   * ≤ 1280 px) có watermark; MODEL_3D → .glb gốc; DOCUMENT → 404 PREVIEW_NOT_AVAILABLE. Customer xem được khi hồ sơ
+   * SUBMITTED | APPROVED (không cần trả đợt cuối; trước đó → 403 DOWNLOAD_FORBIDDEN, `details.reason = NOT_SUBMITTED`).
+   * Không xem được dự án → 404 DESIGN_ASSET_NOT_FOUND. Ảnh concept → ảnh gốc, cùng quyền xem concept.
+   */
+  @Roles('ADMIN', 'STAFF', 'CUSTOMER', 'DESIGNER')
+  @Get('design-assets/:id/preview')
+  @Header('Cache-Control', 'private, no-store')
+  @ApiProduces('image/jpeg', 'image/png', 'model/gltf-binary')
+  async previewHandoverAsset(
+    @Param('id', new ParseUUIDPipe()) id: string,
+    @CurrentUser() actor: AuthUser,
+  ): Promise<StreamableFile> {
+    const file = await this.handover.previewAsset(id, actor);
+    return new StreamableFile(file.data, {
+      type: file.contentType,
+      length: file.data.length,
+      disposition: `inline; filename*=UTF-8''${encodeURIComponent(file.fileName)}`,
     });
   }
 
