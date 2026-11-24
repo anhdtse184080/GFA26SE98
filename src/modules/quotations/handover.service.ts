@@ -126,8 +126,8 @@ export function invalidAssetFile(
  * - Version bàn giao = bản RENDER_3D đã duyệt mà báo giá ACCEPTED trỏ tới; dự án QUOTING.
  * - Lead upload / xóa file hồ sơ (`design_assets` của version, `floor_id` null) rồi nộp (≥ 1 ảnh render):
  *   đợt FINAL_PACKAGE có `review_deadline`. Khách yêu cầu sửa hồ sơ (lý do ở `revision_requests`, không tạo version,
- *   không tính lượt sửa) hoặc duyệt: đợt INVOICED, khách tải được DXF + hồ sơ. Đợt cuối PAID → dự án COMPLETED
- *   (`ContractsService.markMilestonePaid`).
+ *   không tính lượt sửa) hoặc duyệt: đợt INVOICED. Đợt cuối PAID → khách tải được DXF + hồ sơ, dự án COMPLETED
+ *   (`ContractsService.markMilestonePaid`). Lead chỉ nộp hồ sơ khi đợt RENDER_3D đã PAID.
  * - Trạng thái suy ra: APPROVED (đợt đã duyệt version này) → SUBMITTED (`review_deadline` có giá trị) →
  *   CHANGES_REQUESTED (có yêu cầu sửa OPEN tạo sau khi báo giá ACCEPTED) → NOT_SUBMITTED.
  */
@@ -163,9 +163,10 @@ export class HandoverService {
   }
 
   /**
-   * Tải một file hồ sơ: Lead, Member, Staff phụ trách, Admin luôn được; Customer chỉ sau khi duyệt bản cuối.
+   * Tải một file hồ sơ: Lead, Member, Staff phụ trách, Admin luôn được; Customer chỉ sau khi duyệt bản cuối và trả
+   * đợt FINAL_PACKAGE.
    * @throws NotFoundError `DESIGN_ASSET_NOT_FOUND` | `DESIGN_FILE_NOT_FOUND`
-   * @throws ForbiddenError `DOWNLOAD_FORBIDDEN`
+   * @throws ForbiddenError `DOWNLOAD_FORBIDDEN` (`details.reason`: `NOT_APPROVED` | `PAYMENT_REQUIRED`)
    */
   async downloadAsset(assetId: string, actor: AuthUser): Promise<HandoverFile> {
     // Route `/design-assets/:id` dùng chung: ảnh concept do `DesignConceptsService` xử lý (quyền như xem concept).
@@ -174,12 +175,30 @@ export class HandoverService {
     }
     const asset = await this.getHandoverAssetOrThrow(assetId);
     const state = await this.loadStateOfAsset(asset, actor);
-    if (actor.role === 'CUSTOMER' && state.status !== 'APPROVED') {
-      throw new ForbiddenError(
-        'DOWNLOAD_FORBIDDEN',
-        'Khách hàng tải được hồ sơ bàn giao sau khi duyệt bản cuối',
-        { designAssetId: asset.id, handoverStatus: state.status },
-      );
+    if (actor.role === 'CUSTOMER') {
+      if (state.status !== 'APPROVED') {
+        throw new ForbiddenError(
+          'DOWNLOAD_FORBIDDEN',
+          'Khách hàng tải được hồ sơ bàn giao sau khi duyệt bản cuối',
+          {
+            designAssetId: asset.id,
+            handoverStatus: state.status,
+            reason: 'NOT_APPROVED',
+          },
+        );
+      }
+      if (!state.milestone.isPaid()) {
+        throw new ForbiddenError(
+          'DOWNLOAD_FORBIDDEN',
+          'Thanh toán đợt bàn giao để tải hồ sơ',
+          {
+            designAssetId: asset.id,
+            handoverStatus: state.status,
+            reason: 'PAYMENT_REQUIRED',
+            milestoneStatus: state.milestone.status,
+          },
+        );
+      }
     }
     const data = await this.designs.readAssetFile(asset);
     if (!data) {
@@ -285,12 +304,14 @@ export class HandoverService {
    * Lead nộp hồ sơ: cần ≥ 1 ảnh render; đợt FINAL_PACKAGE `review_deadline = now + review_window_days`, yêu cầu sửa
    * hồ sơ đang mở → RESOLVED. Commit xong email khách.
    * @throws ForbiddenError `NOT_PROJECT_DESIGNER`
-   * @throws BusinessRuleError `INVALID_HANDOVER_STATUS` | `HANDOVER_INCOMPLETE`
+   * Khách phải trả đợt RENDER_3D trước (không có đợt / CANCELLED → không chặn).
+   * @throws BusinessRuleError `INVALID_HANDOVER_STATUS` | `PREVIOUS_MILESTONE_UNPAID` | `HANDOVER_INCOMPLETE`
    */
   async submit(versionId: string, actor: AuthUser): Promise<HandoverDetail> {
     const state = await this.loadState(versionId, actor);
     this.designs.assertProjectDesigner(state.project, actor);
     this.assertEditable(state);
+    await this.contracts.assertStagePaid(state.project.id, 'RENDER_3D');
     const assets = await this.designs.listHandoverAssets(versionId);
     if (!assets.some((a) => a.assetType === 'RENDER_IMAGE')) {
       throw new BusinessRuleError(

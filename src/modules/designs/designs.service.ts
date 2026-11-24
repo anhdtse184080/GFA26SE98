@@ -184,7 +184,8 @@ export class DesignsService {
 
   /**
    * File DXF của một tầng trong version. Version một tầng: `floorId` không bắt buộc; nhiều tầng: bắt buộc.
-   * Chỉ Designer được giao dự án và Admin tải được file bản vẽ; Customer / Staff xem qua scene và model 3D.
+   * Chỉ Designer được giao dự án và Admin tải được file bản vẽ; Customer / Staff xem qua scene và model 3D, chỉ tải được
+   * DXF bản bàn giao sau khi khách duyệt bản cuối và trả đợt bàn giao.
    * @throws NotFoundError `DESIGN_VERSION_NOT_FOUND` | `PROJECT_NOT_FOUND` | `DESIGN_FILE_NOT_FOUND`
    * @throws ForbiddenError `DOWNLOAD_FORBIDDEN` (Customer, Staff)
    * @throws RequestValidationError `floorId` (version nhiều tầng mà không gửi)
@@ -683,8 +684,9 @@ export class DesignsService {
   /**
    * File bản vẽ gốc (DXF): Designer (đã qua `getAccessibleProject` = Lead hoặc Member) và Admin luôn tải được.
    * Customer và Staff phụ trách (cũng đã qua `getAccessibleProject`) chỉ tải được DXF của bản bàn giao, sau khi khách
-   * duyệt bản cuối (đợt FINAL_PACKAGE ghi `approved_version_id` = version này); dự án COMPLETED vẫn tải được.
-   * @throws ForbiddenError `DOWNLOAD_FORBIDDEN`
+   * duyệt bản cuối (đợt FINAL_PACKAGE ghi `approved_version_id` = version này) và đã trả đợt đó; dự án COMPLETED vẫn
+   * tải được.
+   * @throws ForbiddenError `DOWNLOAD_FORBIDDEN` (`details.reason`: `NOT_APPROVED` | `PAYMENT_REQUIRED`)
    */
   private async assertCanDownloadDrawing(
     version: DesignVersion,
@@ -695,12 +697,24 @@ export class DesignsService {
       version.projectId,
       'FINAL_PACKAGE',
     );
-    if (final?.milestone.isApprovedFor(version.id)) return;
-    throw new ForbiddenError(
-      'DOWNLOAD_FORBIDDEN',
-      'File bản vẽ chỉ tải được sau khi khách hàng duyệt bản cuối (hồ sơ bàn giao)',
-      { projectId: version.projectId },
-    );
+    if (!final?.milestone.isApprovedFor(version.id)) {
+      throw new ForbiddenError(
+        'DOWNLOAD_FORBIDDEN',
+        'File bản vẽ chỉ tải được sau khi khách hàng duyệt bản cuối (hồ sơ bàn giao)',
+        { projectId: version.projectId, reason: 'NOT_APPROVED' },
+      );
+    }
+    if (!final.milestone.isPaid()) {
+      throw new ForbiddenError(
+        'DOWNLOAD_FORBIDDEN',
+        'Thanh toán đợt bàn giao để tải hồ sơ',
+        {
+          projectId: version.projectId,
+          reason: 'PAYMENT_REQUIRED',
+          milestoneStatus: final.milestone.status,
+        },
+      );
+    }
   }
 
   private async getVersionOrThrow(id: string): Promise<DesignVersion> {

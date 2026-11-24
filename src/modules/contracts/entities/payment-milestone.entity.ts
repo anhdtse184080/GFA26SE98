@@ -178,6 +178,11 @@ export class PaymentMilestone {
     return this.status === 'INVOICED' || this.status === 'OVERDUE';
   }
 
+  /** Khách đã trả xong đợt. */
+  isPaid(): boolean {
+    return this.status === 'PAID';
+  }
+
   /** Đã phát hành (hoặc đã trả / quá hạn): việc duyệt giai đoạn của đợt đã xong. */
   isReleased(): boolean {
     return (

@@ -508,6 +508,31 @@ export class ContractsService {
   }
 
   /**
+   * Bước sau chỉ làm được khi khách đã trả đợt của giai đoạn trước. Không có hợp đồng / hợp đồng hủy / hợp đồng không
+   * có đợt đó / đợt CANCELLED → không chặn. Gọi trước khi thay đổi dữ liệu.
+   * @throws BusinessRuleError `PREVIOUS_MILESTONE_UNPAID`
+   */
+  async assertStagePaid(
+    projectId: string,
+    stageType: MilestoneStageType,
+  ): Promise<void> {
+    const found = await this.findStageMilestone(projectId, stageType);
+    if (!found) return;
+    const { milestone } = found;
+    if (milestone.status === 'CANCELLED' || milestone.isPaid()) return;
+    throw new BusinessRuleError(
+      'PREVIOUS_MILESTONE_UNPAID',
+      `Khách hàng cần thanh toán đợt ${STAGE_LABELS[stageType]} ("${milestone.name}") trước khi làm bước tiếp theo`,
+      {
+        projectId,
+        stageType,
+        milestoneId: milestone.id,
+        milestoneStatus: milestone.status,
+      },
+    );
+  }
+
+  /**
    * Bản của giai đoạn được nộp: `review_deadline = now + review_window_days` (quy tắc 8). Đợt phải còn PENDING.
    * Dùng cho bàn giao (bắt buộc có đợt FINAL_PACKAGE); Layout / Products dùng `tryStartStageReview`.
    * @throws BusinessRuleError `STAGE_MILESTONE_NOT_FOUND` | `MILESTONE_NOT_PENDING`

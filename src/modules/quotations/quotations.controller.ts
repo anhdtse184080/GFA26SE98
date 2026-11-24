@@ -218,7 +218,10 @@ export class QuotationsController {
     await this.handover.deleteAsset(id, actor);
   }
 
-  /** Tải một file hồ sơ; Customer chỉ sau khi duyệt bản cuối (không thì 403 DOWNLOAD_FORBIDDEN). */
+  /**
+   * Tải một file hồ sơ; Customer chỉ sau khi duyệt bản cuối và trả đợt bàn giao (không thì 403 DOWNLOAD_FORBIDDEN,
+   * `details.reason`: `NOT_APPROVED` | `PAYMENT_REQUIRED`).
+   */
   @Roles('ADMIN', 'STAFF', 'CUSTOMER', 'DESIGNER')
   @Get('design-assets/:id/file')
   @ApiProduces(
@@ -240,7 +243,10 @@ export class QuotationsController {
     });
   }
 
-  /** Lead nộp hồ sơ (≥ 1 ảnh render, không thì 422 HANDOVER_INCOMPLETE): đợt FINAL_PACKAGE có `reviewDeadline`, email khách. */
+  /**
+   * Lead nộp hồ sơ (≥ 1 ảnh render, không thì 422 HANDOVER_INCOMPLETE): đợt FINAL_PACKAGE có `reviewDeadline`, email
+   * khách. Khách chưa trả đợt chọn sản phẩm (RENDER_3D) → 422 PREVIOUS_MILESTONE_UNPAID.
+   */
   @Roles('DESIGNER')
   @Post('design-versions/:id/handover-submission')
   @HttpCode(HttpStatus.OK)

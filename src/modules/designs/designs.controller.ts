@@ -161,7 +161,8 @@ export class DesignsController {
    * INVALID_ADDRESSED_COMMENTS (`details.invalidCommentIds`, kiểm trước khi lưu file). Bản đầu không gửi `revisionType`
    * (lần đầu Lead upload từ bản chọn sản phẩm do hệ thống tạo: bỏ qua giá trị gửi lên, luôn MINOR); từ bản 2
    * bắt buộc MINOR | MAJOR; hết lượt Major → 422 REVISION_LIMIT_REACHED. File không phải DXF / `floors` không khớp số
-   * file → 400.
+   * file → 400. Upload ở giai đoạn chọn sản phẩm (RENDER_3D) khi khách chưa trả đợt mặt bằng → 422
+   * PREVIOUS_MILESTONE_UNPAID.
    */
   @Roles('DESIGNER')
   @Post('projects/:projectId/design-versions')
@@ -222,7 +223,8 @@ export class DesignsController {
 
   /**
    * Tải file DXF của một tầng (`floorId`, bắt buộc khi version nhiều tầng). Chỉ Designer được giao và Admin;
-   * Customer / Staff: chỉ sau khi khách duyệt bản cuối (hồ sơ bàn giao), không thì 403 `DOWNLOAD_FORBIDDEN`.
+   * Customer / Staff: chỉ sau khi khách duyệt bản cuối (hồ sơ bàn giao) và trả đợt bàn giao, không thì 403
+   * `DOWNLOAD_FORBIDDEN` (`details.reason`: `NOT_APPROVED` | `PAYMENT_REQUIRED`).
    */
   @Roles('CUSTOMER', 'DESIGNER', 'STAFF', 'ADMIN')
   @Get('design-versions/:id/file')
@@ -383,6 +385,7 @@ export class DesignsController {
    * Lead không sửa trực tiếp món trong phòng đang giao cho Member → 403 ROOM_ASSIGNED_TO_MEMBER (`details.roomIds`);
    * thay đổi đến từ `roomDraftIds` vẫn gộp. Một món vừa trong nháp đang gộp vừa được Lead sửa → 409 ROOM_DRAFT_CONFLICT.
    * `chooseAllRemaining` bỏ qua món trong phòng đang giao cho Member, trả các phòng đó ở `skippedRoomIds`.
+   * Bản RENDER_3D (mỗi lần lưu là gửi khách duyệt) khi khách chưa trả đợt mặt bằng → 422 PREVIOUS_MILESTONE_UNPAID.
    */
   @Roles('DESIGNER')
   @Post('design-versions/:id/edits')

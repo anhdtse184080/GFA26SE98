@@ -159,7 +159,7 @@ export class DesignUploadsService {
    * @throws BadRequestError `INVALID_ADDRESSED_COMMENTS` (id sai, hoặc gửi kèm bản đầu của giai đoạn)
    * @throws BusinessRuleError `PROJECT_NOT_IN_DESIGN` | `STAGE_ALREADY_APPROVED` | `REVISION_TYPE_REQUIRED`
    *   | `REVISION_TYPE_NOT_ALLOWED` | `REVISION_LIMIT_REACHED` | `FLOOR_NOT_IN_APARTMENT` | `DUPLICATE_FLOOR`
-   *   | `CONCEPT_NOT_APPROVED`
+   *   | `CONCEPT_NOT_APPROVED` | `PREVIOUS_MILESTONE_UNPAID` (RENDER_3D khi đợt LAYOUT_2D chưa PAID)
    * @throws ConflictError `DESIGN_VERSION_CONFLICT` | `FLOOR_LEVEL_EXISTS`
    */
   async uploadLayout(
@@ -172,6 +172,10 @@ export class DesignUploadsService {
       projectId,
       actor,
     );
+    // Bản RENDER_3D gửi khách duyệt ngay: khách phải trả đợt mặt bằng trước (kiểm trước khi lưu file).
+    if (versionType === RENDER) {
+      await this.contracts.assertStagePaid(project.id, 'LAYOUT_2D');
+    }
     const floors = await this.designs.apartmentFloors(project);
     const pairs = this.pairFilesWithFloors(input.floors, received, floors);
     // kiểm tra sớm để không lưu file vô ích; kiểm lại trong transaction (đã khóa các version của giai đoạn)

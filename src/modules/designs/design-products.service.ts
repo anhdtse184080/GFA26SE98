@@ -342,10 +342,13 @@ export class DesignProductsService {
    * nháp được gộp → ADDRESSED, gộp nháp `roomDraftIds` rồi xóa, nháp còn lại chuyển sang version mới.
    * Minor / Major và giới hạn Major tính riêng cho RENDER_3D; lần lưu đầu từ bản do hệ thống tạo luôn MINOR (bỏ qua
    * `revisionType` client gửi).
+   * RENDER_3D: mỗi lần lưu là gửi khách duyệt, nên đợt LAYOUT_2D phải PAID (kể cả khi mở lại sau yêu cầu đổi báo giá);
+   * không thì Lead không lưu được. Nháp phòng của Member không bị chặn.
    * @throws ForbiddenError `NOT_PROJECT_DESIGNER` (chỉ Lead) | `ROOM_ASSIGNED_TO_MEMBER`
    * @throws BadRequestError `INVALID_ADDRESSED_COMMENTS` | `INVALID_ROOM_DRAFTS`
    * @throws ConflictError `VERSION_NOT_CURRENT` | `ROOM_DRAFT_CONFLICT`
-   * @throws BusinessRuleError `VERSION_NOT_EDITABLE` | `PROJECT_NOT_IN_PRODUCT_SELECTION` | `ROOM_DRAFT_NOT_READY`
+   * @throws BusinessRuleError `VERSION_NOT_EDITABLE` | `PROJECT_NOT_IN_PRODUCT_SELECTION` | `PREVIOUS_MILESTONE_UNPAID`
+   *   | `ROOM_DRAFT_NOT_READY`
    *   | `STAGE_ALREADY_APPROVED` | `REVISION_LIMIT_REACHED` | `REVISION_TYPE_REQUIRED`
    *   | `ELEMENT_NOT_IN_VERSION` | `PRODUCT_NOT_AVAILABLE` | `PRODUCT_CATEGORY_MISMATCH` | `NO_CHANGES`
    */
@@ -386,6 +389,8 @@ export class DesignProductsService {
         { status: project.status },
       );
     }
+    // Nộp bản chọn sản phẩm cho khách duyệt: khách phải trả đợt mặt bằng trước.
+    if (!layout) await this.contracts.assertStagePaid(project.id, 'LAYOUT_2D');
     // Nháp có thay đổi vị trí: dựng file DXF tổng trước transaction (lưu storage), luôn tính 1 lượt Major.
     const prepared = await this.roomUploads.prepareLayoutMerge(
       version,
