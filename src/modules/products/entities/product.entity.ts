@@ -37,6 +37,13 @@ export const STOCK_STATUSES = [
 export type StockStatus = (typeof STOCK_STATUSES)[number];
 
 /** `INACTIVE` = ngừng bán (thay cho xóa). Chuyển qua lại tự do. */
+/** Phát sau khi tạo / sửa sản phẩm đã commit (module ai cập nhật chunk RAG). */
+export const PRODUCT_CHANGED_EVENT = 'product.changed';
+
+export interface ProductChangedEvent {
+  productId: string;
+}
+
 export const PRODUCT_STATUSES = ['ACTIVE', 'INACTIVE'] as const;
 export type ProductStatus = (typeof PRODUCT_STATUSES)[number];
 

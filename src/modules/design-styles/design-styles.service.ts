@@ -1,18 +1,24 @@
 import { Injectable } from '@nestjs/common';
+import { EventEmitter2 } from '@nestjs/event-emitter';
 import { ConflictError, NotFoundError } from '../../common/errors/index.js';
 import {
   DesignStylesRepository,
   type NewDesignStyle,
 } from './design-styles.repository.js';
-import type {
-  DesignStyle,
-  DesignStylePatch,
+import {
+  type DesignStyle,
+  DESIGN_STYLE_CHANGED_EVENT,
+  type DesignStyleChangedEvent,
+  type DesignStylePatch,
 } from './entities/design-style.entity.js';
 
 /** Phong cách thiết kế: mọi user đăng nhập xem, Admin tạo/sửa/ẩn. */
 @Injectable()
 export class DesignStylesService {
-  constructor(private readonly styles: DesignStylesRepository) {}
+  constructor(
+    private readonly styles: DesignStylesRepository,
+    private readonly events: EventEmitter2,
+  ) {}
 
   list(isActive?: boolean): Promise<DesignStyle[]> {
     return this.styles.findAll(isActive);
@@ -45,6 +51,7 @@ export class DesignStylesService {
         { code: input.code },
       );
     }
+    this.emitChanged(style.id);
     return style;
   }
 
@@ -52,6 +59,14 @@ export class DesignStylesService {
   async update(id: string, patch: DesignStylePatch): Promise<DesignStyle> {
     const style = await this.get(id);
     style.update(patch);
-    return this.styles.save(style);
+    const saved = await this.styles.save(style);
+    this.emitChanged(saved.id);
+    return saved;
+  }
+
+  /** Báo module ai cập nhật chunk RAG của phong cách (listener tự bắt lỗi). */
+  private emitChanged(styleId: string): void {
+    const event: DesignStyleChangedEvent = { styleId };
+    this.events.emit(DESIGN_STYLE_CHANGED_EVENT, event);
   }
 }

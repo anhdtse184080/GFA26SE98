@@ -1,4 +1,5 @@
 import { Inject, Injectable, Logger } from '@nestjs/common';
+import { EventEmitter2 } from '@nestjs/event-emitter';
 import { Decimal } from 'decimal.js';
 import type { AuthUser } from '../../common/auth/auth-user.js';
 import {
@@ -24,6 +25,8 @@ import { CatalogService } from '../catalog/catalog.service.js';
 import { DesignStylesService } from '../design-styles/design-styles.service.js';
 import {
   Product,
+  PRODUCT_CHANGED_EVENT,
+  type ProductChangedEvent,
   type ProductPatch,
   type ProductStatus,
   type StockStatus,
@@ -114,6 +117,7 @@ export class ProductsService {
     private readonly uow: UnitOfWork,
     @Inject(CLOCK) private readonly clock: Clock,
     @Inject(FILE_STORAGE) private readonly storage: FileStorage,
+    private readonly events: EventEmitter2,
   ) {}
 
   /**
@@ -180,6 +184,7 @@ export class ProductsService {
       if (!saved) throw this.skuTaken(fields.sku);
       return saved.id;
     });
+    this.emitChanged(id);
     return this.getProductOrThrow(id);
   }
 
@@ -215,6 +220,7 @@ export class ProductsService {
       const saved = await this.products.saveIfSkuAvailable(product, styleIds);
       if (!saved) throw this.skuTaken(patch.sku);
     });
+    this.emitChanged(id);
     return this.getProductOrThrow(id);
   }
 
@@ -313,6 +319,11 @@ export class ProductsService {
     return this.products.findChoosable(filter);
   }
 
+  /** Sản phẩm chọn được kèm danh mục, phong cách, supplier (module ai). `ids` không truyền = tất cả. */
+  findChoosableWithDetails(ids?: readonly string[]): Promise<Product[]> {
+    return this.products.findChoosableWithDetails(ids);
+  }
+
   /**
    * File của sản phẩm (ảnh / model 3D .glb), **không kiểm role**: nơi gọi phải tự kiểm quyền
    * (module designs cho mọi người xem được dự án tải file của sản phẩm đang chọn / lựa chọn của món).
@@ -326,6 +337,12 @@ export class ProductsService {
   }
 
   // ---------- Private ----------
+
+  /** Sau commit: báo module ai cập nhật chunk RAG của sản phẩm (listener tự bắt lỗi). */
+  private emitChanged(productId: string): void {
+    const event: ProductChangedEvent = { productId };
+    this.events.emit(PRODUCT_CHANGED_EVENT, event);
+  }
 
   /** @throws NotFoundError `PRODUCT_FILE_NOT_FOUND` */
   private async readFile(

@@ -160,6 +160,35 @@ export class ProjectsRepository {
     }
   }
 
+  /**
+   * Tăng `ai_generation_used` thêm 1 nếu còn hạn mức (một câu UPDATE có điều kiện: hai request đồng thời không cùng
+   * vượt). Hết hạn mức / không có dự án → `null`.
+   */
+  async incrementAiGenerationUsed(
+    id: string,
+  ): Promise<{ used: number; limit: number } | null> {
+    // UPDATE qua `query()` (Postgres) trả `[rows, rowCount]`, không phải `rows`.
+    const [rows]: [{ used: number; limit: number }[], number] =
+      await this.tx.manager.query(
+        `UPDATE projects
+       SET ai_generation_used = ai_generation_used + 1
+       WHERE id = $1 AND ai_generation_used < ai_generation_limit
+       RETURNING ai_generation_used AS used, ai_generation_limit AS "limit"`,
+        [id],
+      );
+    return rows[0] ?? null;
+  }
+
+  /** Trả lại 1 lượt đã giữ (không xuống dưới 0). */
+  async decrementAiGenerationUsed(id: string): Promise<void> {
+    await this.tx.manager.query(
+      `UPDATE projects
+       SET ai_generation_used = ai_generation_used - 1
+       WHERE id = $1 AND ai_generation_used > 0`,
+      [id],
+    );
+  }
+
   /** Bỏ quan hệ `designer` đã tải (chỉ để đọc tên) để `designer_id` luôn lấy theo cột, không theo object cũ. */
   save(project: Project): Promise<Project> {
     return this.repo.save(

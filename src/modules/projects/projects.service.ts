@@ -87,6 +87,27 @@ export interface ProjectListItem {
   myRooms: Room[];
 }
 
+/** Bối cảnh dự án cho trợ lý AI. Tiền là chuỗi NUMERIC (VND). */
+export interface ProjectAiBrief {
+  code: string;
+  title: string;
+  description: string | null;
+  status: ProjectStatus;
+  householdSize: number | null;
+  budgetMin: string;
+  budgetMax: string;
+  budgetTolerancePercent: string;
+  preferredStyle: { code: string; name: string } | null;
+  apartment: {
+    propertyType: string;
+    buildingName: string;
+    netArea: string;
+    bedroomCount: number;
+    bathroomCount: number;
+    rooms: { name: string; roomType: string; area: string | null }[];
+  } | null;
+}
+
 function roleOf(access: ProjectAccess): ProjectRole | null {
   if (access.isLead) return 'LEAD';
   return access.isMember ? 'MEMBER' : null;
@@ -431,6 +452,72 @@ export class ProjectsService {
     project.complete(now);
     await this.projects.save(project);
     return project;
+  }
+
+  // ---------- Hạn mức AI, bối cảnh cho trợ lý AI (module ai) ----------
+
+  /**
+   * Giữ 1 lượt gọi AI (DB_CONTEXT §6 quy tắc 11): tăng `ai_generation_used`, hết hạn mức thì chặn.
+   * @throws BusinessRuleError `AI_QUOTA_EXCEEDED`
+   */
+  async reserveAiGeneration(
+    project: Project,
+  ): Promise<{ used: number; limit: number }> {
+    const quota = await this.projects.incrementAiGenerationUsed(project.id);
+    if (!quota) {
+      throw new BusinessRuleError(
+        'AI_QUOTA_EXCEEDED',
+        'Dự án đã dùng hết lượt gọi AI. Liên hệ Staff phụ trách để xin tăng hạn mức',
+        {
+          projectId: project.id,
+          limit: project.aiGenerationLimit,
+          used: project.aiGenerationUsed,
+        },
+      );
+    }
+    return quota;
+  }
+
+  /** Trả lại lượt đã giữ khi lượt gọi AI lỗi phía provider (không tính lượt). */
+  releaseAiGeneration(projectId: string): Promise<void> {
+    return this.projects.decrementAiGenerationUsed(projectId);
+  }
+
+  /** Thông tin dự án đưa vào prompt của trợ lý AI (không có dữ liệu cá nhân của khách). */
+  async getAiBrief(project: Project): Promise<ProjectAiBrief> {
+    const apartment = project.apartmentId
+      ? await this.apartments.getWithRooms(project.apartmentId)
+      : null;
+    return {
+      code: project.code,
+      title: project.title,
+      description: project.description,
+      status: project.status,
+      householdSize: project.householdSize,
+      budgetMin: project.budgetMin,
+      budgetMax: project.budgetMax,
+      budgetTolerancePercent: project.budgetTolerancePercent,
+      preferredStyle: project.preferredStyle
+        ? {
+            code: project.preferredStyle.code,
+            name: project.preferredStyle.name,
+          }
+        : null,
+      apartment: apartment
+        ? {
+            propertyType: apartment.propertyType,
+            buildingName: apartment.buildingName,
+            netArea: apartment.netArea,
+            bedroomCount: apartment.bedroomCount,
+            bathroomCount: apartment.bathroomCount,
+            rooms: (apartment.rooms ?? []).map((r) => ({
+              name: r.name,
+              roomType: r.roomType,
+              area: r.area,
+            })),
+          }
+        : null,
+    };
   }
 
   // ---------- Private ----------

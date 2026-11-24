@@ -6,6 +6,7 @@ import {
   IsIn,
   IsInt,
   IsNotEmpty,
+  IsNumber,
   IsOptional,
   IsString,
   IsUrl,
@@ -186,6 +187,60 @@ export class EnvironmentVariables {
   @IsInt()
   @Min(0)
   AI_GENERATION_LIMIT_DEFAULT: number = 50;
+
+  /**
+   * Khóa OpenAI cho chat AI (Responses API) và embedding RAG. Không khai báo thì app vẫn chạy, gửi tin cho trợ lý AI
+   * trả 503 AI_PROVIDER_NOT_CONFIGURED, `npm run ai:index` dừng.
+   */
+  @IsOptional()
+  @IsString()
+  @IsNotEmpty()
+  OPENAI_API_KEY?: string;
+
+  /** Model chat (nên dùng bản "mini" mới nhất cho độ trễ / chi phí thấp). */
+  @IsString()
+  @IsNotEmpty()
+  OPENAI_CHAT_MODEL: string = 'gpt-5.4-mini';
+
+  /**
+   * Mức suy luận gửi kèm (`reasoning.effort`) cho model GPT-5.x; để trống với model không suy luận (vd `gpt-4.1-mini`).
+   * Mức thấp → chữ đầu tiên về nhanh hơn.
+   */
+  @IsOptional()
+  @IsIn(['none', 'minimal', 'low', 'medium', 'high'])
+  OPENAI_CHAT_REASONING_EFFORT?: string;
+
+  /** Model embedding (1536 chiều, khớp cột `knowledge_chunks.embedding`). */
+  @IsString()
+  @IsNotEmpty()
+  OPENAI_EMBEDDING_MODEL: string = 'text-embedding-3-small';
+
+  /** Đơn giá model chat (USD / 1 triệu token) để ghi `ai_generations.cost`; 0 = không tính. */
+  @IsNumber()
+  @Min(0)
+  OPENAI_CHAT_INPUT_USD_PER_MTOK: number = 0;
+
+  @IsNumber()
+  @Min(0)
+  OPENAI_CHAT_OUTPUT_USD_PER_MTOK: number = 0;
+
+  /** Số tin gần nhất của hội thoại gửi kèm cho model. */
+  @IsInt()
+  @Min(2)
+  @Max(100)
+  AI_CHAT_MAX_HISTORY: number = 20;
+
+  /** Giới hạn token mỗi lượt trả lời (gồm cả phần suy luận của model GPT-5.x). */
+  @IsInt()
+  @Min(256)
+  @Max(32000)
+  AI_CHAT_MAX_OUTPUT_TOKENS: number = 4000;
+
+  /** Số vòng gọi tool tối đa trong một câu trả lời. */
+  @IsInt()
+  @Min(1)
+  @Max(10)
+  AI_CHAT_MAX_TOOL_ROUNDS: number = 3;
 
   /** Bucket Google Cloud Storage (private) lưu file: ảnh/model 3D sản phẩm… */
   @IsString()

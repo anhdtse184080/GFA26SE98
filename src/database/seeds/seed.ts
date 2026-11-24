@@ -3,6 +3,10 @@ import { join } from 'node:path';
 import type { DataSource, EntityManager } from 'typeorm';
 import type { PasswordHasher } from '../../common/ports/password-hasher.js';
 import type { CostCategory } from '../../modules/catalog/entities/product-category.entity.js';
+import {
+  PROMPT_TEMPLATE_CODES,
+  PromptTemplate,
+} from '../../modules/ai/entities/prompt-template.entity.js';
 import { DesignStyle } from '../../modules/design-styles/entities/design-style.entity.js';
 import { DesignerProfile } from '../../modules/users/entities/designer-profile.entity.js';
 import { Role } from '../../modules/users/entities/role.entity.js';
@@ -41,6 +45,10 @@ export interface CatalogSeedResult {
   stylesCreated: number;
   /** Danh mục sản phẩm dùng chung (24 danh mục chuẩn). */
   categoriesCreated: number;
+  /** Phong cách được thay mô tả ngắn cũ bằng mô tả dài (tư liệu RAG). */
+  styleGuidesUpdated: number;
+  /** Prompt trợ lý AI mới tạo. */
+  promptTemplatesCreated: number;
 }
 
 export interface SeedResult {
@@ -147,6 +155,8 @@ export async function seedDatabase(
     const catalog: CatalogSeedResult = {
       stylesCreated: await insertDesignStyles(manager),
       categoriesCreated: await insertProductCategories(manager),
+      styleGuidesUpdated: await upgradeStyleGuides(manager),
+      promptTemplatesCreated: 0,
     };
 
     const adminCreated =
@@ -160,12 +170,17 @@ export async function seedDatabase(
         createdById: null,
       })) !== null;
 
-    if (demos.length === 0) {
-      return { adminCreated, demoUsers: [], catalog };
-    }
     const admin = await manager
       .getRepository(User)
       .findOneOrFail({ where: { email }, select: { id: true } });
+    catalog.promptTemplatesCreated = await insertPromptTemplates(
+      manager,
+      admin.id,
+    );
+
+    if (demos.length === 0) {
+      return { adminCreated, demoUsers: [], catalog };
+    }
 
     const demoUsers: DemoUserResult[] = [];
     for (const demo of demos) {
@@ -253,36 +268,97 @@ async function insertProfile(
 
 // ---------- Catalog ----------
 
+/**
+ * Mô tả phong cách cũng là tư liệu RAG cho trợ lý AI (chunk `STYLE_GUIDE`): đặc điểm, bảng màu, vật liệu, đồ tiêu biểu,
+ * hợp với ai. `legacyDescription`: mô tả ngắn của seed trước v20; style còn giữ đúng mô tả đó thì được thay bằng bản dài
+ * (Admin đã sửa thì không đụng).
+ */
 const DESIGN_STYLES = [
   {
     code: 'MINIMALIST',
     name: 'Minimalist',
-    description: 'Tối giản, ít đồ, màu trung tính, nhiều khoảng trống',
+    legacyDescription: 'Tối giản, ít đồ, màu trung tính, nhiều khoảng trống',
+    description: [
+      'Tối giản: "ít mà chất", chỉ giữ đồ thật sự cần, nhiều khoảng trống, mặt phẳng sạch, không trang trí thừa.',
+      'Bảng màu: trắng, be, xám nhạt, đen làm điểm nhấn; tối đa 2–3 màu chủ đạo.',
+      'Vật liệu: gỗ công nghiệp phủ melamine / laminate trơn, sơn mờ, kính, kim loại sơn tĩnh điện, vải trơn.',
+      'Đồ nội thất: dáng hình học, chân mảnh hoặc kịch sàn, tủ âm tường cánh phẳng không tay nắm, sofa thấp gọn.',
+      'Ánh sáng: đèn âm trần, đèn LED hắt khe, rèm mỏng tận dụng sáng tự nhiên.',
+      'Hợp với: căn hộ nhỏ / vừa (40–80 m²), gia đình trẻ, người thích gọn gàng dễ dọn dẹp; chi phí vừa phải vì ít đồ trang trí.',
+      'Lưu ý: cần nhiều tủ lưu trữ kín để giữ không gian trống; dễ lạnh nếu thiếu vật liệu ấm (gỗ, vải).',
+    ].join('\n'),
   },
   {
     code: 'JAPANDI',
     name: 'Japandi',
-    description: 'Kết hợp tối giản Nhật Bản và Bắc Âu, gỗ sáng, đường nét mộc',
+    legacyDescription:
+      'Kết hợp tối giản Nhật Bản và Bắc Âu, gỗ sáng, đường nét mộc',
+    description: [
+      'Japandi: giao thoa tối giản Nhật Bản (wabi-sabi, tĩnh tại) và công năng ấm áp Bắc Âu (hygge).',
+      'Bảng màu: trung tính ấm: be, kem, nâu gỗ, xám đá; xanh rêu / đen than làm điểm nhấn.',
+      'Vật liệu: gỗ tự nhiên (sồi, tần bì, óc chó), tre, mây, gốm thô, vải lanh / cotton, giấy washi; bề mặt mộc, ít bóng.',
+      'Đồ nội thất: thấp, đường nét thẳng mềm, chân gỗ, giường bệt / giường thấp, bàn trà gỗ khối, kệ mở ít đồ.',
+      'Ánh sáng: ánh sáng vàng ấm, đèn giấy / đèn thả vải, tận dụng ánh sáng tự nhiên.',
+      'Trang trí: ít và chọn lọc: cây xanh, bình gốm, tranh thủy mặc tối giản.',
+      'Hợp với: căn hộ chung cư 2–3 phòng ngủ, người thích yên tĩnh, thư giãn; hợp cả không gian nhỏ.',
+    ].join('\n'),
   },
   {
     code: 'SCANDINAVIAN',
     name: 'Scandinavian',
-    description: 'Bắc Âu: sáng, ấm, gỗ tự nhiên, công năng cao',
+    legacyDescription: 'Bắc Âu: sáng, ấm, gỗ tự nhiên, công năng cao',
+    description: [
+      'Scandinavian (Bắc Âu): sáng, ấm, thân thiện, đề cao công năng và ánh sáng tự nhiên.',
+      'Bảng màu: nền trắng / xám rất nhạt, gỗ sáng; điểm nhấn pastel (xanh dương nhạt, hồng đất, vàng mù tạt).',
+      'Vật liệu: gỗ sáng (sồi, thông, bạch dương), len, nỉ, vải dệt, thảm lông, gốm men mờ.',
+      'Đồ nội thất: đơn giản, bo góc mềm, chân gỗ vát, sofa vải màu xám, ghế ăn gỗ uốn, kệ treo tường.',
+      'Ánh sáng: nhiều lớp: đèn thả, đèn cây, đèn bàn; rèm mỏng.',
+      'Trang trí: cây xanh, thảm hoa văn hình học, tranh đồ họa, gối tựa nhiều chất liệu.',
+      'Hợp với: gia đình có trẻ nhỏ, căn hộ thiếu sáng cần cảm giác rộng; chi phí linh hoạt.',
+    ].join('\n'),
   },
   {
     code: 'INDUSTRIAL',
     name: 'Industrial',
-    description: 'Công nghiệp: kim loại, bê tông, gạch thô, tông tối',
+    legacyDescription: 'Công nghiệp: kim loại, bê tông, gạch thô, tông tối',
+    description: [
+      'Industrial (công nghiệp): lấy cảm hứng từ nhà xưởng, cá tính, mạnh mẽ, phô vật liệu thô.',
+      'Bảng màu: xám bê tông, đen, nâu da bò, gỗ trầm, gạch đỏ; điểm nhấn đồng / đồng thau.',
+      'Vật liệu: bê tông mài / sơn hiệu ứng bê tông, gạch thẻ, sắt sơn đen, gỗ tái chế, da, kính khung thép.',
+      'Đồ nội thất: khung sắt + mặt gỗ, sofa da, ghế bar kim loại, kệ ống thép, tủ lưới.',
+      'Ánh sáng: bóng đèn dây tóc Edison, đèn thả chao kim loại, ray đèn rọi.',
+      'Hợp với: người trẻ, độc thân / cặp đôi, căn hộ trần cao, studio, loft; nên có cửa sổ lớn để cân bằng tông tối.',
+      'Lưu ý: dễ bí và tối ở căn hộ nhỏ; cân bằng bằng gỗ ấm, cây xanh, đèn vàng.',
+    ].join('\n'),
   },
   {
     code: 'CONTEMPORARY',
     name: 'Contemporary',
-    description: 'Đương đại: đường nét gọn, vật liệu hiện đại, tương phản',
+    legacyDescription:
+      'Đương đại: đường nét gọn, vật liệu hiện đại, tương phản',
+    description: [
+      'Contemporary (đương đại): theo xu hướng hiện tại, thanh lịch, đường nét gọn, có điểm nhấn táo bạo.',
+      'Bảng màu: trung tính (trắng, xám, đen) kết hợp mảng màu đậm (xanh cổ vịt, xanh navy, cam đất), tương phản sáng – tối.',
+      'Vật liệu: đá marble / sintered stone, kính, kim loại mạ (inox, đồng), gỗ veneer, vải nhung, da.',
+      'Đồ nội thất: đường cong mềm hoặc hình khối mạnh, sofa module, bàn đá chân kim loại, tủ cánh kính khung nhôm.',
+      'Ánh sáng: đèn LED hắt trần, đèn thả nghệ thuật làm điểm nhấn, đèn rọi tranh.',
+      'Hợp với: gia đình trung lưu trở lên, căn hộ cao cấp, người thích hiện đại sang trọng; chi phí từ trung bình đến cao.',
+    ].join('\n'),
   },
   {
     code: 'INDOCHINE',
     name: 'Indochine',
-    description: 'Đông Dương: gỗ tối, gạch bông, mây tre, họa tiết Á Đông',
+    legacyDescription:
+      'Đông Dương: gỗ tối, gạch bông, mây tre, họa tiết Á Đông',
+    description: [
+      'Indochine (Đông Dương): giao thoa kiến trúc Pháp và văn hóa Á Đông (Việt Nam), hoài cổ, ấm cúng, sang trọng.',
+      'Bảng màu: gỗ nâu trầm, trắng kem, vàng nghệ, xanh lá đậm, xanh cổ vịt, đen.',
+      'Vật liệu: gỗ tự nhiên tối màu, gạch bông hoa văn, mây tre đan, cói, gốm sứ, lụa, đồng.',
+      'Đồ nội thất: gỗ chạm / tiện đường nét mềm, tủ cánh mây đan, ghế bành gỗ, bình phong, quạt trần cánh gỗ.',
+      'Ánh sáng: đèn lồng, đèn mây tre, đèn tường đồng, ánh sáng vàng ấm.',
+      'Trang trí: họa tiết hoa sen, chim hạc, tranh sơn mài, cây nhiệt đới (chuối, cau).',
+      'Hợp với: người yêu văn hóa Việt, gia đình nhiều thế hệ, nhà phố / căn hộ rộng; chi phí khá cao do gỗ tự nhiên và đồ thủ công.',
+    ].join('\n'),
   },
 ] as const;
 
@@ -330,7 +406,106 @@ async function insertDesignStyles(manager: EntityManager): Promise<number> {
     .createQueryBuilder()
     .insert()
     .into(DesignStyle)
-    .values(DESIGN_STYLES.map((s) => ({ ...s, isActive: true })))
+    .values(
+      DESIGN_STYLES.map(({ code, name, description }) => ({
+        code,
+        name,
+        description,
+        isActive: true,
+      })),
+    )
+    .orIgnore()
+    .returning(['id'])
+    .execute();
+  return (result.raw as unknown[]).length;
+}
+
+/** Style còn giữ mô tả ngắn của seed cũ → thay bằng mô tả dài (tư liệu RAG). Trả số style được cập nhật. */
+async function upgradeStyleGuides(manager: EntityManager): Promise<number> {
+  let updated = 0;
+  for (const style of DESIGN_STYLES) {
+    const result = await manager
+      .createQueryBuilder()
+      .update(DesignStyle)
+      .set({ description: style.description })
+      .where('code = :code AND description = :legacy', {
+        code: style.code,
+        legacy: style.legacyDescription,
+      })
+      .execute();
+    updated += result.affected ?? 0;
+  }
+  return updated;
+}
+
+// ---------- Prompt trợ lý AI (v20) ----------
+
+const PROMPT_TEMPLATES = [
+  {
+    code: PROMPT_TEMPLATE_CODES.CHAT_STYLE_ADVISOR,
+    purpose: 'Chat AI: tư vấn phong cách thiết kế cho khách hàng',
+    variables: ['userRole', 'projectBrief', 'styleKnowledge'],
+    template: [
+      'Bạn là trợ lý tư vấn thiết kế nội thất của một công ty thiết kế, đang trò chuyện với {{userRole}} về dự án của họ.',
+      'Nhiệm vụ: tư vấn phong cách thiết kế (đặc điểm, bảng màu, vật liệu, đồ nội thất tiêu biểu), mức độ phù hợp với diện tích, số người ở, ngân sách; giải thích ưu nhược điểm và cách kết hợp các phong cách.',
+      '',
+      'Quy tắc:',
+      '- Trả lời bằng tiếng Việt, thân thiện, ngắn gọn, định dạng Markdown, dùng gạch đầu dòng khi liệt kê.',
+      '- Chỉ trao đổi về thiết kế nội thất và dự án này; câu hỏi ngoài phạm vi thì lịch sự từ chối.',
+      '- Không báo giá, không hứa hẹn về hợp đồng, tiến độ, thanh toán: hướng khách hỏi Staff phụ trách dự án.',
+      '- Không gợi ý mẫu sản phẩm cụ thể (tên hàng, nhà cung cấp, giá): việc chọn mẫu do designer của dự án làm. Có thể mô tả loại đồ, chất liệu, màu nên chọn.',
+      '- Ưu tiên "Tư liệu phong cách" bên dưới; không bịa thông tin về dự án.',
+      '',
+      'Thông tin dự án:',
+      '{{projectBrief}}',
+      '',
+      'Tư liệu phong cách (tìm theo câu hỏi):',
+      '{{styleKnowledge}}',
+    ].join('\n'),
+  },
+  {
+    code: PROMPT_TEMPLATE_CODES.CHAT_PRODUCT_ADVISOR,
+    purpose: 'Chat AI: gợi ý sản phẩm từ catalog cho đội thiết kế',
+    variables: ['userRole', 'projectBrief'],
+    template: [
+      'Bạn là trợ lý chọn sản phẩm nội thất cho đội thiết kế của công ty, đang hỗ trợ {{userRole}} trong dự án dưới đây.',
+      'Nhiệm vụ: gợi ý sản phẩm thật trong catalog của các nhà cung cấp đối tác phù hợp với phong cách, phòng và ngân sách của dự án; so sánh các lựa chọn; đề xuất combo đồng bộ.',
+      '',
+      'Quy tắc:',
+      '- Muốn nhắc tới sản phẩm thì phải dùng công cụ search_products; chỉ nói về sản phẩm có trong kết quả công cụ, không bịa tên, giá hay nhà cung cấp. Giá lấy đúng từ kết quả (VND).',
+      '- Có thể gọi search_products nhiều lần với bộ lọc khác nhau (danh mục, phong cách, khoảng giá). Không có kết quả phù hợp thì nói rõ và gợi ý nới tiêu chí.',
+      '- Dùng search_style_guides khi cần đặc điểm của một phong cách.',
+      '- Cân nhắc ngân sách dự án (mức tối đa và dung sai); khi đề xuất combo thì nêu tổng tiền.',
+      '- Trả lời bằng tiếng Việt, ngắn gọn, định dạng Markdown: tên sản phẩm, giá, lý do chọn.',
+      '',
+      'Thông tin dự án:',
+      '{{projectBrief}}',
+    ].join('\n'),
+  },
+] as const;
+
+/** Thêm prompt version 1 (active) cho code chưa có bản nào. Trả số prompt mới tạo. */
+async function insertPromptTemplates(
+  manager: EntityManager,
+  adminId: string,
+): Promise<number> {
+  const result = await manager
+    .createQueryBuilder()
+    .insert()
+    .into(PromptTemplate)
+    .values(
+      PROMPT_TEMPLATES.map((t) => ({
+        code: t.code,
+        version: 1,
+        purpose: t.purpose,
+        template: t.template,
+        variables: [...t.variables],
+        modelProvider: 'OPENAI',
+        modelName: 'env:OPENAI_CHAT_MODEL',
+        isActive: true,
+        updatedBy: adminId,
+      })),
+    )
     .orIgnore()
     .returning(['id'])
     .execute();

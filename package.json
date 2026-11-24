@@ -29,6 +29,7 @@
     "migration:revert": "npm run build && npm run typeorm -- migration:revert",
     "seed": "npm run build && node dist/database/seeds/run-seed.js",
     "seed:dev": "npm run build && node dist/database/seeds/run-seed.js --dev",
+    "ai:index": "npm run build && node dist/database/seeds/run-ai-index.js",
     "mail:test": "npm run build && node dist/infrastructure/mail/send-test-mail.js",
     "verify": "node scripts/verify.mjs"
   },
@@ -55,6 +56,7 @@
     "dejavu-fonts-ttf": "^2.37.3",
     "dxf-parser": "1.1.2",
     "nodemailer": "^10.0.16",
+    "openai": "^7.63.0",
     "passport": "^0.7.0",
     "passport-jwt": "^4.0.1",
     "passport-local": "^1.0.0",

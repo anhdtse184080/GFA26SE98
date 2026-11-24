@@ -116,7 +116,7 @@ export type VersionRevisionInfo = Pick<
 /**
  * Mỗi lần designer nộp bản vẽ, mỗi concept AI, mỗi lần lưu chỉnh sửa trên web. Không xóa.
  * `version_no` tăng theo `(project_id, version_type)`; nhãn v1, v1.1… tính lúc hiển thị.
- * File DXF nằm ở `design_assets` (`DRAWING_2D`). `source_generation_id` chưa có FK (thêm khi có `ai_generations`).
+ * File DXF nằm ở `design_assets` (`DRAWING_2D`). `source_generation_id` FK→`ai_generations` (migration 024).
  */
 @Entity({ name: 'design_versions' })
 @Unique('uq_design_versions_project_id_version_type_version_no', [
@@ -206,7 +206,7 @@ export class DesignVersion {
   @Column({ name: 'status', type: 'varchar', length: 30 })
   status: DesignVersionStatus;
 
-  /** Lượt gọi AI sinh ra version (`ai_generations`); chưa có FK. */
+  /** Lượt gọi AI sinh ra version (`ai_generations`, FK thêm ở migration 024; không khai báo quan hệ). */
   @Column({ name: 'source_generation_id', type: 'uuid', nullable: true })
   sourceGenerationId: string | null;
 

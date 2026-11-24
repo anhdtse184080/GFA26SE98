@@ -9,12 +9,15 @@ import {
   GcsFileStorage,
 } from '../infrastructure/gcs-file-storage.js';
 import { createMailer } from '../infrastructure/mail/create-mailer.js';
+import { OpenAiChatModel } from '../infrastructure/openai-chat-model.js';
+import { OpenAiTextEmbedder } from '../infrastructure/openai-text-embedder.js';
 import { PayosPaymentGateway } from '../infrastructure/payos-payment-gateway.js';
 import { PdfLibContractRenderer } from '../infrastructure/pdf/pdf-lib-contract-renderer.js';
 import { PdfLibQuotationRenderer } from '../infrastructure/pdf/pdf-lib-quotation-renderer.js';
 import { SharpImagePreviewRenderer } from '../infrastructure/sharp-image-preview-renderer.js';
 import { SystemClock } from '../infrastructure/system-clock.js';
 import { DomainExceptionFilter } from './filters/domain-exception.filter.js';
+import { AI_CHAT_MODEL } from './ports/ai-chat-model.js';
 import { CAD_FILES } from './ports/cad-files.js';
 import { CLOCK } from './ports/clock.js';
 import { CONTRACT_PDF_RENDERER } from './ports/contract-pdf-renderer.js';
@@ -24,6 +27,7 @@ import { MAILER } from './ports/mailer.js';
 import { PASSWORD_HASHER } from './ports/password-hasher.js';
 import { PAYMENT_GATEWAY } from './ports/payment-gateway.js';
 import { QUOTATION_PDF_RENDERER } from './ports/quotation-pdf-renderer.js';
+import { TEXT_EMBEDDER } from './ports/text-embedder.js';
 import { createValidationPipe } from './validation/validation.pipe.js';
 
 @Global()
@@ -76,6 +80,40 @@ import { createValidationPipe } from './validation/validation.pipe.js';
         );
       },
     },
+    {
+      provide: AI_CHAT_MODEL,
+      inject: [ConfigService],
+      // Thiếu OPENAI_API_KEY → model "chưa cấu hình", app vẫn khởi động (gửi tin AI trả 503).
+      useFactory: (config: ConfigService<EnvironmentVariables, true>) => {
+        const apiKey = config.get('OPENAI_API_KEY', { infer: true });
+        return new OpenAiChatModel(
+          apiKey
+            ? {
+                apiKey,
+                model: config.get('OPENAI_CHAT_MODEL', { infer: true }),
+                reasoningEffort:
+                  config.get('OPENAI_CHAT_REASONING_EFFORT', { infer: true }) ??
+                  null,
+              }
+            : null,
+        );
+      },
+    },
+    {
+      provide: TEXT_EMBEDDER,
+      inject: [ConfigService],
+      useFactory: (config: ConfigService<EnvironmentVariables, true>) => {
+        const apiKey = config.get('OPENAI_API_KEY', { infer: true });
+        return new OpenAiTextEmbedder(
+          apiKey
+            ? {
+                apiKey,
+                model: config.get('OPENAI_EMBEDDING_MODEL', { infer: true }),
+              }
+            : null,
+        );
+      },
+    },
     { provide: APP_FILTER, useClass: DomainExceptionFilter },
     { provide: APP_PIPE, useFactory: createValidationPipe },
   ],
@@ -89,6 +127,8 @@ import { createValidationPipe } from './validation/validation.pipe.js';
     QUOTATION_PDF_RENDERER,
     IMAGE_PREVIEW_RENDERER,
     PAYMENT_GATEWAY,
+    AI_CHAT_MODEL,
+    TEXT_EMBEDDER,
   ],
 })
 export class CommonModule {}

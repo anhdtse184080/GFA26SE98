@@ -1,5 +1,12 @@
 import { Column, Entity, PrimaryGeneratedColumn, Unique } from 'typeorm';
 
+/** Phát sau khi tạo / sửa phong cách (module ai cập nhật chunk RAG `STYLE_GUIDE`). */
+export const DESIGN_STYLE_CHANGED_EVENT = 'design-style.changed';
+
+export interface DesignStyleChangedEvent {
+  styleId: string;
+}
+
 /** Phong cách thiết kế (Minimalist, Japandi…). Không xóa: ẩn bằng `is_active`. */
 @Entity({ name: 'design_styles' })
 @Unique('uq_design_styles_code', ['code'])

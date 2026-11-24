@@ -103,6 +103,23 @@ export class ProductsRepository {
       .getMany();
   }
 
+  /**
+   * Sản phẩm chọn được kèm danh mục, phong cách, supplier (module ai: index RAG, thẻ sản phẩm gợi ý).
+   * `ids` không truyền = tất cả.
+   */
+  findChoosableWithDetails(ids?: readonly string[]): Promise<Product[]> {
+    const qb = this.choosable()
+      .innerJoinAndSelect('p.category', 'c')
+      .leftJoinAndSelect('p.styles', 'ps')
+      .leftJoinAndSelect('ps.style', 'st');
+    if (ids) {
+      qb.andWhere('p.id IN (:...ids)', {
+        ids: ids.length ? [...ids] : [NO_MATCH_ID],
+      });
+    }
+    return qb.orderBy('p.id', 'ASC').getMany();
+  }
+
   private choosable() {
     return this.repo
       .createQueryBuilder('p')

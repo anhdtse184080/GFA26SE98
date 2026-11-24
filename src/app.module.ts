@@ -4,6 +4,7 @@ import { ScheduleModule } from '@nestjs/schedule';
 import { CommonModule } from './common/common.module.js';
 import { AppConfigModule } from './config/config.module.js';
 import { DatabaseModule } from './database/database.module.js';
+import { AiModule } from './modules/ai/ai.module.js';
 import { ApartmentsModule } from './modules/apartments/apartments.module.js';
 import { AuthModule } from './modules/auth/auth.module.js';
 import { CatalogModule } from './modules/catalog/catalog.module.js';
@@ -41,6 +42,7 @@ import { UsersModule } from './modules/users/users.module.js';
     QuotationsModule,
     ChatModule,
     ContactInquiriesModule,
+    AiModule,
     SchedulerModule,
   ],
 })
