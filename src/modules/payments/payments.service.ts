@@ -8,9 +8,14 @@ import {
   BusinessRuleError,
   ConflictError,
   DomainError,
+  ForbiddenError,
   NotFoundError,
   ServiceUnavailableError,
 } from '../../common/errors/index.js';
+import type {
+  PageRequest,
+  Paginated,
+} from '../../common/pagination/paginated.js';
 import { formatVnd } from '../../common/mail-templates/mail-layout.js';
 import { paymentReceivedEmail } from '../../common/mail-templates/payment-received.template.js';
 import { CLOCK, type Clock } from '../../common/ports/clock.js';
@@ -26,8 +31,17 @@ import {
   type MilestoneContext,
 } from '../contracts/contracts.service.js';
 import { UsersService } from '../users/users.service.js';
-import type { PaymentTransaction } from './entities/payment-transaction.entity.js';
+import type {
+  PaymentTransaction,
+  PaymentTransactionStatus,
+} from './entities/payment-transaction.entity.js';
 import { PaymentsRepository } from './payments.repository.js';
+
+/** Tham số trang lịch sử giao dịch. */
+export interface ListPaymentTransactionsInput extends PageRequest {
+  projectId?: string;
+  status?: PaymentTransactionStatus;
+}
 
 /** Link thanh toán vừa tạo cho một đợt. */
 export interface CreatedPayment {
@@ -183,6 +197,37 @@ export class PaymentsService {
   }
 
   /**
+   * Lịch sử giao dịch của một hợp đồng (ai xem được hợp đồng). Không đối soát với cổng.
+   * @throws NotFoundError `CONTRACT_NOT_FOUND`
+   */
+  async listByContract(
+    contractId: string,
+    actor: AuthUser,
+    status?: PaymentTransactionStatus,
+  ): Promise<PaymentTransaction[]> {
+    await this.contracts.getViewableContract(contractId, actor);
+    return this.payments.findByContract(contractId, status);
+  }
+
+  /**
+   * Lịch sử giao dịch: Customer – dự án của mình, Staff – dự án mình phụ trách, Admin – tất cả.
+   * Không đối soát với cổng.
+   */
+  list(
+    actor: AuthUser,
+    input: ListPaymentTransactionsInput,
+  ): Promise<Paginated<PaymentTransaction>> {
+    return this.payments.search(
+      {
+        ...this.scopeOf(actor),
+        projectId: input.projectId,
+        status: input.status,
+      },
+      { page: input.page, limit: input.limit },
+    );
+  }
+
+  /**
    * Webhook của cổng. Sai chữ ký → 400; mã đơn không có trong hệ thống (webhook thử của PayOS) → bỏ qua.
    * @throws NotFoundError `PAYMENT_GATEWAY_NOT_FOUND`
    * @throws BadRequestError `INVALID_WEBHOOK_SIGNATURE`
@@ -221,6 +266,23 @@ export class PaymentsService {
   }
 
   // ---------- Private ----------
+
+  /** Phạm vi dự án actor xem được giao dịch (controller chỉ cho CUSTOMER, STAFF, ADMIN). */
+  private scopeOf(actor: AuthUser): { customerId?: string; staffId?: string } {
+    switch (actor.role) {
+      case 'ADMIN':
+        return {};
+      case 'STAFF':
+        return { staffId: actor.id };
+      case 'CUSTOMER':
+        return { customerId: actor.id };
+      default:
+        throw new ForbiddenError(
+          'FORBIDDEN',
+          'Không có quyền xem lịch sử giao dịch',
+        );
+    }
+  }
 
   /** Tra trạng thái đơn trên cổng và ghi nhận; `cancelIfPending` → hủy link chưa trả (khi tạo link mới). */
   private async syncWithGateway(

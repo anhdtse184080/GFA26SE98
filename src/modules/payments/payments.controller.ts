@@ -7,12 +7,19 @@ import {
   Param,
   ParseUUIDPipe,
   Post,
+  Query,
 } from '@nestjs/common';
 import { ApiTags } from '@nestjs/swagger';
 import type { AuthUser } from '../../common/auth/auth-user.js';
 import { CurrentUser, Public, Roles } from '../../common/auth/decorators.js';
 import {
+  ContractPaymentTransactionsQueryDto,
+  ListPaymentTransactionsQueryDto,
+} from './dto/payments.dto.js';
+import {
+  ContractPaymentTransactionsResponseDto,
   PaymentLinkResponseDto,
+  PaymentTransactionHistoryPageDto,
   PaymentTransactionResponseDto,
   PaymentWebhookResponseDto,
 } from './dto/payments.response.dto.js';
@@ -39,6 +46,39 @@ export class PaymentsController {
   ): Promise<PaymentLinkResponseDto> {
     return PaymentLinkResponseDto.from(
       await this.payments.createPayment(id, actor),
+    );
+  }
+
+  /**
+   * Lịch sử giao dịch: Customer – dự án của mình, Staff – dự án mình phụ trách, Admin – tất cả.
+   * Mới nhất trước, mọi trạng thái (lọc `status`), không đối soát với PayOS.
+   */
+  @Roles('CUSTOMER', 'STAFF', 'ADMIN')
+  @Get('payment-transactions')
+  async list(
+    @Query() query: ListPaymentTransactionsQueryDto,
+    @CurrentUser() actor: AuthUser,
+  ): Promise<PaymentTransactionHistoryPageDto> {
+    return PaymentTransactionHistoryPageDto.from(
+      await this.payments.list(actor, {
+        page: query.page,
+        limit: query.limit,
+        status: query.status,
+        projectId: query.projectId,
+      }),
+    );
+  }
+
+  /** Lịch sử giao dịch các đợt của một hợp đồng (ai xem được hợp đồng); không xem được → 404 CONTRACT_NOT_FOUND. */
+  @Roles('CUSTOMER', 'STAFF', 'ADMIN')
+  @Get('contracts/:id/payment-transactions')
+  async listByContract(
+    @Param('id', new ParseUUIDPipe()) id: string,
+    @Query() query: ContractPaymentTransactionsQueryDto,
+    @CurrentUser() actor: AuthUser,
+  ): Promise<ContractPaymentTransactionsResponseDto> {
+    return ContractPaymentTransactionsResponseDto.from(
+      await this.payments.listByContract(id, actor, query.status),
     );
   }
 
