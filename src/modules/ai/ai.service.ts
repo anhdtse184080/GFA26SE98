@@ -668,7 +668,9 @@ function formatBrief(brief: ProjectAiBrief): string {
   if (apt) {
     lines.push(
       `- Nhà: ${apt.propertyType === 'HOUSE' ? 'nhà nhiều tầng' : 'căn hộ chung cư'} ${apt.buildingName}, ` +
-        `diện tích ${apt.netArea} m², ${apt.bedroomCount} phòng ngủ, ${apt.bathroomCount} WC`,
+        `diện tích ${apt.netArea} m²` +
+        (apt.bedroomCount !== null ? `, ${apt.bedroomCount} phòng ngủ` : '') +
+        (apt.bathroomCount !== null ? `, ${apt.bathroomCount} WC` : ''),
     );
     if (apt.rooms.length) {
       lines.push(

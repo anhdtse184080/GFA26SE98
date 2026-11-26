@@ -256,8 +256,8 @@ export class SiteSurveysService {
           floorNo: survey.floorNo,
           layoutCode: survey.layoutCode,
           netArea: survey.measuredTotalArea ?? '0',
-          bedroomCount: survey.bedroomCount ?? 0,
-          bathroomCount: survey.bathroomCount ?? 0,
+          bedroomCount: survey.bedroomCount,
+          bathroomCount: survey.bathroomCount,
           floors: floors.map((f) => ({
             level: f.level,
             name: f.name,

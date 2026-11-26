@@ -63,7 +63,7 @@ export type SurveyLocation = Pick<
 export type SurveyMeasurement = SurveyLocation &
   Pick<
     SiteSurvey,
-    'layoutCode' | 'bedroomCount' | 'bathroomCount' | 'leadNote'
+    'layoutCode' | 'leadNote'
   >;
 
 /**

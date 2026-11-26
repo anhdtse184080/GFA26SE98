@@ -102,8 +102,8 @@ export interface ProjectAiBrief {
     propertyType: string;
     buildingName: string;
     netArea: string;
-    bedroomCount: number;
-    bathroomCount: number;
+    bedroomCount: number | null;
+    bathroomCount: number | null;
     rooms: { name: string; roomType: string; area: string | null }[];
   } | null;
 }

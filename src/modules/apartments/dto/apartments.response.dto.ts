@@ -59,8 +59,10 @@ export class ApartmentResponseDto {
   layoutCode: string | null;
   /** m², dạng string 2 chữ số thập phân (vd "65.50") */
   netArea: string;
-  bedroomCount: number;
-  bathroomCount: number;
+  /** Trường cũ, không còn nhập (khảo sát bỏ số phòng ngủ / WC); căn mới = null */
+  bedroomCount: number | null;
+  /** Trường cũ, không còn nhập; căn mới = null */
+  bathroomCount: number | null;
   owner: ApartmentOwnerDto;
   /** Xếp theo `level` */
   floors: FloorResponseDto[];

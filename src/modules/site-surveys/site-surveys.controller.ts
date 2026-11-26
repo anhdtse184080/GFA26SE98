@@ -191,8 +191,6 @@ export class SiteSurveysController {
         unitNo: dto.unitNo,
         floorNo: dto.floorNo ?? null,
         layoutCode: dto.layoutCode ?? null,
-        bedroomCount: dto.bedroomCount,
-        bathroomCount: dto.bathroomCount,
         note: dto.note ?? null,
         floors: dto.floors.map((f) => ({
           level: f.level,

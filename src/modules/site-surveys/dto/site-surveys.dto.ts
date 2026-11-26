@@ -274,15 +274,19 @@ export class SiteSurveyMeasurementDto extends SurveyLocationDto {
   @MaxLength(50)
   layoutCode?: string;
 
+  /** @deprecated Khảo sát không còn ghi số phòng ngủ; nhận để client cũ không bị 400, bị bỏ qua. */
+  @IsOptional()
   @IsInt()
   @Min(0)
   @Max(20)
-  bedroomCount: number;
+  bedroomCount?: number;
 
+  /** @deprecated Khảo sát không còn ghi số WC; nhận để client cũ không bị 400, bị bỏ qua. */
+  @IsOptional()
   @IsInt()
   @Min(0)
   @Max(20)
-  bathroomCount: number;
+  bathroomCount?: number;
 
   /** Ghi chú của Lead về hiện trạng */
   @IsOptional()

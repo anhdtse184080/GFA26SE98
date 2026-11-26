@@ -113,7 +113,9 @@ export class SiteSurveyResponseDto {
   unitNo: string;
   floorNo: number | null;
   layoutCode: string | null;
+  /** Trường cũ, không còn nhập (Lead chỉ khảo sát theo tầng) */
   bedroomCount: number | null;
+  /** Trường cũ, không còn nhập */
   bathroomCount: number | null;
   /** Tổng diện tích đo (m²), có khi Lead nộp */
   measuredTotalArea: string | null;

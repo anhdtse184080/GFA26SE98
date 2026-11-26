@@ -74,11 +74,11 @@ export class Apartment {
   @Column({ name: 'net_area', type: 'numeric', precision: 8, scale: 2 })
   netArea: string;
 
-  @Column({ name: 'bedroom_count', type: 'smallint' })
-  bedroomCount: number;
+  @Column({ name: 'bedroom_count', type: 'smallint', nullable: true })
+  bedroomCount: number | null;
 
-  @Column({ name: 'bathroom_count', type: 'smallint' })
-  bathroomCount: number;
+  @Column({ name: 'bathroom_count', type: 'smallint', nullable: true })
+  bathroomCount: number | null;
 
   @CreateDateColumn({ name: 'created_at', type: 'timestamptz' })
   createdAt: Date;

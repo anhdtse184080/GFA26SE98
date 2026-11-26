@@ -63,8 +63,6 @@ export interface SurveyFloorInput {
 
 export interface MeasurementInput extends SurveyLocation {
   layoutCode: string | null;
-  bedroomCount: number;
-  bathroomCount: number;
   note: string | null;
   floors: SurveyFloorInput[];
 }
@@ -261,7 +259,7 @@ export class SiteSurveyMeasurementsService {
   }
 
   /**
-   * Lead nộp kết quả → SUBMITTED (chờ customer xác nhận). Cần ≥ 1 tầng, mỗi tầng ≥ 1 ảnh, đã ghi số phòng ngủ / WC.
+   * Lead nộp kết quả → SUBMITTED (chờ customer xác nhận). Cần ≥ 1 tầng, mỗi tầng ≥ 1 ảnh.
    * Tính `measured_total_area` = tổng diện tích các tầng. Commit xong email customer.
    * @throws ForbiddenError `NOT_PROJECT_DESIGNER`
    * @throws BusinessRuleError `SURVEY_INCOMPLETE` | `INVALID_SITE_SURVEY_STATUS_TRANSITION`
@@ -273,7 +271,7 @@ export class SiteSurveyMeasurementsService {
       const survey = await this.surveyService.lockSurvey(id);
       survey.assertMeasurementEditable();
       const floors = await this.surveys.findFloors(id);
-      const total = this.assertComplete(survey, floors);
+      const total = this.assertComplete(floors);
       survey.submit(total, this.clock.now());
       await this.surveys.save(survey);
     });
@@ -294,24 +292,15 @@ export class SiteSurveyMeasurementsService {
    * Đủ kết quả để nộp; trả tổng diện tích (string 2 chữ số thập phân).
    * @throws BusinessRuleError `SURVEY_INCOMPLETE`
    */
-  private assertComplete(
-    survey: SiteSurvey,
-    floors: readonly SiteSurveyFloor[],
-  ): string {
+  private assertComplete(floors: readonly SiteSurveyFloor[]): string {
     const missingPhotoLevels = floors
       .filter((f) => !f.photos.length)
       .map((f) => f.level);
-    const measured =
-      survey.bedroomCount !== null && survey.bathroomCount !== null;
-    if (!floors.length || missingPhotoLevels.length || !measured) {
+    if (!floors.length || missingPhotoLevels.length) {
       throw new BusinessRuleError(
         'SURVEY_INCOMPLETE',
-        'Chưa đủ kết quả khảo sát: cần số đo ít nhất một tầng, số phòng ngủ / WC và ảnh cho mọi tầng',
-        {
-          floorCount: floors.length,
-          missingPhotoLevels,
-          measurementRecorded: measured,
-        },
+        'Chưa đủ kết quả khảo sát: cần số đo ít nhất một tầng và ảnh cho mọi tầng',
+        { floorCount: floors.length, missingPhotoLevels },
       );
     }
     const total = floors.reduce(
