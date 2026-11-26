@@ -1,5 +1,6 @@
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import type { DataSource, EntityManager } from 'typeorm';
 import type { PasswordHasher } from '../../common/ports/password-hasher.js';
 import type { CostCategory } from '../../modules/catalog/entities/product-category.entity.js';
@@ -47,8 +48,10 @@ export interface CatalogSeedResult {
   categoriesCreated: number;
   /** Phong cách được thay mô tả ngắn cũ bằng mô tả dài (tư liệu RAG). */
   styleGuidesUpdated: number;
-  /** Prompt trợ lý AI mới tạo. */
+  /** Prompt trợ lý AI mới tạo (cả prompt soạn trong `ai-knowledge/prompts`). */
   promptTemplatesCreated: number;
+  /** Prompt soạn trong file có nội dung mới → thêm version mới (active). */
+  promptTemplatesUpdated: number;
 }
 
 export interface SeedResult {
@@ -157,6 +160,7 @@ export async function seedDatabase(
       categoriesCreated: await insertProductCategories(manager),
       styleGuidesUpdated: await upgradeStyleGuides(manager),
       promptTemplatesCreated: 0,
+      promptTemplatesUpdated: 0,
     };
 
     const adminCreated =
@@ -177,6 +181,9 @@ export async function seedDatabase(
       manager,
       admin.id,
     );
+    const filePrompts = await syncFilePromptTemplates(manager, admin.id);
+    catalog.promptTemplatesCreated += filePrompts.created;
+    catalog.promptTemplatesUpdated = filePrompts.updated;
 
     if (demos.length === 0) {
       return { adminCreated, demoUsers: [], catalog };
@@ -510,6 +517,121 @@ async function insertPromptTemplates(
     .returning(['id'])
     .execute();
   return (result.raw as unknown[]).length;
+}
+
+/** Prompt soạn dạng file (v21): `src/database/seeds` và `dist/database/seeds` đều cách gốc dự án 3 cấp. */
+const PROMPT_FILES_DIR = fileURLToPath(
+  new URL('../../../ai-knowledge/prompts/', import.meta.url),
+);
+
+interface FilePrompt {
+  file: string;
+  code: string;
+  purpose: string;
+  variables: string[];
+  template: string;
+}
+
+/**
+ * Đọc `ai-knowledge/prompts/*.md`: front matter (`code`, `purpose`, `variables` cách nhau dấu phẩy) + thân file là
+ * template (`{{biến}}`). Sai định dạng / `code` lạ / biến không khớp → ném lỗi (seed dừng, rollback).
+ */
+function readFilePrompts(): FilePrompt[] {
+  if (!existsSync(PROMPT_FILES_DIR)) return [];
+  const codes: string[] = Object.values(PROMPT_TEMPLATE_CODES);
+  return readdirSync(PROMPT_FILES_DIR)
+    .filter((f) => f.endsWith('.md'))
+    .sort()
+    .map((file) => {
+      const content = readFileSync(join(PROMPT_FILES_DIR, file), 'utf8')
+        .replace(/^﻿/, '')
+        .replace(/\r\n/g, '\n');
+      const parts = /^---\n([\s\S]*?)\n---\n([\s\S]*)$/.exec(content);
+      if (!parts) {
+        throw new Error(`[seed] ${file}: thiếu front matter (--- ... ---)`);
+      }
+      const meta = new Map<string, string>();
+      for (const line of parts[1].split('\n')) {
+        const kv = /^(\w+):\s*(.*)$/.exec(line.trim());
+        if (kv) meta.set(kv[1], kv[2].trim());
+      }
+      const code = meta.get('code') ?? '';
+      const purpose = meta.get('purpose') ?? '';
+      if (!codes.includes(code)) {
+        throw new Error(
+          `[seed] ${file}: code "${code}" không có trong PROMPT_TEMPLATE_CODES`,
+        );
+      }
+      if (!purpose || purpose.length > 255) {
+        throw new Error(`[seed] ${file}: purpose trống hoặc dài quá 255 ký tự`);
+      }
+      const variables = (meta.get('variables') ?? '')
+        .split(',')
+        .map((v) => v.trim())
+        .filter(Boolean);
+      const template = parts[2].trim();
+      const used = new Set(
+        [...template.matchAll(/\{\{(\w+)\}\}/g)].map((m) => m[1]),
+      );
+      if (
+        used.size !== variables.length ||
+        variables.some((v) => !used.has(v))
+      ) {
+        throw new Error(
+          `[seed] ${file}: variables (${variables.join(', ')}) không khớp biến trong template (${[...used].join(', ')})`,
+        );
+      }
+      return { file, code, purpose, variables, template };
+    });
+}
+
+/**
+ * Đồng bộ prompt soạn trong file vào `prompt_templates` (file là nguồn soạn, app đọc bảng): code chưa có → version 1
+ * active; nội dung khác bản active → tắt bản cũ, thêm version mới active (giữ lịch sử); giống → bỏ qua.
+ */
+async function syncFilePromptTemplates(
+  manager: EntityManager,
+  adminId: string,
+): Promise<{ created: number; updated: number }> {
+  const repo = manager.getRepository(PromptTemplate);
+  let created = 0;
+  let updated = 0;
+  for (const prompt of readFilePrompts()) {
+    const active = await repo.findOne({
+      where: { code: prompt.code, isActive: true },
+    });
+    if (
+      active &&
+      active.template === prompt.template &&
+      active.purpose === prompt.purpose &&
+      active.variables.join(',') === prompt.variables.join(',')
+    ) {
+      continue;
+    }
+    const latest = await repo
+      .createQueryBuilder('t')
+      .select('MAX(t.version)', 'max')
+      .where('t.code = :code', { code: prompt.code })
+      .getRawOne<{ max: number | null }>();
+    if (active) {
+      await repo.update({ id: active.id }, { isActive: false });
+      updated++;
+    } else {
+      created++;
+    }
+    await repo.insert({
+      code: prompt.code,
+      version: (latest?.max ?? 0) + 1,
+      purpose: prompt.purpose,
+      template: prompt.template,
+      variables: prompt.variables,
+      modelProvider: 'OPENAI',
+      modelName: 'env:OPENAI_CHAT_MODEL',
+      isActive: true,
+      updatedBy: adminId,
+    });
+  }
+  return { created, updated };
 }
 
 /**

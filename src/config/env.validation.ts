@@ -210,7 +210,7 @@ export class EnvironmentVariables {
   @IsIn(['none', 'minimal', 'low', 'medium', 'high'])
   OPENAI_CHAT_REASONING_EFFORT?: string;
 
-  /** Model embedding (1536 chiều, khớp cột `knowledge_chunks.embedding`). */
+  /** Model embedding (hỗ trợ tham số `dimensions`; rút còn 768 chiều, khớp cột `knowledge_chunks.embedding`). */
   @IsString()
   @IsNotEmpty()
   OPENAI_EMBEDDING_MODEL: string = 'text-embedding-3-small';

@@ -1,7 +1,7 @@
 # FA26SE095 – Backend
 
 Backend NestJS 12 (TypeScript, ESM) cho nền tảng quản lý và cộng tác thiết kế nội thất tích hợp AI tạo sinh.
-Dùng PostgreSQL 17 + pgvector (TypeORM) cho toàn bộ dữ liệu, kể cả dữ liệu AI.
+Dùng PostgreSQL 17 (image ParadeDB: pgvector + pg_search) với TypeORM cho toàn bộ dữ liệu, kể cả dữ liệu AI.
 
 ## Yêu cầu
 
@@ -41,6 +41,26 @@ npm run db:down            # dừng container, giữ dữ liệu
 docker compose down -v     # dừng và XÓA toàn bộ dữ liệu (volume)
 ```
 GRES_PORT`.
+
+## Kho tri thức AI (RAG)
+
+DB chạy image `paradedb/paradedb` (PostgreSQL 17 + pgvector + pg_search cho BM25). Volume tạo từ image cũ
+`pgvector/pgvector` vẫn dùng được, nhưng sau lần đầu bật image mới cần chạy một lần (glibc khác phiên bản collation):
+
+```bash
+docker compose exec database psql -U fa26se095 -d fa26se095 \
+  -c "REINDEX DATABASE fa26se095" -c "ALTER DATABASE fa26se095 REFRESH COLLATION VERSION"
+```
+
+```bash
+npm run seed       # nạp prompt, kể cả prompt soạn trong ai-knowledge/prompts/*.md
+npm run ai:index   # index lại knowledge_chunks (cần OPENAI_API_KEY); nguồn không đổi thì bỏ qua
+```
+
+- `ai-knowledge/attribute-dictionary.md`: từ điển nhóm màu / chất liệu / phòng / cỡ để lọc trước khi tìm.
+  Sửa xong: khởi động lại app rồi `npm run ai:index`.
+- `ai-knowledge/prompts/product-knowledge-enrichment.md`: prompt LLM làm giàu chunk sản phẩm.
+  Sửa xong: `npm run seed` (tạo version mới) rồi `npm run ai:index`.
 
 ## Migration (TypeORM)
 

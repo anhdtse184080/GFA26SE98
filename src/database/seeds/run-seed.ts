@@ -81,7 +81,7 @@ try {
     `[seed] Danh mục: +${result.catalog.stylesCreated} phong cách, +${result.catalog.categoriesCreated} danh mục sản phẩm`,
   );
   console.log(
-    `[seed] Trợ lý AI: +${result.catalog.promptTemplatesCreated} prompt, ${result.catalog.styleGuidesUpdated} phong cách được thay mô tả chi tiết`,
+    `[seed] Trợ lý AI: +${result.catalog.promptTemplatesCreated} prompt, ${result.catalog.promptTemplatesUpdated} prompt có version mới (từ ai-knowledge/prompts), ${result.catalog.styleGuidesUpdated} phong cách được thay mô tả chi tiết`,
   );
   console.log(
     result.adminCreated

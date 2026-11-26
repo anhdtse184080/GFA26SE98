@@ -3,15 +3,16 @@ import { Inject, Injectable, Logger } from '@nestjs/common';
 import { OnEvent } from '@nestjs/event-emitter';
 import { ServiceUnavailableError } from '../../common/errors/index.js';
 import {
+  EMBEDDING_DIMENSIONS,
   TEXT_EMBEDDER,
   type TextEmbedder,
 } from '../../common/ports/text-embedder.js';
 import { UnitOfWork } from '../../database/unit-of-work.js';
+import type { RoomType } from '../apartments/entities/room.entity.js';
 import { CatalogService } from '../catalog/catalog.service.js';
 import { DesignStylesService } from '../design-styles/design-styles.service.js';
 import {
   DESIGN_STYLE_CHANGED_EVENT,
-  type DesignStyle,
   type DesignStyleChangedEvent,
 } from '../design-styles/entities/design-style.entity.js';
 import {
@@ -20,18 +21,26 @@ import {
   type ProductChangedEvent,
 } from '../products/entities/product.entity.js';
 import { ProductsService } from '../products/products.service.js';
+import {
+  AiKnowledgeDocumentsService,
+  type AttributeOptions,
+  type EnrichmentPlan,
+  type SourceDocument,
+} from './ai-knowledge-documents.service.js';
 import type { AiSuggestedProduct } from './entities/ai-generation.entity.js';
 import type {
-  KnowledgeChunkMetadata,
+  ColorFamily,
   KnowledgeSourceType,
+  MaterialFamily,
+  SizeClass,
 } from './entities/knowledge-chunk.entity.js';
 import {
   KnowledgeChunksRepository,
-  type ProductChunkFilter,
+  type StyleChunkFilter,
 } from './knowledge-chunks.repository.js';
 
-/** Mô tả sản phẩm dài thì cắt bớt trước khi embed. */
-const MAX_PRODUCT_DESCRIPTION_CHARS = 1000;
+/** Hash lưu khi làm giàu lỗi: khác hash mong đợi nên lần index sau thử lại. */
+const UNENRICHED_HASH_PREFIX = 'unenriched:';
 
 export interface IndexSourceResult {
   indexed: number;
@@ -44,6 +53,19 @@ export interface ReindexResult {
   products: IndexSourceResult;
 }
 
+/** Bộ lọc tool `search_products` (thương hiệu dạng chữ người dùng gõ, service chuẩn hóa). */
+export interface ProductSearchFilter {
+  categoryCode?: string;
+  styleCode?: string;
+  minPrice?: string;
+  maxPrice?: string;
+  colorFamily?: ColorFamily;
+  materialFamily?: MaterialFamily;
+  roomType?: RoomType;
+  sizeClass?: SizeClass;
+  brand?: string;
+}
+
 /** Sản phẩm tìm được cho trợ lý AI: thẻ hiển thị + dữ liệu gửi lại cho model. */
 export interface FoundProduct {
   card: AiSuggestedProduct;
@@ -51,19 +73,12 @@ export interface FoundProduct {
   details: Record<string, unknown>;
 }
 
-/** Một nguồn cần index: văn bản + metadata đã tính sẵn. */
-interface SourceDocument {
-  sourceId: string;
-  styleId: string | null;
-  text: string;
-  metadata: Omit<KnowledgeChunkMetadata, 'contentHash' | 'embeddingModel'>;
-}
-
 /**
- * Kho tri thức RAG (`knowledge_chunks`, DB_CONTEXT §4.7): index phong cách (`STYLE_GUIDE`) và sản phẩm (`PRODUCT`)
- * bằng embedding OpenAI, tìm tương tự cho trợ lý AI. Mỗi nguồn một chunk; `contentHash` không đổi thì không embed lại.
- * Cập nhật khi sản phẩm / phong cách đổi (event, lỗi chỉ ghi log) hoặc `npm run ai:index` (index lại toàn bộ).
- * Giá không đưa vào chunk: giá chính thức luôn đọc lại từ `products` khi trả kết quả.
+ * Kho tri thức RAG (`knowledge_chunks`, DB_CONTEXT §4.7, v21): index phong cách (`STYLE_GUIDE`) và sản phẩm (`PRODUCT`)
+ * bằng embedding OpenAI (768 chiều) + index BM25, tìm lai (lọc trước theo nhóm thuộc tính → BM25 + vector → RRF).
+ * Văn bản / nhóm thuộc tính / phần LLM làm giàu dựng ở `AiKnowledgeDocumentsService`. Mỗi nguồn một chunk;
+ * `contentHash` (theo đầu vào) không đổi thì không làm giàu / embed lại. Cập nhật khi sản phẩm / phong cách đổi (event,
+ * lỗi chỉ ghi log) hoặc `npm run ai:index`. Giá không đưa vào chunk: giá chính thức luôn đọc lại từ `products`.
  */
 @Injectable()
 export class AiKnowledgeService {
@@ -71,6 +86,7 @@ export class AiKnowledgeService {
 
   constructor(
     private readonly chunks: KnowledgeChunksRepository,
+    private readonly documents: AiKnowledgeDocumentsService,
     private readonly products: ProductsService,
     private readonly styles: DesignStylesService,
     private readonly catalog: CatalogService,
@@ -86,17 +102,9 @@ export class AiKnowledgeService {
    */
   async reindexAll(): Promise<ReindexResult> {
     this.assertEmbedderConfigured();
-    const styles = await this.styles.list(true);
-    const products = await this.products.findChoosableWithDetails();
     return {
-      styles: await this.syncSource(
-        'STYLE_GUIDE',
-        styles.map((s) => this.styleDocument(s)),
-      ),
-      products: await this.syncSource(
-        'PRODUCT',
-        products.map((p) => this.productDocument(p)),
-      ),
+      styles: await this.syncAllStyles(),
+      products: await this.syncAllProducts(),
     };
   }
 
@@ -117,7 +125,9 @@ export class AiKnowledgeService {
         await this.chunks.deleteSource('PRODUCT', event.productId);
         return;
       }
-      await this.writeDocuments('PRODUCT', [this.productDocument(product)]);
+      await this.syncDocuments('PRODUCT', [
+        this.documents.productDocument(product),
+      ]);
     } catch (error) {
       this.logger.warn(
         `Không cập nhật được chunk RAG của sản phẩm ${event.productId}: ${errorMessage(error)}`,
@@ -125,6 +135,7 @@ export class AiKnowledgeService {
     }
   }
 
+  /** Phong cách đổi → index lại phong cách và các sản phẩm gắn nó (mô tả phong cách nằm trong đầu vào làm giàu). */
   @OnEvent(DESIGN_STYLE_CHANGED_EVENT)
   async onDesignStyleChanged(event: DesignStyleChangedEvent): Promise<void> {
     if (!this.embedder.isConfigured()) return;
@@ -132,9 +143,13 @@ export class AiKnowledgeService {
       const style = await this.styles.get(event.styleId);
       if (!style.isActive) {
         await this.chunks.deleteSource('STYLE_GUIDE', style.id);
-        return;
+      } else {
+        await this.syncDocuments('STYLE_GUIDE', [
+          this.documents.styleDocument(style),
+        ]);
       }
-      await this.writeDocuments('STYLE_GUIDE', [this.styleDocument(style)]);
+      // Chỉ sản phẩm có hash đổi (gắn phong cách này) được làm giàu / embed lại.
+      await this.syncAllProducts();
     } catch (error) {
       this.logger.warn(
         `Không cập nhật được chunk RAG của phong cách ${event.styleId}: ${errorMessage(error)}`,
@@ -148,24 +163,44 @@ export class AiKnowledgeService {
     return this.embedder.isConfigured();
   }
 
+  /** Lựa chọn nhóm thuộc tính cho tham số lọc của tool; `null` khi từ điển chưa nạp được. */
+  attributeOptions(): AttributeOptions | null {
+    return this.documents.attributeOptions();
+  }
+
   /** Đoạn hướng dẫn phong cách gần câu hỏi nhất (văn bản để đưa vào prompt). */
-  async searchStyleGuides(query: string, limit: number): Promise<string[]> {
+  async searchStyleGuides(
+    query: string,
+    limit: number,
+    filter: StyleChunkFilter = {},
+  ): Promise<string[]> {
     const [embedding] = await this.embedder.embed([query]);
-    const found = await this.chunks.searchStyleGuides(embedding, limit);
+    const found = await this.uow.run(() =>
+      this.chunks.searchStyleGuides(query, embedding, filter, limit),
+    );
     return found.map((c) => c.chunkText);
   }
 
   /**
    * Sản phẩm gần mô tả nhất, khớp bộ lọc; giá / trạng thái đọc lại từ `products` (chỉ sản phẩm chọn được),
-   * giữ thứ tự độ giống.
+   * giữ thứ tự điểm.
    */
   async searchProducts(
     query: string,
-    filter: ProductChunkFilter,
+    filter: ProductSearchFilter,
     limit: number,
   ): Promise<FoundProduct[]> {
+    const { brand, ...rest } = filter;
+    const brandKey = brand ? this.documents.brandKey(brand) : '';
     const [embedding] = await this.embedder.embed([query]);
-    const found = await this.chunks.searchProducts(embedding, filter, limit);
+    const found = await this.uow.run(() =>
+      this.chunks.searchProducts(
+        query,
+        embedding,
+        { ...rest, ...(brandKey ? { brandKey } : {}) },
+        limit,
+      ),
+    );
     if (!found.length) return [];
     const products = await this.products.findChoosableWithDetails(
       found.map((c) => c.sourceId),
@@ -191,22 +226,53 @@ export class AiKnowledgeService {
 
   // ---------- Private ----------
 
-  /** Ghi các nguồn đổi nội dung, xóa nguồn không còn trong `documents`. */
-  private async syncSource(
+  private async syncAllStyles(): Promise<IndexSourceResult> {
+    const styles = await this.styles.list(true);
+    return this.syncDocuments(
+      'STYLE_GUIDE',
+      styles.map((s) => this.documents.styleDocument(s)),
+      true,
+    );
+  }
+
+  private async syncAllProducts(): Promise<IndexSourceResult> {
+    const products = await this.products.findChoosableWithDetails();
+    return this.syncDocuments(
+      'PRODUCT',
+      products.map((p) => this.documents.productDocument(p)),
+      true,
+    );
+  }
+
+  /**
+   * Ghi các nguồn có hash đổi; `removeMissing` = `documents` là toàn bộ nguồn của loại đó, xóa chunk của nguồn không
+   * còn trong danh sách.
+   */
+  private async syncDocuments(
     sourceType: KnowledgeSourceType,
     documents: SourceDocument[],
+    removeMissing = false,
   ): Promise<IndexSourceResult> {
-    const existing = await this.chunks.findContentHashes(sourceType);
+    const plan =
+      sourceType === 'PRODUCT'
+        ? await this.documents.prepareEnrichment()
+        : null;
+    const existing = await this.chunks.findContentHashes(
+      sourceType,
+      removeMissing ? undefined : documents.map((d) => d.sourceId),
+    );
     const changed = documents.filter(
-      (d) => existing.get(d.sourceId) !== this.contentHash(d.text),
+      (d) => existing.get(d.sourceId) !== this.contentHash(d, plan),
     );
-    await this.writeDocuments(sourceType, changed);
-    const removed = await this.uow.run(() =>
-      this.chunks.deleteSourcesNotIn(
-        sourceType,
-        documents.map((d) => d.sourceId),
-      ),
-    );
+    await this.writeDocuments(sourceType, changed, plan);
+    const removed = removeMissing
+      ? await this.uow.run(() =>
+          this.chunks.deleteSourcesNotIn(
+            sourceType,
+            documents.map((d) => d.sourceId),
+          ),
+        )
+      : 0;
     return {
       indexed: changed.length,
       unchanged: documents.length - changed.length,
@@ -214,24 +280,35 @@ export class AiKnowledgeService {
     };
   }
 
-  /** Embed (ngoài transaction) rồi thay chunk của từng nguồn trong một transaction. */
+  /** Làm giàu (sản phẩm) + embed (ngoài transaction) rồi thay chunk của từng nguồn trong một transaction. */
   private async writeDocuments(
     sourceType: KnowledgeSourceType,
     documents: SourceDocument[],
+    plan: EnrichmentPlan | null,
   ): Promise<void> {
     if (!documents.length) return;
-    const vectors = await this.embedder.embed(documents.map((d) => d.text));
+    const enriched = plan
+      ? await this.documents.enrich(documents, plan)
+      : documents.map(() => null);
+    const texts = documents.map((d, i) => {
+      const extra = enriched[i];
+      return extra ? `${d.text}\n${extra.text}` : d.text;
+    });
+    const vectors = await this.embedder.embed(texts);
     await this.uow.run(async () => {
       for (const [i, doc] of documents.entries()) {
+        const hash = this.contentHash(doc, plan);
+        const failed = plan !== null && doc.enrichmentInput && !enriched[i];
         await this.chunks.replaceForSource(sourceType, doc.sourceId, [
           {
-            chunkText: doc.text,
+            chunkText: texts[i],
             embedding: vectors[i],
             styleId: doc.styleId,
             metadata: {
               ...doc.metadata,
-              contentHash: this.contentHash(doc.text),
+              contentHash: failed ? `${UNENRICHED_HASH_PREFIX}${hash}` : hash,
               embeddingModel: this.embedder.modelName,
+              ...(enriched[i] ? { enrichment: enriched[i].meta } : {}),
             },
           },
         ]);
@@ -239,54 +316,27 @@ export class AiKnowledgeService {
     });
   }
 
-  private styleDocument(style: DesignStyle): SourceDocument {
-    const text = [
-      `Phong cách thiết kế: ${style.name} (mã ${style.code})`,
-      style.description?.trim() ?? '',
-    ]
-      .filter(Boolean)
-      .join('\n');
-    return {
-      sourceId: style.id,
-      styleId: style.id,
-      text,
-      metadata: { styleCode: style.code },
-    };
-  }
-
-  private productDocument(product: Product): SourceDocument {
-    const styleNames = (product.styles ?? []).flatMap((ps) =>
-      ps.style ? [ps.style.name] : [],
-    );
-    const styleCodes = (product.styles ?? []).flatMap((ps) =>
-      ps.style ? [ps.style.code] : [],
-    );
-    const description = product.description
-      ?.trim()
-      .slice(0, MAX_PRODUCT_DESCRIPTION_CHARS);
-    const lines = [
-      `Sản phẩm: ${product.name}`,
-      product.category
-        ? `Danh mục: ${product.category.name} (${product.category.code})`
-        : null,
-      product.brand ? `Thương hiệu: ${product.brand}` : null,
-      product.material ? `Chất liệu: ${product.material}` : null,
-      product.colorName ? `Màu: ${product.colorName}` : null,
-      dimensionsText(product) ? `Kích thước: ${dimensionsText(product)}` : null,
-      styleNames.length ? `Phong cách: ${styleNames.join(', ')}` : null,
-      description ? `Mô tả: ${description}` : null,
-    ];
-    return {
-      sourceId: product.id,
-      styleId: null,
-      text: lines.filter((l): l is string => l !== null).join('\n'),
-      metadata: { categoryCode: product.category?.code, styleCodes },
-    };
-  }
-
-  private contentHash(text: string): string {
+  /**
+   * Hash theo **đầu vào** (output LLM mỗi lần một khác): model + số chiều embedding, từ điển thuộc tính, văn bản nguồn;
+   * sản phẩm thêm prompt / model làm giàu và mô tả phong cách đã gắn.
+   */
+  private contentHash(
+    doc: SourceDocument,
+    plan: EnrichmentPlan | null,
+  ): string {
+    const enrichment = doc.enrichmentInput
+      ? `${plan?.key ?? 'no-enrichment'}\n${doc.enrichmentInput.styleGuides}`
+      : '';
     return createHash('sha256')
-      .update(`${this.embedder.modelName}\n${text}`)
+      .update(
+        [
+          this.embedder.modelName,
+          EMBEDDING_DIMENSIONS,
+          this.documents.dictionaryVersion,
+          enrichment,
+          doc.text,
+        ].join('\n'),
+      )
       .digest('hex');
   }
 

@@ -6,6 +6,7 @@ import { ProductsModule } from '../products/products.module.js';
 import { ProjectsModule } from '../projects/projects.module.js';
 import { AiConversationsRepository } from './ai-conversations.repository.js';
 import { AiGenerationsRepository } from './ai-generations.repository.js';
+import { AiKnowledgeDocumentsService } from './ai-knowledge-documents.service.js';
 import { AiKnowledgeService } from './ai-knowledge.service.js';
 import { AiController } from './ai.controller.js';
 import { AiService } from './ai.service.js';
@@ -22,7 +23,8 @@ import { PromptTemplatesRepository } from './prompt-templates.repository.js';
  * `prompt_templates`. Phụ thuộc `projects` (quyền xem, hạn mức AI, bối cảnh dự án), `products` / `catalog` /
  * `design-styles` (nguồn index RAG, kết quả tool). Nghe event `product.changed`, `design-style.changed` để index lại.
  * `AiKnowledgeService` export cho script `npm run ai:index`.
- * Tách 2 service: hội thoại + stream (`AiService`) và index / tìm RAG (`AiKnowledgeService`).
+ * Tách 3 service: hội thoại + stream (`AiService`), index / tìm RAG lai (`AiKnowledgeService`) và dựng tài liệu RAG:
+ * từ điển thuộc tính `ai-knowledge/attribute-dictionary.md`, LLM làm giàu chunk sản phẩm (`AiKnowledgeDocumentsService`).
  */
 @Module({
   imports: [
@@ -42,6 +44,7 @@ import { PromptTemplatesRepository } from './prompt-templates.repository.js';
   providers: [
     AiService,
     AiKnowledgeService,
+    AiKnowledgeDocumentsService,
     AiConversationsRepository,
     AiGenerationsRepository,
     KnowledgeChunksRepository,

@@ -22,6 +22,7 @@ import {
 import { CLOCK, type Clock } from '../../common/ports/clock.js';
 import type { EnvironmentVariables } from '../../config/env.validation.js';
 import { UnitOfWork } from '../../database/unit-of-work.js';
+import { ROOM_TYPES } from '../apartments/entities/room.entity.js';
 import type { Project } from '../projects/entities/project.entity.js';
 import {
   type ProjectAiBrief,
@@ -36,6 +37,11 @@ import type {
   AiSuggestedProduct,
 } from './entities/ai-generation.entity.js';
 import type { AiMessage } from './entities/ai-message.entity.js';
+import {
+  COLOR_FAMILIES,
+  MATERIAL_FAMILIES,
+  SIZE_CLASSES,
+} from './entities/knowledge-chunk.entity.js';
 import {
   PROMPT_TEMPLATE_CODES,
   type PromptTemplate,
@@ -109,7 +115,7 @@ interface ToolCallResult {
  * Chat AI theo dự án (DB_CONTEXT §4.7, §6 quy tắc 11, v20): hội thoại riêng của người tạo; mỗi câu trả lời = 1
  * `ai_generations` + 1 lượt `ai_generation_used` (gộp mọi vòng tool). Câu trả lời stream từ OpenAI về client (SSE).
  * - Customer: tư vấn phong cách (RAG trên `STYLE_GUIDE`, không có tool sản phẩm).
- * - Designer / Staff / Admin: gợi ý sản phẩm thật (tool `search_products`: vector + lọc, giá đọc từ `products`).
+ * - Designer / Staff / Admin: gợi ý sản phẩm thật (tool `search_products`: lọc theo nhóm thuộc tính → BM25 + vector, giá đọc từ `products`).
  * Không gọi OpenAI trong transaction: giữ lượt + ghi tin USER + generation PENDING → commit → stream → transaction
  * ghi kết quả. Lỗi provider → FAILED, trả lượt; client ngắt → FAILED `CLIENT_ABORTED`, vẫn tính lượt.
  */
@@ -474,12 +480,36 @@ export class AiService {
       this.knowledge.listCategoryCodes(),
       this.knowledge.listStyleCodes(),
     ]);
+    // Từ điển thuộc tính chưa nạp được → chunk không có nhóm thuộc tính, không cho lọc theo nhóm.
+    const attributes = this.knowledge.attributeOptions();
+    const productAttributeParams = attributes
+      ? {
+          colorFamily: attributeParam('Nhóm màu', attributes.colors),
+          materialFamily: attributeParam(
+            'Nhóm chất liệu',
+            attributes.materials,
+          ),
+          roomType: attributeParam('Phòng sử dụng', attributes.rooms),
+          sizeClass: attributeParam('Cỡ so với cùng loại', attributes.sizes),
+        }
+      : {};
+    const styleAttributeParams = attributes
+      ? {
+          colorFamily: attributeParam('Nhóm màu', attributes.colors),
+          materialFamily: attributeParam(
+            'Nhóm chất liệu',
+            attributes.materials,
+          ),
+        }
+      : {};
     return [
       {
         name: 'search_products',
         description:
           'Tìm sản phẩm thật trong catalog của nhà cung cấp đối tác (chỉ sản phẩm đang bán) theo mô tả, có thể lọc ' +
-          'theo danh mục, phong cách, khoảng giá. Trả danh sách sản phẩm kèm giá (VND). Danh mục: ' +
+          'theo danh mục, phong cách, khoảng giá, nhóm màu, nhóm chất liệu, phòng, cỡ, thương hiệu. Bộ lọc loại hẳn ' +
+          'sản phẩm không khớp: chỉ điền khi người dùng nêu rõ yêu cầu; câu phủ định ("không thích màu đỏ") thì không ' +
+          'lọc mà mô tả trong query. Trả danh sách sản phẩm kèm giá (VND). Danh mục: ' +
           categories.map((c) => `${c.code} = ${c.name}`).join(', ') +
           '. Phong cách: ' +
           styles.map((s) => `${s.code} = ${s.name}`).join(', ') +
@@ -504,6 +534,12 @@ export class AiService {
             },
             minPrice: { type: 'number', description: 'Giá thấp nhất, VND' },
             maxPrice: { type: 'number', description: 'Giá cao nhất, VND' },
+            ...productAttributeParams,
+            brand: {
+              type: 'string',
+              description:
+                'Tên thương hiệu (chỉ điền khi người dùng nêu tên thương hiệu)',
+            },
             limit: {
               type: 'integer',
               minimum: 1,
@@ -518,11 +554,13 @@ export class AiService {
       {
         name: 'search_style_guides',
         description:
-          'Tra cứu đặc điểm phong cách thiết kế (bảng màu, vật liệu, đồ nội thất tiêu biểu) trong tư liệu của công ty.',
+          'Tra cứu đặc điểm phong cách thiết kế (bảng màu, vật liệu, đồ nội thất tiêu biểu) trong tư liệu của công ty; ' +
+          'có thể lọc phong cách có dùng một nhóm màu / chất liệu.',
         parameters: {
           type: 'object',
           properties: {
             query: { type: 'string', description: 'Câu hỏi về phong cách' },
+            ...styleAttributeParams,
           },
           required: ['query'],
           additionalProperties: false,
@@ -545,10 +583,13 @@ export class AiService {
     const query = typeof args.query === 'string' ? args.query.trim() : '';
     if (!query) return toolError('Thiếu "query"');
 
+    const colorFamily = optionalEnum(args.colorFamily, COLOR_FAMILIES);
+    const materialFamily = optionalEnum(args.materialFamily, MATERIAL_FAMILIES);
     if (name === 'search_style_guides') {
       const chunks = await this.knowledge.searchStyleGuides(
         query,
         STYLE_CONTEXT_CHUNKS,
+        { colorFamily, materialFamily },
       );
       return {
         output: JSON.stringify({ styleGuides: chunks }),
@@ -571,6 +612,11 @@ export class AiService {
         styleCode: optionalString(args.styleCode),
         minPrice: optionalMoney(args.minPrice),
         maxPrice: optionalMoney(args.maxPrice),
+        colorFamily,
+        materialFamily,
+        roomType: optionalEnum(args.roomType, ROOM_TYPES),
+        sizeClass: optionalEnum(args.sizeClass, SIZE_CLASSES),
+        brand: optionalString(args.brand),
       },
       limit,
     );
@@ -693,6 +739,28 @@ function toolError(message: string): ToolCallResult {
 
 function optionalString(value: unknown): string | undefined {
   return typeof value === 'string' && value.trim() ? value.trim() : undefined;
+}
+
+/** Giá trị thuộc danh sách cho phép; khác → bỏ qua bộ lọc. */
+function optionalEnum<T extends string>(
+  value: unknown,
+  allowed: readonly T[],
+): T | undefined {
+  return typeof value === 'string' && allowed.includes(value as T)
+    ? (value as T)
+    : undefined;
+}
+
+/** Mô tả tham số lọc thuộc tính: danh sách mã = nhãn. */
+function attributeParam(
+  title: string,
+  options: readonly { code: string; label: string }[],
+): Record<string, unknown> {
+  return {
+    type: 'string',
+    enum: options.map((o) => o.code),
+    description: `${title} (chỉ điền khi người dùng nêu rõ): ${options.map((o) => `${o.code} = ${o.label}`).join(', ')}`,
+  };
 }
 
 /** Số VND không âm → chuỗi NUMERIC; khác → bỏ qua bộ lọc. */

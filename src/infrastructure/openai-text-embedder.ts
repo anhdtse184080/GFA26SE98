@@ -13,7 +13,7 @@ export interface OpenAiEmbedderConfig {
 const BATCH_SIZE = 100;
 const REQUEST_TIMEOUT_MS = 30_000;
 
-/** Embedding qua OpenAI (`text-embedding-3-small`, `dimensions = 1536`). `config = null` → chưa cấu hình. */
+/** Embedding qua OpenAI (`text-embedding-3-small`, `dimensions = EMBEDDING_DIMENSIONS` = 768). `config = null` → chưa cấu hình. */
 export class OpenAiTextEmbedder implements TextEmbedder {
   readonly modelName: string;
   private readonly client: OpenAI | null;

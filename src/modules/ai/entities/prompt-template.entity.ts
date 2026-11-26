@@ -19,6 +19,8 @@ export const PROMPT_TEMPLATE_CODES = {
   CHAT_STYLE_ADVISOR: 'CHAT_STYLE_ADVISOR',
   /** Designer / Staff / Admin: gợi ý sản phẩm từ catalog. */
   CHAT_PRODUCT_ADVISOR: 'CHAT_PRODUCT_ADVISOR',
+  /** RAG: viết phần ngữ cảnh cho chunk sản phẩm trước khi embed (soạn ở `ai-knowledge/prompts/*.md`). */
+  PRODUCT_KNOWLEDGE_ENRICHMENT: 'PRODUCT_KNOWLEDGE_ENRICHMENT',
 } as const;
 
 /**

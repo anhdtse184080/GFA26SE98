@@ -25,7 +25,60 @@ export const KNOWLEDGE_SOURCE_TYPES = [
 ] as const;
 export type KnowledgeSourceType = (typeof KNOWLEDGE_SOURCE_TYPES)[number];
 
-/** `knowledge_chunks.metadata`. `contentHash` = SHA-256 của `chunk_text` + model embedding (không đổi → không embed lại). */
+/**
+ * Nhóm thuộc tính chuẩn để lọc trước khi tìm (v21). Nhãn + từ đồng nghĩa ở `ai-knowledge/attribute-dictionary.md`;
+ * mã trong file phải thuộc các danh sách này.
+ */
+export const COLOR_FAMILIES = [
+  'WHITE',
+  'BLACK',
+  'GRAY',
+  'BEIGE',
+  'BROWN',
+  'BLUE',
+  'GREEN',
+  'RED',
+  'YELLOW',
+  'ORANGE',
+  'PINK',
+  'PURPLE',
+] as const;
+export type ColorFamily = (typeof COLOR_FAMILIES)[number];
+
+export const MATERIAL_FAMILIES = [
+  'WOOD',
+  'METAL',
+  'FABRIC',
+  'LEATHER',
+  'GLASS',
+  'STONE',
+  'PLASTIC',
+  'RATTAN',
+  'CERAMIC',
+] as const;
+export type MaterialFamily = (typeof MATERIAL_FAMILIES)[number];
+
+/** Cỡ so với ngưỡng của danh mục (`SIZE_THRESHOLDS` trong file từ điển). */
+export const SIZE_CLASSES = ['SMALL', 'MEDIUM', 'LARGE'] as const;
+export type SizeClass = (typeof SIZE_CLASSES)[number];
+export const SIZE_CLASS_LABELS: Readonly<Record<SizeClass, string>> = {
+  SMALL: 'cỡ nhỏ',
+  MEDIUM: 'cỡ vừa',
+  LARGE: 'cỡ lớn',
+};
+
+/** Lần gọi LLM làm giàu chunk sản phẩm (chỉ ghi ở đây + log, không ghi `ai_generations`). */
+export interface KnowledgeChunkEnrichment {
+  promptVersion: number;
+  model: string;
+  inputTokens: number;
+  outputTokens: number;
+}
+
+/**
+ * `knowledge_chunks.metadata`. `contentHash` = SHA-256 của đầu vào tạo chunk (văn bản nguồn, model / số chiều embedding,
+ * từ điển, prompt làm giàu): không đổi → không embed lại. Hash tiền tố `unenriched:` = làm giàu lỗi, lần index sau thử lại.
+ */
 export interface KnowledgeChunkMetadata {
   contentHash: string;
   embeddingModel: string;
@@ -34,10 +87,19 @@ export interface KnowledgeChunkMetadata {
   styleCodes?: string[];
   /** Chunk `STYLE_GUIDE`. */
   styleCode?: string;
+  /** Nhóm thuộc tính theo từ điển (sản phẩm: cả 5; phong cách: màu, chất liệu). */
+  colorFamilies?: ColorFamily[];
+  materialFamilies?: MaterialFamily[];
+  roomTypes?: RoomType[];
+  sizeClass?: SizeClass;
+  /** Thương hiệu viết thường, bỏ dấu (lọc theo chuỗi con). */
+  brandKey?: string;
+  enrichment?: KnowledgeChunkEnrichment;
 }
 
 /**
- * Kho tri thức RAG (DB_CONTEXT §4.7): mỗi dòng một đoạn văn bản kèm embedding (pgvector, HNSW cosine).
+ * Kho tri thức RAG (DB_CONTEXT §4.7): mỗi dòng một đoạn văn bản kèm embedding (pgvector, HNSW cosine) và index BM25
+ * trên `chunk_text` (pg_search, v21; index tạo bằng migration, không khai báo ở đây).
  * `source_id` đa hình theo `source_type` (không FK). `embedding` không nạp mặc định (`select: false`).
  */
 @Entity({ name: 'knowledge_chunks' })

@@ -5,8 +5,11 @@ name: fa26se095
 
 services:
   database:
-    # PostgreSQL 17 kèm extension pgvector (vector search cho RAG)
-    image: pgvector/pgvector:pg17
+    # ParadeDB = PostgreSQL 17 + pgvector (vector search) + pg_search (BM25) cho RAG lai (v21)
+    image: paradedb/paradedb:0.27.1-pg17
+    # pg_search cần nạp sẵn. Volume khởi tạo từ image cũ (pgvector) không có dòng này trong postgresql.conf,
+    # nên khai báo ở lệnh chạy; giữ pg_cron, pg_stat_statements vì script khởi tạo của ParadeDB tạo hai extension đó.
+    command: postgres -c shared_preload_libraries=pg_search,pg_cron,pg_stat_statements
     restart: unless-stopped
     environment:
       POSTGRES_USER: ${POSTGRES_USER:-fa26se095}
