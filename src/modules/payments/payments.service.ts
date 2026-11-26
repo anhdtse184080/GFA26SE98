@@ -64,7 +64,7 @@ const REPLACED_REASON = 'Thay bằng link thanh toán mới';
  * - Customer của dự án tạo link cho đợt INVOICED | OVERDUE → giao dịch PENDING (`gateway_txn_ref` = orderCode).
  *   Giao dịch PENDING cũ của đợt được đối soát trước: đã trả thì ghi nhận, chưa trả thì hủy link cũ.
  * - Webhook PayOS (đã kiểm chữ ký) hoặc đối soát khi xem giao dịch → SUCCESS → đợt PAID
- *   (đợt DEPOSIT: dự án CONTRACT_PENDING → REQUIREMENT_ANALYSIS), cùng transaction. Xử lý lặp lại không đổi gì.
+ *   (đợt DEPOSIT: dự án CONTRACT_PENDING → IN_DESIGN), cùng transaction. Xử lý lặp lại không đổi gì.
  * - Không gọi cổng trong transaction (ARCHITECTURE §5).
  */
 @Injectable()

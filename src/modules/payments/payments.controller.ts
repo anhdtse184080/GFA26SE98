@@ -27,7 +27,7 @@ import { PaymentsService } from './payments.service.js';
 
 /**
  * Thanh toán đợt qua PayOS: customer tạo link cho đợt đã phát hành, PayOS gọi webhook khi khách chuyển khoản.
- * Đợt DEPOSIT được trả → dự án CONTRACT_PENDING → REQUIREMENT_ANALYSIS.
+ * Đợt DEPOSIT được trả → dự án CONTRACT_PENDING → IN_DESIGN.
  */
 @ApiTags('payments')
 @Controller()

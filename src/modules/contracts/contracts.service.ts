@@ -638,7 +638,7 @@ export class ContractsService {
 
   /**
    * Ghi nhận đợt đã thanh toán (gọi trong transaction của module payments, không kiểm tra quyền):
-   * INVOICED | OVERDUE → PAID; đợt DEPOSIT và dự án đang CONTRACT_PENDING → REQUIREMENT_ANALYSIS.
+   * INVOICED | OVERDUE → PAID; đợt DEPOSIT và dự án đang CONTRACT_PENDING → IN_DESIGN.
    * Dự án QUOTING → COMPLETED, hợp đồng ACTIVE → COMPLETED khi **trả đủ**: đợt FINAL_PACKAGE đã PAID và mọi đợt khác
    * (trừ CANCELLED) cũng PAID (quy tắc 13, v17). Đợt cuối trả trước → dự án đóng khi đợt còn thiếu được trả. Khách chỉ
    * duyệt được bản cuối sau khi báo giá ACCEPTED, nên đợt cuối PAID đã bao hàm điều kiện báo giá.
@@ -661,7 +661,7 @@ export class ContractsService {
       locked.stageType === 'DEPOSIT' &&
       project.status === 'CONTRACT_PENDING'
     ) {
-      project = await this.projects.startRequirementAnalysis(project.id);
+      project = await this.projects.startDesignAfterDeposit(project.id);
     }
     if (project.status === 'QUOTING' && this.isFullyPaid(contract)) {
       project = await this.projects.completeProject(project.id, now);

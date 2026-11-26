@@ -150,23 +150,6 @@ export class ProjectsController {
     );
   }
 
-  /**
-   * TẠM (TODO(ai)): Staff phụ trách / Admin đưa dự án REQUIREMENT_ANALYSIS (khách đã ký hợp đồng và trả cọc) đã có
-   * designer sang IN_DESIGN. Chưa giao designer → 422 DESIGNER_NOT_ASSIGNED; dự án ở trạng thái khác (vd CONTRACT_PENDING
-   * chưa trả cọc) → 422 INVALID_PROJECT_STATUS_TRANSITION. Bỏ khi AI phân tích yêu cầu tự chuyển giai đoạn.
-   */
-  @Roles('STAFF', 'ADMIN')
-  @Post(':id/design-kickoff')
-  @HttpCode(HttpStatus.OK)
-  async kickOffDesign(
-    @Param('id', new ParseUUIDPipe()) id: string,
-    @CurrentUser() actor: AuthUser,
-  ): Promise<ProjectResponseDto> {
-    return ProjectResponseDto.from(
-      await this.projects.kickOffDesign(id, actor),
-    );
-  }
-
   /** Member của dự án (Lead ở field `designer` của dự án). */
   @Roles('ADMIN', 'STAFF', 'CUSTOMER', 'DESIGNER')
   @Get(':id/members')

@@ -48,7 +48,7 @@ const MAX_USER_AGENT_LENGTH = 500;
  * - Customer của dự án nhận OTP `CONTRACT_SIGNING` (gắn id hợp đồng) rồi ký; hệ thống đối chiếu SHA-256 file
  *   chưa ký, sinh PDF đã ký (thêm trang chứng nhận), ghi `contract_signatures`.
  * - Ký xong hợp đồng tự kích hoạt trong cùng transaction: DRAFT → ACTIVE, đợt DEPOSIT → INVOICED
- *   (không có bước Staff kích hoạt). Khách trả cọc (module payments) → dự án sang REQUIREMENT_ANALYSIS.
+ *   (không có bước Staff kích hoạt). Khách trả cọc (module payments) → dự án sang IN_DESIGN.
  */
 @Injectable()
 export class ContractSigningService {

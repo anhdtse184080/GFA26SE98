@@ -35,7 +35,8 @@ const PROJECT_STATUS_TRANSITIONS: Readonly<
   Record<ProjectStatus, readonly ProjectStatus[]>
 > = {
   DRAFT: ['CONTRACT_PENDING', 'CANCELLED'],
-  CONTRACT_PENDING: ['REQUIREMENT_ANALYSIS', 'CANCELLED'],
+  // Đợt cọc PAID → IN_DESIGN luôn (chưa có AI phân tích yêu cầu). REQUIREMENT_ANALYSIS để dành cho AI (TODO(ai)).
+  CONTRACT_PENDING: ['IN_DESIGN', 'CANCELLED'],
   REQUIREMENT_ANALYSIS: ['IN_DESIGN', 'CANCELLED'],
   IN_DESIGN: ['PRODUCT_SELECTION', 'CANCELLED'],
   PRODUCT_SELECTION: ['QUOTING', 'CANCELLED'],
@@ -262,16 +263,11 @@ export class Project {
   }
 
   /**
-   * REQUIREMENT_ANALYSIS → IN_DESIGN (Staff bắt đầu thiết kế sau khi khách đã ký và trả cọc).
-   * TODO(ai): chuyển tự động khi có AI phân tích yêu cầu.
+   * CONTRACT_PENDING → IN_DESIGN (hợp đồng ACTIVE và đợt DEPOSIT vừa PAID; Lead đã có từ bước khảo sát).
+   * TODO(ai): khi có AI phân tích yêu cầu thì đi qua REQUIREMENT_ANALYSIS trước.
    */
   startDesign(): void {
     this.transitionTo('IN_DESIGN');
-  }
-
-  /** CONTRACT_PENDING → REQUIREMENT_ANALYSIS (hợp đồng ACTIVE và đợt DEPOSIT vừa PAID). */
-  startRequirementAnalysis(): void {
-    this.transitionTo('REQUIREMENT_ANALYSIS');
   }
 
   /** DRAFT → CONTRACT_PENDING (khi Staff tạo hợp đồng). */

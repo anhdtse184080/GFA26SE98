@@ -266,27 +266,6 @@ export class ProjectsService {
     await this.projects.save(project);
   }
 
-  /**
-   * Staff phụ trách / Admin đưa dự án REQUIREMENT_ANALYSIS (đã ký hợp đồng + trả cọc) sang IN_DESIGN.
-   * TODO(ai): bỏ route `POST /projects/:id/design-kickoff` khi AI phân tích yêu cầu tự chuyển giai đoạn.
-   * @throws NotFoundError `PROJECT_NOT_FOUND`
-   * @throws ForbiddenError `NOT_PROJECT_STAFF`
-   * @throws BusinessRuleError `DESIGNER_NOT_ASSIGNED` | `INVALID_PROJECT_STATUS_TRANSITION`
-   */
-  async kickOffDesign(id: string, actor: AuthUser): Promise<Project> {
-    const project = await this.getManagedProject(id, actor);
-    if (!project.designerId) {
-      throw new BusinessRuleError(
-        'DESIGNER_NOT_ASSIGNED',
-        'Dự án chưa được giao designer',
-        { projectId: id },
-      );
-    }
-    project.startDesign();
-    await this.projects.save(project);
-    return this.getProjectOrThrow(id);
-  }
-
   // ---------- Dùng chung với module khác ----------
 
   /**
@@ -391,14 +370,14 @@ export class ProjectsService {
   }
 
   /**
-   * CONTRACT_PENDING → REQUIREMENT_ANALYSIS khi đợt DEPOSIT được thanh toán. Không kiểm tra quyền
+   * CONTRACT_PENDING → IN_DESIGN khi đợt DEPOSIT được thanh toán (không còn bước Staff kickoff). Không kiểm tra quyền
    * (webhook cổng thanh toán); gọi trong transaction của module thanh toán / hợp đồng.
    * @throws NotFoundError `PROJECT_NOT_FOUND`
    * @throws BusinessRuleError `INVALID_PROJECT_STATUS_TRANSITION`
    */
-  async startRequirementAnalysis(id: string): Promise<Project> {
+  async startDesignAfterDeposit(id: string): Promise<Project> {
     const project = await this.getProjectOrThrow(id);
-    project.startRequirementAnalysis();
+    project.startDesign();
     await this.projects.save(project);
     return project;
   }
