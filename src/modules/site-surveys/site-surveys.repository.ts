@@ -69,6 +69,15 @@ export class SiteSurveysRepository {
     });
   }
 
+  /** Lượt `CONFIRMED` của dự án (tối đa 1 vì mỗi dự án chỉ 1 lượt chưa hủy); kèm `floors`. */
+  findConfirmedByProject(projectId: string): Promise<SiteSurvey | null> {
+    return this.repo.findOne({
+      where: { projectId, status: 'CONFIRMED' },
+      relations: { floors: true },
+      order: { floors: { level: 'ASC' } },
+    });
+  }
+
   /** Dự án đã có lượt chưa hủy → `null` (`uq_site_surveys_project_id_active`). */
   async createIfNoActive(survey: NewSiteSurvey): Promise<SiteSurvey | null> {
     try {

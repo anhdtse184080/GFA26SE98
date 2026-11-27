@@ -36,6 +36,8 @@ import type {
 } from './entities/knowledge-chunk.entity.js';
 import {
   KnowledgeChunksRepository,
+  type ProductChunkFeatures,
+  type SimilarChunk,
   type StyleChunkFilter,
 } from './knowledge-chunks.repository.js';
 
@@ -212,6 +214,42 @@ export class AiKnowledgeService {
     });
   }
 
+  /**
+   * Gợi ý combo: nhiều lượt tìm sản phẩm cùng lúc (một lần gọi embedding cho mọi câu), giữ `score` RRF để chấm độ liên
+   * quan. Chỉ trả id + điểm; giá / trạng thái bên gọi đọc lại từ `products`.
+   */
+  async searchProductCandidates(
+    requests: readonly {
+      query: string;
+      filter: Omit<ProductSearchFilter, 'brand'>;
+      limit: number;
+    }[],
+  ): Promise<SimilarChunk[][]> {
+    if (!requests.length) return [];
+    const embeddings = await this.embedder.embed(requests.map((r) => r.query));
+    return this.uow.run(async () => {
+      const results: SimilarChunk[][] = [];
+      for (const [i, r] of requests.entries()) {
+        results.push(
+          await this.chunks.searchProducts(
+            r.query,
+            embeddings[i],
+            r.filter,
+            r.limit,
+          ),
+        );
+      }
+      return results;
+    });
+  }
+
+  /** Nhóm màu / chất liệu + embedding đã index của các sản phẩm (gợi ý combo chấm độ hài hòa). */
+  findProductFeatures(
+    productIds: readonly string[],
+  ): Promise<ProductChunkFeatures[]> {
+    return this.chunks.findProductFeatures(productIds);
+  }
+
   /** Mã danh mục đang hoạt động (enum cho tool `search_products`). */
   async listCategoryCodes(): Promise<{ code: string; name: string }[]> {
     const categories = await this.catalog.listActiveCategories();
@@ -357,20 +395,25 @@ function dimensionsText(product: Product): string | null {
   return `${parts.map((v) => v ?? '?').join(' x ')} mm (rộng x sâu x cao)`;
 }
 
-function toFoundProduct(product: Product): FoundProduct {
-  const styleNames = (product.styles ?? []).flatMap((ps) =>
-    ps.style ? [ps.style.name] : [],
-  );
-  const card: AiSuggestedProduct = {
+/** Thẻ sản phẩm gợi ý (sản phẩm nạp kèm danh mục, phong cách, supplier: `findChoosableWithDetails`). */
+export function suggestedProductCard(product: Product): AiSuggestedProduct {
+  return {
     id: product.id,
     name: product.name,
     price: product.price,
     unit: product.unit,
     categoryName: product.category?.name ?? null,
     supplierName: product.supplier?.companyName ?? null,
-    styleNames,
+    styleNames: (product.styles ?? []).flatMap((ps) =>
+      ps.style ? [ps.style.name] : [],
+    ),
     hasThumbnail: product.thumbnailKey !== null,
   };
+}
+
+function toFoundProduct(product: Product): FoundProduct {
+  const card = suggestedProductCard(product);
+  const styleNames = card.styleNames;
   return {
     card,
     details: {

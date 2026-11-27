@@ -319,6 +319,13 @@ export class ProductsService {
     return this.products.findChoosable(filter);
   }
 
+  /** Giá trung vị của sản phẩm chọn được theo danh mục (module ai chia ngân sách gợi ý combo). */
+  findChoosablePriceMedians(
+    categoryIds: readonly string[],
+  ): Promise<Map<string, string>> {
+    return this.products.findChoosablePriceMedians(categoryIds);
+  }
+
   /** Sản phẩm chọn được kèm danh mục, phong cách, supplier (module ai). `ids` không truyền = tất cả. */
   findChoosableWithDetails(ids?: readonly string[]): Promise<Product[]> {
     return this.products.findChoosableWithDetails(ids);

@@ -25,6 +25,8 @@ export const AI_GENERATION_TYPES = [
   'PRODUCT_VISUALIZATION',
   'DESIGN_VARIATION',
   'CHAT',
+  /** v22: gợi ý combo sản phẩm (`ai_recommendations`). */
+  'PRODUCT_RECOMMENDATION',
 ] as const;
 export type AiGenerationType = (typeof AI_GENERATION_TYPES)[number];
 

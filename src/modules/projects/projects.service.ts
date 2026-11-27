@@ -104,7 +104,13 @@ export interface ProjectAiBrief {
     netArea: string;
     bedroomCount: number | null;
     bathroomCount: number | null;
-    rooms: { name: string; roomType: string; area: string | null }[];
+    rooms: {
+      id: string;
+      name: string;
+      roomType: string;
+      area: string | null;
+      purpose: string | null;
+    }[];
   } | null;
 }
 
@@ -457,6 +463,24 @@ export class ProjectsService {
     return quota;
   }
 
+  /**
+   * Kiểm còn lượt AI trước khi làm việc tốn thời gian (chưa giữ lượt; giữ thật bằng `reserveAiGeneration`).
+   * @throws BusinessRuleError `AI_QUOTA_EXCEEDED`
+   */
+  assertAiQuotaAvailable(project: Project): void {
+    if (project.aiGenerationUsed >= project.aiGenerationLimit) {
+      throw new BusinessRuleError(
+        'AI_QUOTA_EXCEEDED',
+        'Dự án đã dùng hết lượt gọi AI. Liên hệ Staff phụ trách để xin tăng hạn mức',
+        {
+          projectId: project.id,
+          limit: project.aiGenerationLimit,
+          used: project.aiGenerationUsed,
+        },
+      );
+    }
+  }
+
   /** Trả lại lượt đã giữ khi lượt gọi AI lỗi phía provider (không tính lượt). */
   releaseAiGeneration(projectId: string): Promise<void> {
     return this.projects.decrementAiGenerationUsed(projectId);
@@ -490,9 +514,11 @@ export class ProjectsService {
             bedroomCount: apartment.bedroomCount,
             bathroomCount: apartment.bathroomCount,
             rooms: (apartment.rooms ?? []).map((r) => ({
+              id: r.id,
               name: r.name,
               roomType: r.roomType,
               area: r.area,
+              purpose: r.purpose,
             })),
           }
         : null,

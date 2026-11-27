@@ -278,6 +278,17 @@ export class ElementSelectionDto {
   productId: string;
 }
 
+/** Đổi mẫu khi Lead lưu chỉnh sửa; có thể ghi lại gợi ý combo AI dẫn tới lựa chọn này. */
+export class EditSelectionDto extends ElementSelectionDto {
+  /**
+   * Gợi ý AI (`POST /design-versions/:id/ai-recommendations`) của chính bản đang sửa có cặp món / sản phẩm này;
+   * sai → 400 INVALID_RECOMMENDATION
+   */
+  @IsOptional()
+  @IsUUID()
+  recommendationId?: string;
+}
+
 export class ElementOverridesDto {
   @IsUUID()
   elementId: string;
@@ -320,8 +331,8 @@ export class SaveDesignEditDto {
   @IsArray()
   @ArrayMaxSize(MAX_EDITS)
   @ValidateNested({ each: true })
-  @Type(() => ElementSelectionDto)
-  selections?: ElementSelectionDto[];
+  @Type(() => EditSelectionDto)
+  selections?: EditSelectionDto[];
 
   @IsOptional()
   @IsArray()

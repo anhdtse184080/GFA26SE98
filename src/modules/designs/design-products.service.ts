@@ -65,6 +65,8 @@ import {
   type ChoosableProduct,
   type EditableElement,
   ProductSelection,
+  RECOMMENDATIONS_REFERENCED_EVENT,
+  type RecommendationsReferencedEvent,
 } from './entities/product-selection.entity.js';
 
 const LAYOUT: DesignVersionType = 'LAYOUT_2D';
@@ -86,7 +88,12 @@ export interface SaveEditInput {
   description: string | null;
   /** Bắt buộc, trừ lần lưu đầu từ bản RENDER_3D do hệ thống tạo (khi đó bỏ qua, luôn MINOR). */
   revisionType: RevisionType | null;
-  selections: { elementId: string; productId: string }[];
+  /** `recommendationId`: gợi ý AI của chính bản đang sửa có cặp món / sản phẩm này (v22). */
+  selections: {
+    elementId: string;
+    productId: string;
+    recommendationId?: string | null;
+  }[];
   overrides: { elementId: string; overrides: Record<string, unknown> }[];
   chooseAllRemaining: boolean;
   /** Comment gốc OPEN đang hiện ở bản đang sửa (kể cả chuyển từ bản trước) đã xử lý trong lần lưu này. */
@@ -345,7 +352,7 @@ export class DesignProductsService {
    * RENDER_3D: mỗi lần lưu là gửi khách duyệt, nên đợt LAYOUT_2D phải PAID (kể cả khi mở lại sau yêu cầu đổi báo giá);
    * không thì Lead không lưu được. Nháp phòng của Member không bị chặn.
    * @throws ForbiddenError `NOT_PROJECT_DESIGNER` (chỉ Lead) | `ROOM_ASSIGNED_TO_MEMBER`
-   * @throws BadRequestError `INVALID_ADDRESSED_COMMENTS` | `INVALID_ROOM_DRAFTS`
+   * @throws BadRequestError `INVALID_ADDRESSED_COMMENTS` | `INVALID_ROOM_DRAFTS` | `INVALID_RECOMMENDATION` (module ai)
    * @throws ConflictError `VERSION_NOT_CURRENT` | `ROOM_DRAFT_CONFLICT`
    * @throws BusinessRuleError `VERSION_NOT_EDITABLE` | `PROJECT_NOT_IN_PRODUCT_SELECTION` | `PREVIOUS_MILESTONE_UNPAID`
    *   | `ROOM_DRAFT_NOT_READY`
@@ -457,6 +464,25 @@ export class DesignProductsService {
             { draftIds: merged.draftIds },
           );
         }
+        // v22: gợi ý AI ghi ở lựa chọn của Lead → module ai kiểm (lỗi → rollback cả lần lưu).
+        const references = input.selections.flatMap((sel) =>
+          sel.recommendationId
+            ? [
+                {
+                  recommendationId: sel.recommendationId,
+                  elementId: sel.elementId,
+                  productId: sel.productId,
+                },
+              ]
+            : [],
+        );
+        if (references.length) {
+          await this.events.emitAsync(RECOMMENDATIONS_REFERENCED_EVENT, {
+            designVersionId: parent.id,
+            projectId: project.id,
+            references,
+          } satisfies RecommendationsReferencedEvent);
+        }
         if (layout && !prepared) {
           throw new BusinessRuleError(
             'NO_CHANGES',
@@ -501,6 +527,12 @@ export class DesignProductsService {
             return id ? [[id, by] as const] : [];
           }),
         );
+        const recommendationOf = new Map(
+          references.flatMap((r) => {
+            const id = idOf(r.elementId);
+            return id ? [[id, r.recommendationId] as const] : [];
+          }),
+        );
         // Layout: món lấy nguyên từ file tổng (không có sản phẩm), không áp đổi mẫu.
         const plan = layout
           ? null
@@ -509,6 +541,7 @@ export class DesignProductsService {
               selections,
               overrides,
               selectedByOf,
+              recommendationOf,
               project,
               input,
               actor.id,
@@ -598,6 +631,7 @@ export class DesignProductsService {
     selections: { elementId: string; productId: string }[],
     overrides: { elementId: string; overrides: Record<string, unknown> }[],
     selectedByOf: Map<string, string>,
+    recommendationOf: Map<string, string>,
     project: Project,
     input: SaveEditInput,
     actorId: string,
@@ -621,6 +655,7 @@ export class DesignProductsService {
       productsByBlockCode: new Map(choosable.map((p) => [p.blockCode, p])),
       actorId,
       selectedByOf,
+      recommendationOf,
     });
   }
 

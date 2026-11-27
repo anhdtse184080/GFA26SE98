@@ -52,6 +52,12 @@ export interface SurveyContext {
   project: Project;
 }
 
+/** Ghi chú của Lead trong lượt khảo sát đã xác nhận (bối cảnh trợ lý AI). Không có `customer_note` (ghi chú hẹn lịch). */
+export interface SurveyNotes {
+  leadNote: string | null;
+  floors: { level: number; name: string; note: string | null }[];
+}
+
 /** Nội dung email theo người nhận. */
 export type SurveyMailBuilder = (
   to: User,
@@ -388,6 +394,25 @@ export class SiteSurveysService {
     const survey = await this.surveys.findById(id);
     if (!survey) throw this.surveyNotFound(id);
     return survey;
+  }
+
+  /**
+   * Ghi chú của Lead (chung + từng tầng) trong lượt `CONFIRMED` của dự án, cho prompt trợ lý AI. Chưa xác nhận → `null`.
+   * Không kiểm tra quyền (caller đã kiểm quyền xem dự án).
+   */
+  async findConfirmedSurveyNotes(
+    projectId: string,
+  ): Promise<SurveyNotes | null> {
+    const survey = await this.surveys.findConfirmedByProject(projectId);
+    if (!survey) return null;
+    return {
+      leadNote: survey.leadNote,
+      floors: (survey.floors ?? []).map((f) => ({
+        level: f.level,
+        name: f.name,
+        note: f.note,
+      })),
+    };
   }
 
   /** Khóa dòng survey; gọi trong transaction. @throws NotFoundError `SITE_SURVEY_NOT_FOUND` */

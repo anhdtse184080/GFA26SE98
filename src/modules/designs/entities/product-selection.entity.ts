@@ -17,6 +17,24 @@ import { Product } from '../../products/entities/product.entity.js';
 import { User } from '../../users/entities/user.entity.js';
 import { DesignElement } from './design-element.entity.js';
 
+/**
+ * Lead lưu chỉnh sửa có lựa chọn ghi `recommendationId` (v22): phát `emitAsync` trong transaction lưu, module ai kiểm
+ * gợi ý thuộc bản đang sửa và có cặp (món, sản phẩm) đó (listener ném lỗi → rollback lần lưu).
+ */
+export const RECOMMENDATIONS_REFERENCED_EVENT =
+  'design.recommendations-referenced';
+
+export interface RecommendationsReferencedEvent {
+  /** Bản đang sửa (bản cha của version sắp tạo). */
+  designVersionId: string;
+  projectId: string;
+  references: {
+    recommendationId: string;
+    elementId: string;
+    productId: string;
+  }[];
+}
+
 /** Món trong bản đang sửa: chỉ những gì cần để dựng bản mới. */
 export interface EditableElement {
   id: string;
@@ -62,6 +80,8 @@ export interface EditInput {
   actorId: string;
   /** Món đổi mẫu theo nháp của Member → người chọn; món khác ghi `actorId`. */
   selectedByOf?: ReadonlyMap<string, string>;
+  /** Món Lead đổi mẫu theo gợi ý AI → `recommendation_id` (đã kiểm ở module ai). */
+  recommendationOf?: ReadonlyMap<string, string>;
 }
 
 export interface PlannedElement {
@@ -84,7 +104,7 @@ export interface EditPlan {
 /**
  * Gắn 1 sản phẩm vào 1 vật thể (1 element – tối đa 1 selection). Giá lưu snapshot lúc chọn (quy tắc 9);
  * chép sang version mới thì giữ snapshot cũ, chỉ đổi khi chọn lại.
- * `recommendation_id` chưa có FK (thêm khi có `ai_recommendations`).
+ * `recommendation_id` FK→`ai_recommendations` (migration 028; không khai báo quan hệ).
  */
 @Entity({ name: 'product_selections' })
 @Unique('uq_product_selections_design_element_id', ['designElementId'])
@@ -142,7 +162,7 @@ export class ProductSelection {
   })
   unitPriceSnapshot: string;
 
-  /** Đề xuất AI dẫn tới lựa chọn này (`ai_recommendations`); chưa có FK. */
+  /** Gợi ý AI dẫn tới lựa chọn này (`ai_recommendations`); giữ khi chép sang version sau. */
   @Column({ name: 'recommendation_id', type: 'uuid', nullable: true })
   recommendationId: string | null;
 
@@ -260,10 +280,13 @@ export class ProductSelection {
       let selection = source.selection;
       const pick = chosen.get(source.id);
       if (pick && pick.id !== selection?.productId) {
-        selection = ProductSelection.choose(
-          pick,
-          input.selectedByOf?.get(source.id) ?? input.actorId,
-        );
+        selection = {
+          ...ProductSelection.choose(
+            pick,
+            input.selectedByOf?.get(source.id) ?? input.actorId,
+          ),
+          recommendationId: input.recommendationOf?.get(source.id) ?? null,
+        };
       } else if (!selection && input.chooseAllRemaining && source.categoryId) {
         const same = input.productsByBlockCode.get(source.blockName);
         if (same && same.categoryId === source.categoryId) {

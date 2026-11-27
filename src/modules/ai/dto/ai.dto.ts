@@ -1,16 +1,25 @@
 import { Transform, Type } from 'class-transformer';
 import {
+  ArrayMaxSize,
+  ArrayMinSize,
+  IsArray,
+  IsBoolean,
   IsIn,
   IsInt,
   IsNotEmpty,
   IsOptional,
   IsString,
   IsUUID,
+  Matches,
   Max,
   MaxLength,
   Min,
 } from 'class-validator';
-import { trim } from '../../../common/validation/transforms.js';
+import {
+  POSITIVE_MONEY_PATTERN,
+  toMoneyString,
+  trim,
+} from '../../../common/validation/transforms.js';
 import {
   KNOWLEDGE_SOURCE_TYPES,
   type KnowledgeSourceType,
@@ -56,4 +65,51 @@ export class KnowledgeChunksQueryDto {
   @IsOptional()
   @IsIn(KNOWLEDGE_SOURCE_TYPES)
   sourceType?: KnowledgeSourceType;
+}
+
+export const MAX_RECOMMENDATION_ELEMENTS = 50;
+export const MAX_RECOMMENDATION_NOTE_LENGTH = 500;
+
+/** Gợi ý combo (v22): đúng một trong `roomId` / `elementIds` (sai → 400 INVALID_RECOMMENDATION_SCOPE). */
+export class CreateAiRecommendationDto {
+  /** Gợi ý cho mọi món của một phòng trong bản này */
+  @IsOptional()
+  @IsUUID()
+  roomId?: string;
+
+  /** Hoặc chỉ các món này */
+  @IsOptional()
+  @IsArray()
+  @ArrayMinSize(1)
+  @ArrayMaxSize(MAX_RECOMMENDATION_ELEMENTS)
+  @IsUUID('all', { each: true })
+  elementIds?: string[];
+
+  /** Gợi ý lại cả món đã chọn sản phẩm (mặc định chỉ món chưa chọn) */
+  @IsOptional()
+  @IsBoolean()
+  includeChosen?: boolean;
+
+  /** Mong muốn thêm của Designer. @example Tông gỗ sáng, vải màu kem */
+  @IsOptional()
+  @Transform(trim)
+  @IsString()
+  @MaxLength(MAX_RECOMMENDATION_NOTE_LENGTH)
+  note?: string;
+
+  /** Ngân sách cho phần gợi ý (VND); bỏ trống = chia từ ngân sách dự án còn lại. @example 60000000 */
+  @IsOptional()
+  @Transform(toMoneyString)
+  @IsString()
+  @Matches(POSITIVE_MONEY_PATTERN, {
+    message: 'budgetMax phải là số tiền VND > 0, tối đa 2 chữ số thập phân',
+  })
+  budgetMax?: string;
+}
+
+export class AcceptAiRecommendationDto {
+  /** Chỉ số phương án trong `candidates` */
+  @IsInt()
+  @Min(0)
+  candidateIndex: number;
 }

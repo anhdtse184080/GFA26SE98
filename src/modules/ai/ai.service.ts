@@ -28,6 +28,10 @@ import {
   type ProjectAiBrief,
   ProjectsService,
 } from '../projects/projects.service.js';
+import {
+  SiteSurveysService,
+  type SurveyNotes,
+} from '../site-surveys/site-surveys.service.js';
 import { AiConversationsRepository } from './ai-conversations.repository.js';
 import { AiGenerationsRepository } from './ai-generations.repository.js';
 import { AiKnowledgeService } from './ai-knowledge.service.js';
@@ -134,6 +138,7 @@ export class AiService {
     private readonly templates: PromptTemplatesRepository,
     private readonly knowledge: AiKnowledgeService,
     private readonly projects: ProjectsService,
+    private readonly siteSurveys: SiteSurveysService,
     private readonly uow: UnitOfWork,
     @Inject(AI_CHAT_MODEL) private readonly model: AiChatModel,
     @Inject(CLOCK) private readonly clock: Clock,
@@ -320,10 +325,13 @@ export class AiService {
         yield { event: 'status', data: { kind: 'SEARCHING_STYLES' } };
         knowledge = await this.styleContext(ctx.question);
       }
-      const brief = await this.projects.getAiBrief(ctx.project);
+      const [brief, surveyNotes] = await Promise.all([
+        this.projects.getAiBrief(ctx.project),
+        this.siteSurveys.findConfirmedSurveyNotes(ctx.project.id),
+      ]);
       const instructions = ctx.template.render({
         userRole: ROLE_DISPLAY_NAMES[ctx.actor.role],
-        projectBrief: formatBrief(brief),
+        projectBrief: formatBrief(brief, surveyNotes),
         styleKnowledge: knowledge || '(không có tư liệu phù hợp)',
       });
       const tools = ctx.mode === 'PRODUCT' ? await this.productTools() : [];
@@ -701,8 +709,14 @@ function quotaOf(project: Project): AiQuota {
   };
 }
 
-/** Bối cảnh dự án dạng văn bản cho prompt. */
-function formatBrief(brief: ProjectAiBrief): string {
+/** Độ dài tối đa của một ghi chú khảo sát đưa vào prompt (ký tự). */
+const SURVEY_NOTE_MAX_CHARS = 500;
+
+/** Bối cảnh dự án dạng văn bản cho prompt (kèm ghi chú khảo sát của Lead nếu đã xác nhận); dùng cả cho gợi ý combo. */
+export function formatBrief(
+  brief: ProjectAiBrief,
+  surveyNotes: SurveyNotes | null,
+): string {
   const lines = [
     `- Dự án: ${brief.title} (mã ${brief.code}), trạng thái ${brief.status}`,
     brief.description ? `- Mô tả / yêu cầu: ${brief.description}` : null,
@@ -722,7 +736,9 @@ function formatBrief(brief: ProjectAiBrief): string {
       lines.push(
         `- Phòng: ${apt.rooms
           .map(
-            (r) => `${r.name} (${r.roomType}${r.area ? `, ${r.area} m²` : ''})`,
+            (r) =>
+              `${r.name} (${r.roomType}${r.area ? `, ${r.area} m²` : ''}` +
+              `${r.purpose ? `, công năng: ${clip(r.purpose)}` : ''})`,
           )
           .join('; ')}`,
       );
@@ -730,7 +746,26 @@ function formatBrief(brief: ProjectAiBrief): string {
   } else {
     lines.push('- Nhà: chưa khảo sát hiện trạng');
   }
+  if (surveyNotes) {
+    const notes = [
+      surveyNotes.leadNote ? `chung: ${clip(surveyNotes.leadNote)}` : null,
+      ...surveyNotes.floors.map((f) =>
+        f.note ? `${f.name}: ${clip(f.note)}` : null,
+      ),
+    ].filter((n): n is string => n !== null);
+    if (notes.length) {
+      lines.push(`- Ghi chú khảo sát hiện trạng: ${notes.join('; ')}`);
+    }
+  }
   return lines.filter((l): l is string => l !== null).join('\n');
+}
+
+/** Gọn một ghi chú về một dòng, cắt bớt khi quá dài. */
+function clip(text: string): string {
+  const oneLine = text.replace(/\s+/g, ' ').trim();
+  return oneLine.length > SURVEY_NOTE_MAX_CHARS
+    ? `${oneLine.slice(0, SURVEY_NOTE_MAX_CHARS)}…`
+    : oneLine;
 }
 
 function toolError(message: string): ToolCallResult {

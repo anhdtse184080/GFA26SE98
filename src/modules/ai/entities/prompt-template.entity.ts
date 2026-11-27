@@ -21,6 +21,8 @@ export const PROMPT_TEMPLATE_CODES = {
   CHAT_PRODUCT_ADVISOR: 'CHAT_PRODUCT_ADVISOR',
   /** RAG: viết phần ngữ cảnh cho chunk sản phẩm trước khi embed (soạn ở `ai-knowledge/prompts/*.md`). */
   PRODUCT_KNOWLEDGE_ENRICHMENT: 'PRODUCT_KNOWLEDGE_ENRICHMENT',
+  /** Designer: xếp hạng + viết lý do cho các combo sản phẩm hệ thống đã ghép (v22, `ai-knowledge/prompts/*.md`). */
+  PRODUCT_COMBO_RECOMMENDATION: 'PRODUCT_COMBO_RECOMMENDATION',
 } as const;
 
 /**

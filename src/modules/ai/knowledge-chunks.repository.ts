@@ -24,6 +24,14 @@ export interface SimilarChunk {
   score: number;
 }
 
+/** Thuộc tính đã index của một sản phẩm (không có chunk → không có dòng). */
+export interface ProductChunkFeatures {
+  productId: string;
+  colorFamilies: ColorFamily[];
+  materialFamilies: MaterialFamily[];
+  embedding: number[] | null;
+}
+
 export interface StyleChunkFilter {
   colorFamily?: ColorFamily;
   materialFamily?: MaterialFamily;
@@ -232,6 +240,30 @@ export class KnowledgeChunksRepository {
       ],
     );
     return rows.map(toSimilarChunk);
+  }
+
+  /** Nhóm màu / chất liệu + embedding của chunk `PRODUCT` các sản phẩm (gợi ý combo chấm độ hài hòa). */
+  async findProductFeatures(
+    productIds: readonly string[],
+  ): Promise<ProductChunkFeatures[]> {
+    if (!productIds.length) return [];
+    const rows: {
+      source_id: string;
+      metadata: KnowledgeChunkMetadata | null;
+      embedding: string | null;
+    }[] = await this.tx.manager.query(
+      `SELECT DISTINCT ON (source_id) source_id, metadata, embedding::text AS embedding
+       FROM knowledge_chunks
+       WHERE source_type = 'PRODUCT' AND source_id = ANY($1::uuid[])
+       ORDER BY source_id, created_at DESC`,
+      [[...productIds]],
+    );
+    return rows.map((r) => ({
+      productId: r.source_id,
+      colorFamilies: r.metadata?.colorFamilies ?? [],
+      materialFamilies: r.metadata?.materialFamilies ?? [],
+      embedding: r.embedding ? (JSON.parse(r.embedding) as number[]) : null,
+    }));
   }
 
   /** Số chunk theo loại nguồn (Admin xem tình trạng index). */

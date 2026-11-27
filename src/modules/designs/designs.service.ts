@@ -506,6 +506,11 @@ export class DesignsService {
     }
   }
 
+  /** Món của version kèm danh mục và lựa chọn hiện có (module ai gợi ý combo; quyền xem do bên gọi kiểm). */
+  findVersionElements(versionId: string): Promise<DesignElement[]> {
+    return this.versions.findElements(versionId);
+  }
+
   /** Nhãn (v1, v1.1…) của mọi version cùng dự án và giai đoạn với `version`. */
   async labelsOfStage(version: DesignVersion): Promise<Map<string, string>> {
     return DesignVersion.labelsOf(

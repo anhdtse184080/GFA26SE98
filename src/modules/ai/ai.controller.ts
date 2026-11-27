@@ -2,6 +2,7 @@ import {
   Body,
   Controller,
   Get,
+  HttpCode,
   HttpStatus,
   Param,
   ParseUUIDPipe,
@@ -17,20 +18,27 @@ import type { AuthUser } from '../../common/auth/auth-user.js';
 import { CurrentUser, Roles } from '../../common/auth/decorators.js';
 import { PaginationQueryDto } from '../../common/pagination/pagination-query.dto.js';
 import { AiKnowledgeService } from './ai-knowledge.service.js';
+import { AiRecommendationsService } from './ai-recommendations.service.js';
 import { AiService, type AiStreamEvent } from './ai.service.js';
 import {
+  AcceptAiRecommendationDto,
   AiMessagesQueryDto,
   CreateAiConversationDto,
+  CreateAiRecommendationDto,
   KnowledgeChunksQueryDto,
   SendAiMessageDto,
 } from './dto/ai.dto.js';
 import {
+  AcceptedAiRecommendationResponseDto,
   AiConversationDetailResponseDto,
   AiConversationPageResponseDto,
   AiConversationResponseDto,
   AiMessagePageResponseDto,
   AiMessageResponseDto,
+  AiRecommendationPageResponseDto,
+  AiRecommendationResponseDto,
   AiSuggestedProductResponseDto,
+  CreatedAiRecommendationResponseDto,
   KnowledgeIndexStatusResponseDto,
 } from './dto/ai.response.dto.js';
 
@@ -48,6 +56,7 @@ export class AiController {
   constructor(
     private readonly ai: AiService,
     private readonly knowledge: AiKnowledgeService,
+    private readonly recommendations: AiRecommendationsService,
   ) {}
 
   /** Hội thoại AI của actor trong dự án (mới nhất trước), kèm hạn mức AI của dự án. */
@@ -159,6 +168,81 @@ export class AiController {
       clearInterval(keepAlive);
       res.end();
     }
+  }
+
+  // ---------- Gợi ý combo sản phẩm (v22) ----------
+
+  /**
+   * Designer (Lead / Member) gợi ý combo cho một phòng (`roomId`) hoặc vài món (`elementIds`) của bản RENDER_3D hiện
+   * tại (201): tối đa 3 phương án (`BALANCED`, `SAVING`, `PREMIUM`), AI xếp hạng + viết lý do, tốn 1 lượt AI (LLM lỗi →
+   * không tính, lý do theo mẫu). 400 INVALID_RECOMMENDATION_SCOPE; 403 ROOM_NOT_ASSIGNED | ROOM_ASSIGNED_TO_MEMBER;
+   * 422 PROJECT_NOT_IN_PRODUCT_SELECTION | VERSION_NOT_CURRENT | NOTHING_TO_RECOMMEND | NO_RECOMMENDABLE_PRODUCTS |
+   * AI_QUOTA_EXCEEDED; 503 AI_PROVIDER_NOT_CONFIGURED | AI_PROMPT_NOT_CONFIGURED | AI_PROVIDER_ERROR.
+   */
+  @Post('design-versions/:id/ai-recommendations')
+  @Roles('DESIGNER')
+  @UseGuards(ThrottlerGuard)
+  @Throttle({ default: { limit: 10, ttl: 60_000 } })
+  async recommend(
+    @Param('id', new ParseUUIDPipe()) id: string,
+    @Body() dto: CreateAiRecommendationDto,
+    @CurrentUser() actor: AuthUser,
+  ): Promise<CreatedAiRecommendationResponseDto> {
+    const created = await this.recommendations.recommend(id, actor, {
+      roomId: dto.roomId ?? null,
+      elementIds: dto.elementIds ?? [],
+      includeChosen: dto.includeChosen ?? false,
+      note: dto.note || null,
+      budgetMax: dto.budgetMax ?? null,
+    });
+    return CreatedAiRecommendationResponseDto.fromCreated(created);
+  }
+
+  /** Gợi ý của một version, mới nhất trước (Designer trong đội, Staff phụ trách, Admin). */
+  @Get('design-versions/:id/ai-recommendations')
+  @Roles('DESIGNER', 'STAFF', 'ADMIN')
+  async listRecommendations(
+    @Param('id', new ParseUUIDPipe()) id: string,
+    @Query() query: PaginationQueryDto,
+    @CurrentUser() actor: AuthUser,
+  ): Promise<AiRecommendationPageResponseDto> {
+    const page = await this.recommendations.listByVersion(id, actor, {
+      page: query.page,
+      limit: query.limit,
+    });
+    return {
+      ...page,
+      items: page.items.map((v) => AiRecommendationResponseDto.from(v)),
+    };
+  }
+
+  /** Chi tiết gợi ý, giá hiện tại đọc lại từ catalog. 404 AI_RECOMMENDATION_NOT_FOUND. */
+  @Get('ai-recommendations/:id')
+  @Roles('DESIGNER', 'STAFF', 'ADMIN')
+  async recommendation(
+    @Param('id', new ParseUUIDPipe()) id: string,
+    @CurrentUser() actor: AuthUser,
+  ): Promise<AiRecommendationResponseDto> {
+    return AiRecommendationResponseDto.from(
+      await this.recommendations.get(id, actor),
+    );
+  }
+
+  /**
+   * Designer chọn một phương án (200): trả `selections` để áp vào editor, rồi lưu bằng `POST /design-versions/:id/edits`
+   * kèm `recommendationId`. 400 INVALID_CANDIDATE_INDEX; 422 VERSION_NOT_CURRENT.
+   */
+  @Post('ai-recommendations/:id/acceptance')
+  @Roles('DESIGNER')
+  @HttpCode(HttpStatus.OK)
+  async acceptRecommendation(
+    @Param('id', new ParseUUIDPipe()) id: string,
+    @Body() dto: AcceptAiRecommendationDto,
+    @CurrentUser() actor: AuthUser,
+  ): Promise<AcceptedAiRecommendationResponseDto> {
+    return AcceptedAiRecommendationResponseDto.from(
+      await this.recommendations.accept(id, actor, dto.candidateIndex),
+    );
   }
 
   /** Admin: số chunk RAG theo loại nguồn (index lại toàn bộ bằng `npm run ai:index`). */

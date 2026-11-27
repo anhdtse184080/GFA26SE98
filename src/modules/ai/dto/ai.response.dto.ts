@@ -1,7 +1,19 @@
+import { Decimal } from 'decimal.js';
+import { suggestedProductCard } from '../ai-knowledge.service.js';
+import type {
+  AcceptedRecommendation,
+  CreatedRecommendation,
+  RecommendationView,
+} from '../ai-recommendations.service.js';
 import type { AiQuota } from '../ai.service.js';
 import type { AiConversation } from '../entities/ai-conversation.entity.js';
 import type { AiSuggestedProduct } from '../entities/ai-generation.entity.js';
 import type { AiMessage } from '../entities/ai-message.entity.js';
+import type {
+  AiRecommendationType,
+  ComboVariant,
+  RecommendationCandidate,
+} from '../entities/ai-recommendation.entity.js';
 import type { KnowledgeSourceType } from '../entities/knowledge-chunk.entity.js';
 
 export class AiQuotaResponseDto {
@@ -119,4 +131,181 @@ export class KnowledgeIndexStatusResponseDto {
   sourceType: KnowledgeSourceType;
   chunks: number;
   lastIndexedAt: Date;
+}
+
+// ---------- Gợi ý combo (v22) ----------
+
+export class AiRecommendationItemResponseDto {
+  productId: string;
+  /** Tên lúc gợi ý (vẫn có khi sản phẩm đã ngừng bán) */
+  productName: string;
+  /** Thẻ sản phẩm với giá hiện tại; null = ngừng bán / supplier hết hợp tác */
+  product: AiSuggestedProductResponseDto | null;
+  available: boolean;
+  /** VND lúc gợi ý (tham khảo) */
+  priceAtRecommend: string;
+  /** VND hiện tại trong catalog; null khi không còn bán */
+  currentPrice: string | null;
+  /** Số món dùng sản phẩm này */
+  quantity: number;
+  /** Các món (cùng phòng, danh mục, block) nhận sản phẩm này */
+  elementIds: string[];
+}
+
+export class AiRecommendationCandidateResponseDto {
+  index: number;
+  /** `BALANCED` | `SAVING` | `PREMIUM` */
+  label: ComboVariant;
+  /** Phương án AI xếp phù hợp nhất là index 0 */
+  items: AiRecommendationItemResponseDto[];
+  /** Tổng lúc gợi ý (VND) */
+  totalPrice: string;
+  /** Tổng theo giá hiện tại; null khi có sản phẩm không còn bán */
+  currentTotalPrice: string | null;
+  /** Chất lượng 0..1 (liên quan, đồng bộ màu / chất liệu, phong cách) */
+  score: number;
+  /** Tổng lúc gợi ý ≤ ngân sách phần gợi ý */
+  withinBudget: boolean;
+  reason: string;
+}
+
+export class AiRecommendationBudgetResponseDto {
+  /** Ngân sách cho phần gợi ý (VND) */
+  scopeBudget: string;
+  /** `PROJECT` = chia từ ngân sách dự án; `REQUEST` = Designer nhập */
+  source: 'PROJECT' | 'REQUEST';
+  /** Ngân sách dự án còn cho sản phẩm (sau phí thiết kế, món đã chọn ngoài phạm vi); có thể âm */
+  projectRemaining: string;
+}
+
+export class AiRecommendationResponseDto {
+  id: string;
+  projectId: string;
+  designVersionId: string;
+  type: AiRecommendationType;
+  /** Lượt gọi AI xếp hạng / viết lý do; null = LLM lỗi, lý do theo mẫu (không tính lượt) */
+  generationId: string | null;
+  roomId: string | null;
+  note: string | null;
+  includeChosen: boolean;
+  /** Món trong phạm vi gợi ý */
+  designElementIds: string[];
+  /** Món không tìm được sản phẩm phù hợp */
+  unfilledElementIds: string[];
+  budget: AiRecommendationBudgetResponseDto;
+  candidates: AiRecommendationCandidateResponseDto[];
+  acceptedCandidateIndex: number | null;
+  createdAt: Date;
+
+  static from(view: RecommendationView): AiRecommendationResponseDto {
+    const r = view.recommendation;
+    return {
+      id: r.id,
+      projectId: r.projectId,
+      designVersionId: r.designVersionId,
+      type: r.type,
+      generationId: r.generationId,
+      roomId: r.constraints.roomId,
+      note: r.constraints.note,
+      includeChosen: r.constraints.includeChosen,
+      designElementIds: r.designElementIds,
+      unfilledElementIds: r.constraints.unfilledElementIds,
+      budget: {
+        scopeBudget: r.constraints.scopeBudget,
+        source: r.constraints.budgetSource,
+        projectRemaining: r.constraints.projectRemaining,
+      },
+      candidates: r.candidates.map((c, index) =>
+        candidateResponse(c, index, view),
+      ),
+      acceptedCandidateIndex: r.acceptedCandidateIndex,
+      createdAt: r.createdAt,
+    };
+  }
+}
+
+function candidateResponse(
+  c: RecommendationCandidate,
+  index: number,
+  view: RecommendationView,
+): AiRecommendationCandidateResponseDto {
+  const items = c.items.map((i): AiRecommendationItemResponseDto => {
+    const product = view.products.get(i.productId) ?? null;
+    return {
+      productId: i.productId,
+      productName: i.productName,
+      product: product
+        ? AiSuggestedProductResponseDto.from(suggestedProductCard(product))
+        : null,
+      available: product !== null,
+      priceAtRecommend: i.priceAtRecommend,
+      currentPrice: product?.price ?? null,
+      quantity: i.quantity,
+      elementIds: i.elementIds,
+    };
+  });
+  const currentTotalPrice = items.every((i) => i.currentPrice !== null)
+    ? items
+        .reduce(
+          (sum, i) =>
+            sum.plus(new Decimal(i.currentPrice as string).times(i.quantity)),
+          new Decimal(0),
+        )
+        .toFixed(2)
+    : null;
+  return {
+    index,
+    label: c.label,
+    items,
+    totalPrice: c.totalPrice,
+    currentTotalPrice,
+    score: c.score,
+    withinBudget: c.withinBudget,
+    reason: c.reason,
+  };
+}
+
+export class CreatedAiRecommendationResponseDto extends AiRecommendationResponseDto {
+  /** Hạn mức AI của dự án sau lần gợi ý */
+  quota: AiQuotaResponseDto;
+
+  static fromCreated(
+    created: CreatedRecommendation,
+  ): CreatedAiRecommendationResponseDto {
+    return Object.assign(AiRecommendationResponseDto.from(created), {
+      quota: created.quota,
+    });
+  }
+}
+
+export class AiRecommendationPageResponseDto {
+  /** Mới nhất trước */
+  items: AiRecommendationResponseDto[];
+  page: number;
+  limit: number;
+  total: number;
+}
+
+export class AiRecommendationSelectionResponseDto {
+  elementId: string;
+  productId: string;
+}
+
+export class AcceptedAiRecommendationResponseDto {
+  recommendation: AiRecommendationResponseDto;
+  /**
+   * Áp vào editor rồi lưu bằng `POST /design-versions/:id/edits` (mỗi selection kèm `recommendationId` = id gợi ý);
+   * Member lưu vào nháp phòng (`PUT /design-versions/:id/room-drafts/:roomId`)
+   */
+  selections: AiRecommendationSelectionResponseDto[];
+  /** Sản phẩm của phương án đã ngừng bán (không có trong `selections`) */
+  unavailableProductIds: string[];
+
+  static from(a: AcceptedRecommendation): AcceptedAiRecommendationResponseDto {
+    return {
+      recommendation: AiRecommendationResponseDto.from(a),
+      selections: a.selections,
+      unavailableProductIds: a.unavailableProductIds,
+    };
+  }
 }

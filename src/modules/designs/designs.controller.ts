@@ -399,7 +399,11 @@ export class DesignsController {
         title: dto.title,
         description: dto.description ?? null,
         revisionType: dto.revisionType ?? null,
-        selections: dto.selections ?? [],
+        selections: (dto.selections ?? []).map((sel) => ({
+          elementId: sel.elementId,
+          productId: sel.productId,
+          recommendationId: sel.recommendationId ?? null,
+        })),
         overrides: dto.overrides ?? [],
         chooseAllRemaining: dto.chooseAllRemaining ?? false,
         addressedCommentIds: dto.addressedCommentIds ?? [],

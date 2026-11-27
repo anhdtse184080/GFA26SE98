@@ -120,6 +120,24 @@ export class ProductsRepository {
     return qb.orderBy('p.id', 'ASC').getMany();
   }
 
+  /** Giá trung vị (VND, chuỗi 2 chữ số) của sản phẩm chọn được theo danh mục; danh mục không có sản phẩm → không có. */
+  async findChoosablePriceMedians(
+    categoryIds: readonly string[],
+  ): Promise<Map<string, string>> {
+    if (!categoryIds.length) return new Map();
+    const rows: { category_id: string; median: string }[] =
+      await this.tx.manager.query(
+        `SELECT p.category_id,
+           (percentile_cont(0.5) WITHIN GROUP (ORDER BY p.price))::numeric(15,2)::text AS median
+         FROM products p
+         JOIN supplier_profiles s ON s.user_id = p.supplier_id AND s.partnership_status = 'ACTIVE'
+         WHERE p.status = 'ACTIVE' AND p.category_id = ANY($1::uuid[])
+         GROUP BY p.category_id`,
+        [[...categoryIds]],
+      );
+    return new Map(rows.map((r) => [r.category_id, r.median]));
+  }
+
   private choosable() {
     return this.repo
       .createQueryBuilder('p')
