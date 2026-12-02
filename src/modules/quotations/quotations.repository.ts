@@ -117,4 +117,22 @@ export class QuotationsRepository {
       },
     );
   }
+
+  // ---------- thống kê (dashboard Admin) ----------
+
+  /** Số báo giá và tổng `total_amount` theo trạng thái; trạng thái không có báo giá thì vắng mặt. */
+  async sumTotalAmountByStatus(): Promise<
+    Partial<Record<QuotationStatus, { count: number; total: string }>>
+  > {
+    const rows = await this.repo
+      .createQueryBuilder('q')
+      .select('q.status', 'key')
+      .addSelect('COUNT(*)::int', 'count')
+      .addSelect('SUM(q.totalAmount)::text', 'total')
+      .groupBy('q.status')
+      .getRawMany<{ key: QuotationStatus; count: number; total: string }>();
+    return Object.fromEntries(
+      rows.map((r) => [r.key, { count: Number(r.count), total: r.total }]),
+    );
+  }
 }

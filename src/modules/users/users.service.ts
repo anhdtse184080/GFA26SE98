@@ -651,4 +651,20 @@ export class UsersService {
       { taxCode },
     );
   }
+
+  // ---------- thống kê (dashboard Admin) ----------
+
+  /** Số tài khoản theo role / trạng thái (khóa không có dòng thì vắng mặt) và số tạo từ `since`. */
+  async getAccountStats(since: Date): Promise<{
+    byRole: Partial<Record<RoleCode, number>>;
+    byStatus: Partial<Record<UserStatus, number>>;
+    createdSince: number;
+  }> {
+    const [byRole, byStatus, createdSince] = await Promise.all([
+      this.users.countByRoleCode(),
+      this.users.countByStatus(),
+      this.users.countCreatedSince(since),
+    ]);
+    return { byRole, byStatus, createdSince };
+  }
 }

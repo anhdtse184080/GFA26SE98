@@ -34,6 +34,7 @@ import { UsersService } from '../users/users.service.js';
 import type {
   PaymentTransaction,
   PaymentTransactionStatus,
+  PaymentTransactionType,
 } from './entities/payment-transaction.entity.js';
 import { PaymentsRepository } from './payments.repository.js';
 
@@ -453,5 +454,54 @@ export class PaymentsService {
       'Không tìm thấy giao dịch thanh toán',
       { transactionId: id },
     );
+  }
+
+  // ---------- thống kê (dashboard Admin) ----------
+
+  /**
+   * Thực thu = tổng PAYMENT − tổng REFUND của giao dịch SUCCESS: toàn bộ, từ `since` (theo `completed_at`),
+   * và theo tháng ("YYYY-MM" ở múi giờ `timeZone`) từ `monthsFrom` (tháng không có giao dịch thì vắng mặt).
+   * Tiền là chuỗi VND 2 chữ số thập phân.
+   */
+  async getCollectedStats(
+    since: Date,
+    monthsFrom: Date,
+    timeZone: string,
+  ): Promise<{
+    collected: string;
+    collectedSince: string;
+    byMonth: Record<string, string>;
+  }> {
+    const [all, recent, monthly] = await Promise.all([
+      this.payments.sumSuccessfulByType(),
+      this.payments.sumSuccessfulByType(since),
+      this.payments.sumSuccessfulByMonthAndType(monthsFrom, timeZone),
+    ]);
+    const byMonth = new Map<string, Decimal>();
+    for (const row of monthly) {
+      const signed = new Decimal(row.total).times(
+        row.type === 'REFUND' ? -1 : 1,
+      );
+      byMonth.set(
+        row.month,
+        (byMonth.get(row.month) ?? new Decimal(0)).plus(signed),
+      );
+    }
+    return {
+      collected: this.netCollected(all),
+      collectedSince: this.netCollected(recent),
+      byMonth: Object.fromEntries(
+        [...byMonth].map(([month, amount]) => [month, amount.toFixed(2)]),
+      ),
+    };
+  }
+
+  /** PAYMENT − REFUND, chuỗi 2 chữ số thập phân. */
+  private netCollected(
+    totals: Partial<Record<PaymentTransactionType, string>>,
+  ): string {
+    return new Decimal(totals.PAYMENT ?? 0)
+      .minus(totals.REFUND ?? 0)
+      .toFixed(2);
   }
 }

@@ -42,6 +42,7 @@ import {
   type CostBreakdownKey,
   DEFAULT_QUOTATION_VALID_DAYS,
   Quotation,
+  type QuotationStatus,
 } from './entities/quotation.entity.js';
 import { QuotationsRepository } from './quotations.repository.js';
 
@@ -564,5 +565,21 @@ export class QuotationsService {
         error instanceof Error ? error.stack : String(error),
       );
     }
+  }
+
+  // ---------- thống kê (dashboard Admin) ----------
+
+  /** Số báo giá theo trạng thái (trạng thái không có dòng thì vắng mặt) và tổng `total_amount` báo giá ACCEPTED. */
+  async getQuotationStats(): Promise<{
+    byStatus: Partial<Record<QuotationStatus, number>>;
+    acceptedValue: string;
+  }> {
+    const totals = await this.quotations.sumTotalAmountByStatus();
+    return {
+      byStatus: Object.fromEntries(
+        Object.entries(totals).map(([status, t]) => [status, t.count]),
+      ),
+      acceptedValue: new Decimal(totals.ACCEPTED?.total ?? 0).toFixed(2),
+    };
   }
 }

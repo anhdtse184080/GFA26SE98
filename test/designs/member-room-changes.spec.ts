@@ -1,5 +1,27 @@
 import { describe, expect, it } from 'vitest';
-import { changedMemberRooms, type PlacedItem } from './member-room-changes.js';
+import { DesignUploadsService } from '../../src/modules/designs/design-uploads.service.js';
+
+type PlacedItem = {
+  roomId: string | null;
+  blockName: string;
+  x: number;
+  y: number;
+  rotationDeg: number;
+};
+
+/** Method private của DesignUploadsService; không cần dependency nên dựng service không qua constructor. */
+const service = Object.create(DesignUploadsService.prototype) as {
+  changedMemberRooms(
+    before: readonly PlacedItem[],
+    after: readonly PlacedItem[],
+    memberRooms: ReadonlySet<string>,
+  ): string[];
+};
+const changedMemberRooms = (
+  before: readonly PlacedItem[],
+  after: readonly PlacedItem[],
+  memberRooms: ReadonlySet<string>,
+) => service.changedMemberRooms(before, after, memberRooms);
 
 const item = (
   roomId: string | null,
@@ -11,7 +33,7 @@ const item = (
 
 const MEMBER = new Set(['bed1']);
 
-describe('changedMemberRooms', () => {
+describe('DesignUploadsService.changedMemberRooms', () => {
   const before = [
     item('bed1', 'BED-01', 2, 3),
     item('bed1', 'LAMP', 1, 1, 90),

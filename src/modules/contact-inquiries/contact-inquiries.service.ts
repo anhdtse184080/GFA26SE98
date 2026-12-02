@@ -140,4 +140,23 @@ export class ContactInquiriesService {
     }
     return inquiry;
   }
+
+  // ---------- thống kê (dashboard Admin) ----------
+
+  /** Số yêu cầu theo trạng thái (trạng thái không có dòng thì vắng mặt) và số gửi từ `since`. */
+  async getInquiryStats(since: Date): Promise<{
+    byStatus: Partial<Record<ContactInquiryStatus, number>>;
+    createdSince: number;
+  }> {
+    const [byStatus, createdSince] = await Promise.all([
+      this.inquiries.countByStatus(),
+      this.inquiries.countCreatedSince(since),
+    ]);
+    return { byStatus, createdSince };
+  }
+
+  /** `limit` yêu cầu mới nhất. */
+  listLatest(limit: number): Promise<ContactInquiry[]> {
+    return this.inquiries.findLatest(limit);
+  }
 }

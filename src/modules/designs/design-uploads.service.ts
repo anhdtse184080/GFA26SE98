@@ -57,7 +57,6 @@ import {
   type FloorScene,
   type RevisionType,
 } from './entities/design-version.entity.js';
-import { changedMemberRooms } from './member-room-changes.js';
 
 export const MAX_DXF_BYTES = 20 * 1024 * 1024;
 /** Số file DXF tối đa trong một lần upload (mỗi tầng một file). */
@@ -67,6 +66,15 @@ export const DEFAULT_WALL_HEIGHT = 2.7;
 const LAYOUT: DesignVersionType = 'LAYOUT_2D';
 const RENDER: DesignVersionType = 'RENDER_3D';
 const DXF_HANDLE_MAX_LENGTH = 16;
+
+/** Một món đặt trong phòng, để so đồ trong phòng giữa hai bản (`changedMemberRooms`). */
+interface PlacedItem {
+  roomId: string | null;
+  blockName: string;
+  x: number;
+  y: number;
+  rotationDeg: number;
+}
 
 /** Layer của block → `design_elements.element_type` (DB_CONTEXT §4.5). */
 const ELEMENT_TYPE_BY_LAYER: Readonly<Record<CadLayerKind, DesignElementType>> =
@@ -586,7 +594,7 @@ export class DesignUploadsService {
       y: p?.y ?? 0,
       rotationDeg: p?.rotation_deg ?? 0,
     });
-    const roomIds = changedMemberRooms(
+    const roomIds = this.changedMemberRooms(
       before.map((e) => ({
         roomId: e.roomId,
         blockName: e.blockName,
@@ -615,6 +623,47 @@ export class DesignUploadsService {
         })),
       },
     );
+  }
+
+  /**
+   * Phòng (trong `memberRooms`) mà đồ trong đó khác giữa bản cha và file Lead vừa upload: thêm, xóa, dời, xoay hoặc đổi
+   * block. So theo nội dung, không theo handle, vì file Lead tự vẽ lại có handle khác hẳn.
+   */
+  private changedMemberRooms(
+    before: readonly PlacedItem[],
+    after: readonly PlacedItem[],
+    memberRooms: ReadonlySet<string>,
+  ): string[] {
+    const count = (items: readonly PlacedItem[]) => {
+      const byRoom = new Map<string, Map<string, number>>();
+      for (const item of items) {
+        if (!item.roomId || !memberRooms.has(item.roomId)) continue;
+        const sigs = byRoom.get(item.roomId) ?? new Map<string, number>();
+        const sig = this.placementSignature(item);
+        sigs.set(sig, (sigs.get(sig) ?? 0) + 1);
+        byRoom.set(item.roomId, sigs);
+      }
+      return byRoom;
+    };
+    const was = count(before);
+    const now = count(after);
+    const same = (a?: Map<string, number>, b?: Map<string, number>) =>
+      (a?.size ?? 0) === (b?.size ?? 0) &&
+      [...(a ?? [])].every(([sig, n]) => b?.get(sig) === n);
+    return [...new Set([...was.keys(), ...now.keys()])].filter(
+      (roomId) => !same(was.get(roomId), now.get(roomId)),
+    );
+  }
+
+  /** Món như nhau khi cùng block, cùng tâm (làm tròn 1 cm) và cùng góc (làm tròn 0,1°). */
+  private placementSignature(item: PlacedItem): string {
+    const r = (v: number, step: number) => Math.round(v / step);
+    return [
+      item.blockName,
+      r(item.x, 0.01),
+      r(item.y, 0.01),
+      r(((item.rotationDeg % 360) + 360) % 360, 0.1),
+    ].join('|');
   }
 
   /**

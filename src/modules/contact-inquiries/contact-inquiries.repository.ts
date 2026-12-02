@@ -78,4 +78,19 @@ export class ContactInquiriesRepository {
   save(inquiry: ContactInquiry): Promise<ContactInquiry> {
     return this.repo.save(inquiry);
   }
+
+  countCreatedSince(since: Date): Promise<number> {
+    return this.repo
+      .createQueryBuilder('i')
+      .where('i.createdAt >= :since', { since })
+      .getCount();
+  }
+
+  /** Mới nhất trước. */
+  findLatest(limit: number): Promise<ContactInquiry[]> {
+    return this.repo.find({
+      order: { createdAt: 'DESC', id: 'ASC' },
+      take: limit,
+    });
+  }
 }
