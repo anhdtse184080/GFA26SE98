@@ -317,7 +317,9 @@ export class DesignProductsService {
   /**
    * Ảnh / model 3D (.glb) của sản phẩm đang chọn cho món (không gửi `productId`) hoặc của một lựa chọn hợp lệ
    * (cùng danh mục, đang bán). Quyền: người xem được dự án (không theo role của products).
+   * Khách chỉ xem model 3D đồ thật khi đã trả đợt mặt bằng (LAYOUT_2D), như quy tắc chọn đồ; ảnh không chặn.
    * @throws NotFoundError `DESIGN_ELEMENT_NOT_FOUND` | `PROJECT_NOT_FOUND` | `PRODUCT_NOT_FOUND` | `PRODUCT_FILE_NOT_FOUND`
+   * @throws BusinessRuleError `PREVIOUS_MILESTONE_UNPAID` (khách, model 3D, đợt LAYOUT_2D chưa PAID)
    */
   async downloadProductFile(
     elementId: string,
@@ -325,7 +327,13 @@ export class DesignProductsService {
     kind: ProductFileKind,
     productId?: string,
   ): Promise<ProductFile> {
-    const element = await this.getAccessibleElement(elementId, actor);
+    const { element, project } = await this.getAccessibleElementInProject(
+      elementId,
+      actor,
+    );
+    if (kind === 'model-3d' && actor.role === 'CUSTOMER') {
+      await this.contracts.assertStagePaid(project.id, 'LAYOUT_2D');
+    }
     const selected = element.selection?.productId ?? null;
     const target = productId ?? selected;
     if (!target) throw this.productNotFound(elementId, null);
@@ -782,7 +790,9 @@ export class DesignProductsService {
 
   /**
    * Bản RENDER_3D đầu tiên từ mặt bằng vừa duyệt (quy tắc 5): `EDIT`, chép `scene_json` + món (handle, danh mục,
-   * overrides…), dùng lại file DXF; món có block trùng `block_code` một sản phẩm đang bán cùng danh mục → chọn sẵn.
+   * overrides…), dùng lại file DXF. Không chọn sẵn sản phẩm nào (kể cả block trùng `block_code`): mọi món hiện model
+   * mẫu của danh mục cho tới khi designer chọn đồ ("Choose all remaining" khi lưu vẫn chọn theo `block_code`), để khách
+   * không xem được đồ thật trước khi trả đợt mặt bằng.
    */
   private async createFirstRender(
     layout: DesignVersion,
@@ -790,13 +800,6 @@ export class DesignProductsService {
     now: Date,
   ): Promise<void> {
     const elements = await this.versions.findElements(layout.id);
-    const byBlockCode = new Map(
-      (
-        await this.products.findChoosable({
-          blockCodes: [...new Set(elements.map((e) => e.blockName))],
-        })
-      ).map((p) => [p.blockCode, toChoosable(p)]),
-    );
     const stage = await this.versions.findByStageForUpdate(project.id, RENDER);
     // Hành động hệ thống khi khách duyệt: ghi cho designer của dự án (người làm tiếp Core 4).
     const owner = project.designerId ?? layout.createdById;
@@ -819,16 +822,7 @@ export class DesignProductsService {
         createdById: owner,
         submittedAt: now,
       },
-      elements.map((e) => {
-        const product = byBlockCode.get(e.blockName);
-        return {
-          ...copyElement(e),
-          selection:
-            product && e.categoryId && product.categoryId === e.categoryId
-              ? ProductSelection.choose(product, owner)
-              : null,
-        };
-      }),
+      elements.map((e) => ({ ...copyElement(e), selection: null })),
       await this.designs.drawingCopies(layout.id),
     );
     // nháp theo phòng chưa gộp ở Layout (thay đổi vị trí) chuyển sang bản chọn sản phẩm đầu tiên
@@ -884,6 +878,14 @@ export class DesignProductsService {
     id: string,
     actor: AuthUser,
   ): Promise<DesignElement> {
+    return (await this.getAccessibleElementInProject(id, actor)).element;
+  }
+
+  /** Như `getAccessibleElement`, kèm dự án của món. @throws NotFoundError `DESIGN_ELEMENT_NOT_FOUND` */
+  private async getAccessibleElementInProject(
+    id: string,
+    actor: AuthUser,
+  ): Promise<{ element: DesignElement; project: Project }> {
     const element = await this.versions.findElementWithVersion(id);
     if (!element) {
       throw new NotFoundError(
@@ -894,8 +896,11 @@ export class DesignProductsService {
         },
       );
     }
-    await this.designs.getAccessibleVersion(element.designVersionId, actor);
-    return element;
+    const { project } = await this.designs.getAccessibleVersion(
+      element.designVersionId,
+      actor,
+    );
+    return { element, project };
   }
 
   private productNotFound(

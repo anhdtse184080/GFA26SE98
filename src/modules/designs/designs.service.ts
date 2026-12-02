@@ -116,6 +116,8 @@ export interface DesignFile {
 @Injectable()
 export class DesignsService {
   private readonly logger = new Logger(DesignsService.name);
+  /** Dự án chưa có hợp đồng đã cảnh báo: mỗi dự án một lần, không lặp log mỗi lần mở workspace. */
+  private readonly warnedNoContract = new Set<string>();
 
   constructor(
     private readonly versions: DesignVersionsRepository,
@@ -756,7 +758,8 @@ export class DesignsService {
     stage: readonly DesignVersion[],
   ): Promise<RevisionLimit> {
     const terms = await this.contracts.findTermsByProject(projectId);
-    if (!terms) {
+    if (!terms && !this.warnedNoContract.has(projectId)) {
+      this.warnedNoContract.add(projectId);
       this.logger.warn(
         `Dự án ${projectId} chưa có hợp đồng: giới hạn sửa Major tạm dùng ${DEFAULT_MAX_MAJOR_REVISIONS_PER_STAGE}`,
       );
