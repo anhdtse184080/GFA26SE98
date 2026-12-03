@@ -1,0 +1,25 @@
+name: fa26se095-test
+
+# DB cho e2e (`npm run test:e2e`): cùng image với docker-compose.yml (PostgreSQL 17 + pgvector + pg_search),
+# cổng 5433 để chạy song song DB dev, dữ liệu trên tmpfs (mất khi tắt container).
+#   docker compose -f docker-compose.test.yml up -d
+#   npm run test:e2e
+#   docker compose -f docker-compose.test.yml down
+
+services:
+  database-test:
+    image: paradedb/paradedb:0.27.1-pg17
+    command: postgres -c shared_preload_libraries=pg_search,pg_cron,pg_stat_statements -c fsync=off -c synchronous_commit=off -c full_page_writes=off
+    environment:
+      POSTGRES_USER: fa26se095_test
+      POSTGRES_PASSWORD: fa26se095_test
+      POSTGRES_DB: fa26se095_test
+    ports:
+      - '${E2E_POSTGRES_PORT:-5433}:5432'
+    tmpfs:
+      - /var/lib/postgresql/data
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -U fa26se095_test -d fa26se095_test']
+      interval: 2s
+      timeout: 5s
+      retries: 30

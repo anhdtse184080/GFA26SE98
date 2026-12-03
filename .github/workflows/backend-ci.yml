@@ -1,0 +1,60 @@
+name: backend-ci
+
+on:
+  push:
+    branches: [main, develop]
+  pull_request:
+
+concurrency:
+  group: backend-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-lint-unit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npm run build
+      - run: npm run lint
+      - run: npm run test:cov
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: coverage
+          path: coverage/
+          if-no-files-found: ignore
+
+  e2e:
+    runs-on: ubuntu-latest
+    needs: build-lint-unit
+    services:
+      # Cùng image với docker-compose.yml / docker-compose.test.yml (PostgreSQL 17 + pgvector + pg_search).
+      database-test:
+        image: paradedb/paradedb:0.27.1-pg17
+        env:
+          POSTGRES_USER: fa26se095_test
+          POSTGRES_PASSWORD: fa26se095_test
+          POSTGRES_DB: fa26se095_test
+        ports:
+          - 5433:5432
+        options: >-
+          --health-cmd "pg_isready -U fa26se095_test -d fa26se095_test"
+          --health-interval 2s
+          --health-timeout 5s
+          --health-retries 30
+    env:
+      E2E_POSTGRES_HOST: 127.0.0.1
+      E2E_POSTGRES_PORT: 5433
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npm run test:e2e
