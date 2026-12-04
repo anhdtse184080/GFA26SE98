@@ -4,6 +4,11 @@ import type {
   AiChatModel,
   AiChatTurnInput,
 } from '../../src/common/ports/ai-chat-model.js';
+import type {
+  AiImageEditInput,
+  AiImageEditor,
+  AiImageEditResult,
+} from '../../src/common/ports/ai-image-editor.js';
 import type { Clock } from '../../src/common/ports/clock.js';
 import type {
   ContractPdfRenderer,
@@ -388,6 +393,32 @@ export class FakeTextEmbedder implements TextEmbedder {
   }
 }
 
+/** Model sửa ảnh giả (v23): trả JPEG giả cố định. `error`: ném lỗi (provider từ chối / lỗi mạng). */
+export class FakeAiImageEditor implements AiImageEditor {
+  readonly provider = 'fake';
+  readonly modelName = 'fake-image-model';
+  readonly params = { quality: 'medium', size: 'auto' };
+  configured = true;
+  mode: FakeAiMode = 'fixed';
+  readonly inputs: AiImageEditInput[] = [];
+
+  isConfigured(): boolean {
+    return this.configured;
+  }
+
+  async edit(input: AiImageEditInput): Promise<AiImageEditResult> {
+    this.inputs.push(input);
+    if (this.mode === 'error') throw new Error('Model ảnh giả lỗi');
+    if (this.mode === 'slow') await new Promise((r) => setTimeout(r, 50));
+    return {
+      image: Buffer.from('JPEG:edited'),
+      mimeType: 'image/jpeg',
+      inputTokens: 100,
+      outputTokens: 200,
+    };
+  }
+}
+
 // ---------------------------------------------------------------------------
 // PDF / ảnh
 // ---------------------------------------------------------------------------
@@ -431,6 +462,15 @@ export class FakeImagePreviewRenderer implements ImagePreviewRenderer {
     options: ImagePreviewOptions,
   ): Promise<Buffer> {
     this.calls.push(options);
+    return Promise.resolve(
+      Buffer.concat([Buffer.from('JPEG:'), image.subarray(0, 8)]),
+    );
+  }
+
+  readonly normalized: { maxEdge: number }[] = [];
+
+  normalizeImage(image: Buffer, options: { maxEdge: number }): Promise<Buffer> {
+    this.normalized.push(options);
     return Promise.resolve(
       Buffer.concat([Buffer.from('JPEG:'), image.subarray(0, 8)]),
     );
