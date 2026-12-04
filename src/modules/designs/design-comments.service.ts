@@ -495,15 +495,27 @@ export class DesignCommentsService {
   }
 
   /**
-   * Khóa comment (DB_CONTEXT §6, ràng buộc "version APPROVED của giai đoạn cuối bị khóa"): dự án QUOTING thì bản
-   * RENDER_3D đã chốt (khách góp ý báo giá qua `POST /quotations/:id/revision-requests`, không comment); dự án
-   * COMPLETED / CANCELLED thì mọi version. Chặn comment mới, trả lời và đổi trạng thái comment.
+   * Khóa comment (DB_CONTEXT §6, ràng buộc "version APPROVED của giai đoạn cuối bị khóa"). Chặn comment mới, trả lời và
+   * đổi trạng thái comment:
+   * - bản LAYOUT_2D khi dự án không còn IN_DESIGN (mặt bằng đã duyệt: PRODUCT_SELECTION / QUOTING / COMPLETED /
+   *   CANCELLED). Khách mở lại một bản 2D (`POST /design-versions/:id/layout-reopening`) đưa dự án về IN_DESIGN nên
+   *   comment 2D tự mở lại;
+   * - dự án QUOTING thì bản RENDER_3D đã chốt (khách góp ý báo giá qua `POST /quotations/:id/revision-requests`,
+   *   không comment);
+   * - dự án COMPLETED / CANCELLED thì mọi version.
    * @throws BusinessRuleError `VERSION_LOCKED`
    */
   private assertVersionNotLocked(
     version: DesignVersion,
     project: Project,
   ): void {
+    if (version.versionType === 'LAYOUT_2D' && project.status !== 'IN_DESIGN') {
+      throw new BusinessRuleError(
+        'VERSION_LOCKED',
+        'Mặt bằng đã duyệt, không comment được nữa',
+        { designVersionId: version.id, projectStatus: project.status },
+      );
+    }
     const closed =
       project.status === 'COMPLETED' || project.status === 'CANCELLED';
     const quoting =

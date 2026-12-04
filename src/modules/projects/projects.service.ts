@@ -316,11 +316,24 @@ export class ProjectsService {
 
   /** Phòng đang giao cho Member (không tính phòng giao cho Lead). */
   async findRoomIdsAssignedToMembers(project: Project): Promise<Set<string>> {
+    return new Set((await this.findMemberRoomAssignments(project)).keys());
+  }
+
+  /** Phòng đang giao cho Member (không tính phòng giao cho Lead) → Member phụ trách (id, tên). */
+  async findMemberRoomAssignments(
+    project: Project,
+  ): Promise<Map<string, { designerId: string; designerName: string }>> {
     const assignments = await this.members.findAssignments(project.id);
-    return new Set(
+    return new Map(
       assignments
         .filter((a) => a.designerId !== project.designerId)
-        .map((a) => a.roomId),
+        .map((a) => [
+          a.roomId,
+          {
+            designerId: a.designerId,
+            designerName: a.designer?.user?.fullName ?? '',
+          },
+        ]),
     );
   }
 
@@ -416,6 +429,16 @@ export class ProjectsService {
     const project = await this.getProjectOrThrow(id);
     if (to === 'PRODUCT_SELECTION') project.startProductSelection();
     else project.startQuoting();
+    await this.projects.save(project);
+  }
+
+  /**
+   * PRODUCT_SELECTION → IN_DESIGN khi khách mở lại một bản mặt bằng 2D (gọi trong transaction của module designs).
+   * @throws BusinessRuleError `INVALID_PROJECT_STATUS_TRANSITION`
+   */
+  async reopenLayoutStage(id: string): Promise<void> {
+    const project = await this.getProjectOrThrow(id);
+    project.reopenLayout();
     await this.projects.save(project);
   }
 

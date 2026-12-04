@@ -12,6 +12,7 @@ import { ProductCategory } from '../../../src/modules/catalog/entities/product-c
 import { CommentsRepository } from '../../../src/modules/designs/comments.repository.js';
 import { DesignCommentsService } from '../../../src/modules/designs/design-comments.service.js';
 import { DesignConceptsService } from '../../../src/modules/designs/design-concepts.service.js';
+import { DesignLayoutReopenService } from '../../../src/modules/designs/design-layout-reopen.service.js';
 import { DesignProductsService } from '../../../src/modules/designs/design-products.service.js';
 import { DesignRoomUploadsService } from '../../../src/modules/designs/design-room-uploads.service.js';
 import { DesignRoomsService } from '../../../src/modules/designs/design-rooms.service.js';
@@ -58,7 +59,9 @@ export class FakeCadFiles implements CadFiles {
     return {
       data: Buffer.concat([base, Buffer.from(`\n# ${changes.length} changes`)]),
       addedHandles: changes.flatMap((c, index) =>
-        c.op === 'ADD' ? [{ index, handle: `N${index}` }] : [],
+        c.op === 'ADD'
+          ? [{ index, handle: c.keepHandle && c.handle ? c.handle : `N${index}` }]
+          : [],
       ),
       skipped: [],
     };
@@ -121,7 +124,7 @@ export function drawing(blocks: CadBlock[]): CadDrawing {
  * CatalogService là mock; CadFiles giả.
  */
 export async function createDesignsHarness(
-  options: { projectStatus?: ProjectStatus; floors?: number } = {},
+  options: { projectStatus?: ProjectStatus; floors?: number; cad?: CadFiles } = {},
 ) {
   const c = createContractsHarness({
     projectStatus: options.projectStatus ?? 'IN_DESIGN',
@@ -391,6 +394,8 @@ export async function createDesignsHarness(
   ]);
 
   const cad = new FakeCadFiles();
+  // `options.cad`: đọc / ghi DXF thật (test dùng file mẫu trong test/fixtures)
+  const cadFiles: CadFiles = options.cad ?? cad;
   const events = new EventEmitter2();
   const designs = new DesignsService(
     versions,
@@ -427,7 +432,7 @@ export async function createDesignsHarness(
     c.uow,
     c.clock,
     c.storage,
-    cad,
+    cadFiles,
   );
   const roomUploads = new DesignRoomUploadsService(
     drafts,
@@ -439,7 +444,7 @@ export async function createDesignsHarness(
     c.uow,
     c.clock,
     c.storage,
-    cad,
+    cadFiles,
   );
   const designProducts = new DesignProductsService(
     versions,
@@ -455,6 +460,15 @@ export async function createDesignsHarness(
     c.uow,
     events,
     c.clock,
+  );
+
+  const layoutReopen = new DesignLayoutReopenService(
+    designs,
+    comments,
+    c.projects,
+    c.users,
+    c.uow,
+    c.mailer,
   );
 
   // ---------- tiện ích dựng dữ liệu ----------
@@ -588,6 +602,7 @@ export async function createDesignsHarness(
     uploads,
     roomUploads,
     designProducts,
+    layoutReopen,
     stageOf: (type: string) => stageOf(c.project.id, type),
     addVersion,
     addElement,

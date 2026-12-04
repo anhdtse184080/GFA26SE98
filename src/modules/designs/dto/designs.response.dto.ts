@@ -59,6 +59,10 @@ import type {
   RoomEditDraft,
 } from '../entities/room-edit-draft.entity.js';
 import type { RoomDraftUploadResult } from '../design-room-uploads.service.js';
+import type {
+  LayoutUploadResult,
+  MemberRoomIgnoredChange,
+} from '../design-uploads.service.js';
 import type { ConceptDetail } from '../design-concepts.service.js';
 import type {
   DesignAsset,
@@ -123,7 +127,7 @@ export class DesignVersionResponseDto {
    * true = bản chọn sản phẩm (RENDER_3D) do hệ thống tạo khi khách duyệt Layout, Lead chưa lưu lần nào: khách chưa
    * duyệt được (422 VERSION_NOT_SUBMITTED_BY_DESIGNER), frontend ẩn nút Approve ("Designer is choosing products");
    * chưa yêu cầu sửa được (cùng mã lỗi), comment vẫn viết được; lần lưu đầu của Lead luôn MINOR (`revisionType` gửi lên
-   * bị bỏ qua).
+   * bị bỏ qua). Bản LAYOUT_2D tạo khi khách mở lại một bản 2D luôn false (khách duyệt được ngay).
    */
   awaitingDesigner: boolean;
 
@@ -362,6 +366,37 @@ export class DesignVersionDetailResponseDto extends DesignVersionResponseDto {
         provisionalTotal: detail.provisionalTotal,
         unchosenCount: detail.unchosenCount,
       },
+    );
+  }
+}
+
+/** Thay đổi trong file Lead upload bị bỏ qua vì nằm trong phòng đang giao cho Member (món giữ như bản trước). */
+export class MemberRoomIgnoredChangeDto implements MemberRoomIgnoredChange {
+  floorId: string;
+  roomId: string;
+  roomName: string;
+  /** `user_id` của Member phụ trách phòng */
+  memberId: string;
+  memberName: string;
+  /** Thao tác trong file Lead: ADD (thêm món), MOVE (dời / xoay / đổi block), DELETE (xóa món) */
+  op: 'ADD' | 'MOVE' | 'DELETE';
+  /** Handle trong file Lead (DELETE: handle món bị xóa) */
+  handle: string | null;
+  blockName: string;
+  /** Luôn ROOM_ASSIGNED_TO_MEMBER */
+  reason: 'ROOM_ASSIGNED_TO_MEMBER';
+}
+
+/** Kết quả Lead upload DXF: chi tiết version mới + phần bị bỏ qua ở phòng của Member. */
+export class LayoutUploadResponseDto extends DesignVersionDetailResponseDto {
+  /** Thay đổi ở phòng đang giao cho Member, không áp vào version mới; rỗng khi không có */
+  ignoredChanges: MemberRoomIgnoredChangeDto[];
+
+  static fromUpload(result: LayoutUploadResult): LayoutUploadResponseDto {
+    return Object.assign(
+      new LayoutUploadResponseDto(),
+      DesignVersionDetailResponseDto.fromDetail(result),
+      { ignoredChanges: result.ignoredChanges },
     );
   }
 }

@@ -101,6 +101,28 @@ describe('UT_RoomAssignments', () => {
     expect(h.members.removeDraftsOfRoom).not.toHaveBeenCalled();
   });
 
+  it('UT_RoomAssignments UTCID06 - bỏ giao phòng (designerId null) → nháp chuyển sang Lead (về DRAFT), không xóa', async () => {
+    const { h, lead, memberA, project, rooms, assignment } = setup();
+    h.members.findAssignments.mockResolvedValue([
+      assignment(rooms[0].id, memberA.id),
+    ]);
+
+    await h.team.updateRoomAssignments(project.id, authOf(lead), [
+      { roomId: rooms[0].id, designerId: null },
+    ]);
+
+    expect(h.members.transferDraftsOfRoomToLead).toHaveBeenCalledWith(
+      project.id,
+      rooms[0].id,
+      lead.id,
+    );
+    expect(h.members.removeDraftsOfRoom).not.toHaveBeenCalled();
+    expect(h.members.removeAssignment).toHaveBeenCalledWith(
+      project.id,
+      rooms[0].id,
+    );
+  });
+
   it('UT_RoomAssignments UTCID04 - người gọi là Member → ForbiddenError NOT_PROJECT_DESIGNER', async () => {
     const { h, memberA, project, rooms } = setup();
     const error = await caught(

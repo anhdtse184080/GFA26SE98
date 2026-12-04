@@ -98,4 +98,30 @@ describe('UT_Comments', () => {
     expect(error.code).toBe('PROJECT_NOT_FOUND');
     expect(h.commentStore.size).toBe(0);
   });
+
+  it.each(['PRODUCT_SELECTION', 'QUOTING', 'COMPLETED'] as const)(
+    'UT_Comments UTCID08 - dự án %s: comment / đổi trạng thái comment trên bản LAYOUT_2D → BusinessRuleError VERSION_LOCKED',
+    async (status) => {
+      const h = await createDesignsHarness({ projectStatus: status });
+      const v = h.addVersion({ versionType: 'LAYOUT_2D', status: 'APPROVED' });
+      const old = h.addComment(v, { status: 'ADDRESSED' });
+      const error = await caught(h.designComments.createComment(v.id, h.asCustomer, { content: 'Thêm kệ' }));
+      expect(error).toBeInstanceOf(BusinessRuleError);
+      expect(error.code).toBe('VERSION_LOCKED');
+      expect(error.message).toBe('Mặt bằng đã duyệt, không comment được nữa');
+      const statusError = await caught(
+        h.designComments.changeCommentStatus(old.id, h.asCustomer, { action: 'ACCEPT' }),
+      );
+      expect(statusError.code).toBe('VERSION_LOCKED');
+      expect(h.commentStore.size).toBe(1);
+    },
+  );
+
+  it('UT_Comments UTCID09 - dự án PRODUCT_SELECTION: comment trên bản RENDER_3D vẫn được', async () => {
+    const h = await createDesignsHarness({ projectStatus: 'PRODUCT_SELECTION' });
+    h.addVersion({ versionType: 'LAYOUT_2D', status: 'APPROVED' });
+    const render = h.addVersion({ versionType: 'RENDER_3D', sourceType: 'EDIT' });
+    await h.designComments.createComment(render.id, h.asCustomer, { content: 'Đèn tối quá' });
+    expect(h.commentStore.size).toBe(1);
+  });
 });

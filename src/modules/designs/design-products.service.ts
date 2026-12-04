@@ -42,6 +42,7 @@ import {
 import {
   copyElement,
   DesignsService,
+  notSubmittedByDesigner,
   selectionData,
   stageMilestoneOf,
   type VersionDetail,
@@ -237,11 +238,7 @@ export class DesignProductsService {
     this.designs.assertStageOpen(stage);
     const target = stage.find((v) => v.id === version.id) ?? version;
     if (DesignVersion.isAwaitingDesigner(target, stage)) {
-      throw new BusinessRuleError(
-        'VERSION_NOT_SUBMITTED_BY_DESIGNER',
-        'Designer đang chọn sản phẩm: bản này do hệ thống tạo khi duyệt mặt bằng, chờ Designer lưu lần đầu rồi mới duyệt được',
-        { designVersionId: target.id },
-      );
+      throw notSubmittedByDesigner(target, 'duyệt');
     }
     await this.assertApprovable(target);
     const now = this.clock.now();
@@ -261,7 +258,8 @@ export class DesignProductsService {
         actorId,
       } satisfies RenderApprovedEvent);
     }
-    // Quy tắc 8: đợt của giai đoạn → INVOICED (duyệt lại sau khi khách yêu cầu đổi báo giá → đã phát hành, bỏ qua).
+    // Quy tắc 8: đợt của giai đoạn → INVOICED. Duyệt lại sau khi khách yêu cầu đổi báo giá (RENDER_3D) hoặc mở lại bản
+    // 2D (LAYOUT_2D): đợt đã INVOICED / PAID / OVERDUE → `null`, không phát hành lại, không lỗi.
     return this.contracts.tryApproveStageMilestone(
       project.id,
       stageMilestoneOf(target.versionType),
@@ -425,12 +423,13 @@ export class DesignProductsService {
         );
         // Lần lưu đầu từ bản RENDER_3D do hệ thống tạo: luôn MINOR (bỏ qua giá trị client gửi, không tính Major), kể cả
         // khi gộp nháp có thay đổi vị trí (nháp chuyển từ Layout); các lần sau gộp thay đổi vị trí luôn tính 1 lượt Major.
-        const revisionType: RevisionType | null =
-          this.designs.isAwaitingDesigner(stage)
-            ? 'MINOR'
-            : prepared
-              ? 'MAJOR'
-              : input.revisionType;
+        const revisionType: RevisionType | null = this.designs.forcesMinor(
+          stage,
+        )
+          ? 'MINOR'
+          : prepared
+            ? 'MAJOR'
+            : input.revisionType;
         await this.designs.assertCanAddRevision(
           project.id,
           stage,
@@ -790,7 +789,9 @@ export class DesignProductsService {
 
   /**
    * Bản RENDER_3D đầu tiên từ mặt bằng vừa duyệt (quy tắc 5): `EDIT`, chép `scene_json` + món (handle, danh mục,
-   * overrides…), dùng lại file DXF. Không chọn sẵn sản phẩm nào (kể cả block trùng `block_code`): mọi món hiện model
+   * overrides…), dùng lại file DXF; `version_no` nối tiếp các bản RENDER_3D cũ (đã SUPERSEDED khi khách mở lại bản 2D),
+   * mở đầu một vòng mới (`DesignVersion.currentRound`: lượt Major 3D tính lại từ đầu).
+   * Không chọn sẵn sản phẩm nào (kể cả block trùng `block_code`): mọi món hiện model
    * mẫu của danh mục cho tới khi designer chọn đồ ("Choose all remaining" khi lưu vẫn chọn theo `block_code`), để khách
    * không xem được đồ thật trước khi trả đợt mặt bằng.
    */

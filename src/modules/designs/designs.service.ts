@@ -257,11 +257,7 @@ export class DesignsService {
       this.assertStageOpen(stage);
       const current = this.currentOf(stage, versionId);
       if (DesignVersion.isAwaitingDesigner(current, stage)) {
-        throw new BusinessRuleError(
-          'VERSION_NOT_SUBMITTED_BY_DESIGNER',
-          'Designer đang chọn sản phẩm: bản này do hệ thống tạo khi duyệt mặt bằng, chờ Designer lưu lần đầu rồi mới yêu cầu sửa được',
-          { designVersionId: current.id },
-        );
+        throw notSubmittedByDesigner(current, 'yêu cầu sửa');
       }
       current.requestRevision();
       await this.versions.saveStatuses([current]);
@@ -335,7 +331,13 @@ export class DesignsService {
     let reopened = target;
     if (latest.id !== target.id) {
       target.supersede();
-      reopened = await this.copyApprovedRender(target, latest, stage);
+      reopened = await this.copyForReopen(
+        target,
+        latest,
+        stage,
+        (label) => `Mở lại ${label} theo yêu cầu đổi báo giá`,
+      );
+      reopened.requestRevision();
     }
     await this.versions.saveStatuses(
       reopened === target ? [target] : [target, reopened],
@@ -352,11 +354,65 @@ export class DesignsService {
     );
   }
 
-  /** Version RENDER_3D mới (REVISION_REQUESTED) chép từ bản cũ đã duyệt `source`, đứng sau bản mới nhất `latest`. */
-  private async copyApprovedRender(
+  /**
+   * Khách ở bước chọn sản phẩm mở lại một bản LAYOUT_2D (bản cũ SUPERSEDED hoặc chính bản đã APPROVED) để quay về bước
+   * mặt bằng. Chạy trong transaction của bên gọi (`DesignLayoutReopenService`, kiểm quyền / trạng thái dự án ở đó):
+   * - khóa các version LAYOUT_2D rồi RENDER_3D của dự án;
+   * - tạo bản LAYOUT_2D mới chép từ bản được chọn (`EDIT`, `MINOR`: hệ thống tạo, không tính lượt Major; scene, món,
+   *   file DXF), cha = bản được chọn, ở SUBMITTED: khách duyệt được ngay (không chờ Lead upload; comment lý do do bên
+   *   gọi tạo nên duyệt bị `COMMENTS_OPEN` tới khi Lead ADDRESSED và khách ACCEPT), Lead vẫn upload bản sửa như thường;
+   * - bản LAYOUT_2D đang APPROVED → SUPERSEDED; mọi bản RENDER_3D chưa SUPERSEDED → SUPERSEDED (nháp phòng ở các bản
+   *   3D bỏ lại), bỏ hạn duyệt của đợt RENDER_3D (job tự duyệt không xét).
+   * Đợt thanh toán LAYOUT_2D giữ nguyên (đã phát hành / đã trả: khách duyệt lại không phát hành lại).
+   * @throws NotFoundError `DESIGN_VERSION_NOT_FOUND`
+   * @throws BusinessRuleError `INVALID_DESIGN_VERSION_STATUS_TRANSITION` (bản 2D đang chờ duyệt, không phải
+   *   APPROVED / SUPERSEDED)
+   * @throws ConflictError `DESIGN_VERSION_CONFLICT`
+   */
+  async reopenLayout(versionId: string): Promise<DesignVersion> {
+    const version = await this.getVersionOrThrow(versionId);
+    const layouts = await this.versions.findByStageForUpdate(
+      version.projectId,
+      LAYOUT,
+    );
+    const renders = await this.versions.findByStageForUpdate(
+      version.projectId,
+      'RENDER_3D',
+    );
+    const target = layouts.find((v) => v.id === versionId) ?? version;
+    if (target.status !== 'APPROVED' && target.status !== 'SUPERSEDED') {
+      throw new BusinessRuleError(
+        'INVALID_DESIGN_VERSION_STATUS_TRANSITION',
+        'Chỉ mở lại được bản mặt bằng đã duyệt hoặc đã bị thay; bản đang chờ duyệt thì duyệt / yêu cầu sửa trực tiếp',
+        { designVersionId: versionId, status: target.status },
+      );
+    }
+    const latest = layouts.at(-1) ?? target;
+    const reopened = await this.copyForReopen(
+      target,
+      latest,
+      layouts,
+      (label) => `Mở lại ${label} theo yêu cầu của khách`,
+    );
+    const replaced = [
+      ...layouts.filter((v) => v.status === 'APPROVED'),
+      ...renders.filter((v) => v.status !== 'SUPERSEDED'),
+    ];
+    for (const v of replaced) v.supersede();
+    await this.versions.saveStatuses(replaced);
+    await this.contracts.tryClearStageReview(version.projectId, 'RENDER_3D');
+    return reopened;
+  }
+
+  /**
+   * Version mới (SUBMITTED, `EDIT`, `MINOR`; bên gọi chuyển REVISION_REQUESTED nếu cần) chép từ bản cũ `source` (scene, món kèm lựa chọn và giá snapshot,
+   * file DXF), đứng sau bản mới nhất `latest` của giai đoạn; `title` nhận nhãn của `source` (v1, v1.1…).
+   */
+  private async copyForReopen(
     source: DesignVersion,
     latest: DesignVersion,
     stage: readonly DesignVersion[],
+    title: (label: string) => string,
   ): Promise<DesignVersion> {
     const project = await this.projects.getProjectOrThrow(source.projectId);
     const label = DesignVersion.labelsOf(stage).get(source.id) ?? '';
@@ -370,11 +426,11 @@ export class DesignsService {
       revisionType: 'MINOR',
       sourceType: 'EDIT',
       sceneJson: source.sceneJson,
-      title: `Mở lại ${label} theo yêu cầu đổi báo giá`.replace(/\s+/g, ' '),
+      title: title(label).replace(/\s+/g, ' '),
       description: null,
       status: 'SUBMITTED',
       sourceGenerationId: null,
-      // Hành động hệ thống khi khách yêu cầu đổi báo giá: ghi cho Lead (người sửa tiếp).
+      // Hành động hệ thống theo yêu cầu của khách: ghi cho Lead (người sửa tiếp).
       createdById: project.designerId ?? source.createdById,
       submittedAt: now,
       approvedAt: null,
@@ -390,7 +446,6 @@ export class DesignsService {
         'Có version khác vừa được tạo cùng lúc, vui lòng thử lại',
       );
     }
-    saved.requestRevision();
     return saved;
   }
 
@@ -557,19 +612,28 @@ export class DesignsService {
   }
 
   /**
-   * `revision_type` thật của bản sắp tạo: lần lưu / upload đầu của Lead từ bản RENDER_3D do hệ thống tạo luôn `MINOR`
-   * (bỏ qua giá trị client gửi, không tính Major; quy tắc 6: từ bản thứ hai luôn có `revision_type`); còn lại = `requested`.
+   * Lần lưu / upload đầu của Lead từ bản RENDER_3D do hệ thống tạo khi duyệt mặt bằng: luôn `MINOR`, không tính Major.
+   * (Bản LAYOUT_2D tạo khi khách mở lại bản 2D là bản chờ khách duyệt bình thường: Lead upload tự chọn MINOR / MAJOR.)
+   */
+  forcesMinor(stage: readonly DesignVersion[]): boolean {
+    return this.isAwaitingDesigner(stage);
+  }
+
+  /**
+   * `revision_type` thật của bản sắp tạo: `forcesMinor` → `MINOR` (bỏ qua giá trị client gửi, không tính Major; quy tắc
+   * 6: từ bản thứ hai luôn có `revision_type`); còn lại = `requested`.
    */
   revisionTypeFor(
     stage: readonly DesignVersion[],
     requested: RevisionType | null,
   ): RevisionType | null {
-    return this.isAwaitingDesigner(stage) ? 'MINOR' : requested;
+    return this.forcesMinor(stage) ? 'MINOR' : requested;
   }
 
   /**
    * Quy tắc 6, 7: bản đầu không có `revisionType`; từ bản thứ hai bắt buộc; số bản MAJOR ≤ giới hạn (tính riêng từng
-   * giai đoạn). `revisionType` là giá trị đã qua `revisionTypeFor`.
+   * giai đoạn; RENDER_3D chỉ tính vòng hiện tại, `DesignVersion.currentRound`: sau khi khách mở lại bản 2D và duyệt lại,
+   * lượt Major 3D tính lại từ đầu). `revisionType` là giá trị đã qua `revisionTypeFor`.
    * @throws BusinessRuleError `STAGE_ALREADY_APPROVED` | `REVISION_TYPE_NOT_ALLOWED` | `REVISION_TYPE_REQUIRED`
    *   | `REVISION_LIMIT_REACHED`
    */
@@ -579,7 +643,7 @@ export class DesignsService {
     revisionType: RevisionType | null,
   ): Promise<void> {
     this.assertStageOpen(stage);
-    const first = stage.length === 0;
+    const first = DesignVersion.currentRound(stage).length === 0;
     if (first && revisionType !== null) {
       throw new BusinessRuleError(
         'REVISION_TYPE_NOT_ALLOWED',
@@ -752,7 +816,10 @@ export class DesignsService {
       .sort((a, b) => a.floor.level - b.floor.level);
   }
 
-  /** Quy tắc 7: `contracts.max_revisions_per_stage`; dự án chưa có hợp đồng (dữ liệu dev) → 3 + log cảnh báo. */
+  /**
+   * Quy tắc 7: `contracts.max_revisions_per_stage`; dự án chưa có hợp đồng (dữ liệu dev) → 3 + log cảnh báo. Lượt đã
+   * dùng đếm trên `DesignVersion.currentRound(stage)` (RENDER_3D: từ bản 3D đầu mới nhất do hệ thống tạo).
+   */
   private async revisionLimitOf(
     projectId: string,
     stage: readonly DesignVersion[],
@@ -766,9 +833,23 @@ export class DesignsService {
     }
     const limit =
       terms?.maxRevisionsPerStage ?? DEFAULT_MAX_MAJOR_REVISIONS_PER_STAGE;
-    const used = DesignVersion.countMajor(stage);
+    const used = DesignVersion.countMajor(DesignVersion.currentRound(stage));
     return { limit, used, remaining: Math.max(0, limit - used) };
   }
+}
+
+/**
+ * Bản do hệ thống tạo mà Lead chưa lưu / upload lần nào (`DesignVersion.isAwaitingDesigner`): khách chưa `action` được.
+ */
+export function notSubmittedByDesigner(
+  version: Pick<DesignVersion, 'id'>,
+  action: string,
+): BusinessRuleError {
+  return new BusinessRuleError(
+    'VERSION_NOT_SUBMITTED_BY_DESIGNER',
+    `Designer đang chọn sản phẩm: bản này do hệ thống tạo khi duyệt mặt bằng, chờ Designer lưu lần đầu rồi mới ${action} được`,
+    { designVersionId: version.id },
+  );
 }
 
 /** Lựa chọn hiện có của món (để chép sang version mới; giữ giá snapshot cũ). */

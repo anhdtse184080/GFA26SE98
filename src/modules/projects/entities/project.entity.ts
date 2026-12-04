@@ -39,7 +39,9 @@ const PROJECT_STATUS_TRANSITIONS: Readonly<
   CONTRACT_PENDING: ['IN_DESIGN', 'CANCELLED'],
   REQUIREMENT_ANALYSIS: ['IN_DESIGN', 'CANCELLED'],
   IN_DESIGN: ['PRODUCT_SELECTION', 'CANCELLED'],
-  PRODUCT_SELECTION: ['QUOTING', 'CANCELLED'],
+  // PRODUCT_SELECTION → IN_DESIGN: khách mở lại một bản LAYOUT_2D (`POST /design-versions/:id/layout-reopening`) để quay
+  // về bước mặt bằng; các bản RENDER_3D bị thay (SUPERSEDED), duyệt lại mặt bằng thì sinh bản RENDER_3D đầu mới.
+  PRODUCT_SELECTION: ['QUOTING', 'IN_DESIGN', 'CANCELLED'],
   // QUOTING → PRODUCT_SELECTION: khách yêu cầu đổi báo giá, Lead đổi mẫu rồi khách duyệt lại.
   QUOTING: ['PRODUCT_SELECTION', 'COMPLETED', 'CANCELLED'],
   COMPLETED: [],
@@ -283,6 +285,11 @@ export class Project {
   /** PRODUCT_SELECTION → QUOTING (khách duyệt sản phẩm, sang Core 5). */
   startQuoting(): void {
     this.transitionTo('QUOTING');
+  }
+
+  /** PRODUCT_SELECTION → IN_DESIGN (khách mở lại một bản mặt bằng 2D). */
+  reopenLayout(): void {
+    this.transitionTo('IN_DESIGN');
   }
 
   /** QUOTING → PRODUCT_SELECTION (khách yêu cầu đổi báo giá). */

@@ -10,7 +10,12 @@ import {
   Unique,
 } from 'typeorm';
 import { BusinessRuleError } from '../../../common/errors/index.js';
-import type { CadScene, PlanPoint } from '../../../common/ports/cad-files.js';
+import type {
+  CadOpening,
+  CadScene,
+  CadWall,
+  PlanPoint,
+} from '../../../common/ports/cad-files.js';
 import { sqlIn } from '../../../database/postgres/sql-check.js';
 import { PaymentMilestone } from '../../contracts/entities/payment-milestone.entity.js';
 import { Project } from '../../projects/entities/project.entity.js';
@@ -66,6 +71,8 @@ export interface RenderApprovedEvent {
 /**
  * Chuyển trạng thái hợp lệ. `SUPERSEDED → APPROVED`: khách chọn duyệt một bản cũ (quy tắc 7).
  * `APPROVED → REVISION_REQUESTED`: chỉ bản RENDER_3D, khi khách yêu cầu đổi báo giá (mở lại giai đoạn Products).
+ * `APPROVED → SUPERSEDED`: khách mở lại một bản LAYOUT_2D (bước chọn sản phẩm quay về mặt bằng): bản 2D đã duyệt bị
+ * thay bằng bản 2D mới chép từ bản khách chọn.
  */
 const DESIGN_VERSION_STATUS_TRANSITIONS: Readonly<
   Record<DesignVersionStatus, readonly DesignVersionStatus[]>
@@ -74,7 +81,7 @@ const DESIGN_VERSION_STATUS_TRANSITIONS: Readonly<
   SUBMITTED: ['REVISION_REQUESTED', 'APPROVED', 'SUPERSEDED'],
   REVISION_REQUESTED: ['APPROVED', 'SUPERSEDED'],
   SUPERSEDED: ['APPROVED'],
-  APPROVED: ['REVISION_REQUESTED'],
+  APPROVED: ['REVISION_REQUESTED', 'SUPERSEDED'],
 };
 
 /** Phần bản vẽ của một tầng (tường, cửa, phòng tự nhận…, đọc từ file DXF của tầng đó). */
@@ -105,6 +112,20 @@ export interface FloorSceneChange {
   floorId: string;
   wallsChanged: boolean;
   openingsChanged: boolean;
+}
+
+/**
+ * Sai số khi so tường / cửa giữa hai bản vẽ (mét): AutoCAD lưu lại file có thể lệch vài số lẻ, không được coi là sửa
+ * tường / cửa. Góc cửa dùng `STRUCTURE_TOLERANCE_RAD`.
+ */
+export const STRUCTURE_TOLERANCE_M = 0.001;
+export const STRUCTURE_TOLERANCE_RAD = 0.001;
+
+/** Tường / cửa khác nhau giữa hai bản vẽ của một tầng (`DesignVersion.structureChanges`). */
+export interface StructureChanges {
+  wallsChanged: boolean;
+  /** Cửa / cửa sổ bị thêm, xóa, dời, đổi block / bề rộng / góc (lấy bản trong file mới nếu còn). */
+  changedOpenings: Pick<CadOpening, 'handle' | 'blockName'>[];
 }
 
 /** Đủ để tính nhãn / đếm Major (version cùng `version_type`). */
@@ -400,6 +421,88 @@ export class DesignVersion {
     };
   }
 
+  /**
+   * Tường / cửa của một tầng có khác giữa `base` (file gốc) và `uploaded` không, với sai số `STRUCTURE_TOLERANCE_M`
+   * (khác `compareScenes` chỉ làm tròn mm: hai giá trị nằm hai bên ngưỡng làm tròn sẽ bị coi là khác).
+   * Tường: cùng số lượng, mỗi tường (viền ngoài + lỗ, vòng kín có thể bắt đầu ở điểm khác / đi ngược chiều) và mỗi đường
+   * tim (hai đầu có thể đảo) khớp một tường của bên kia. Cửa: ghép theo handle (không có handle thì theo vị trí).
+   */
+  static structureChanges(
+    base: CadScene,
+    uploaded: CadScene,
+  ): StructureChanges {
+    const near = (a: number, b: number) =>
+      Math.abs(a - b) <= STRUCTURE_TOLERANCE_M;
+    const samePoint = (p: PlanPoint, q: PlanPoint) =>
+      near(p[0], q[0]) && near(p[1], q[1]);
+    const sameLoop = (a: readonly PlanPoint[], b: readonly PlanPoint[]) => {
+      const n = a.length;
+      if (n !== b.length) return false;
+      if (!n) return true;
+      for (const dir of [1, -1]) {
+        for (let s = 0; s < n; s++) {
+          if (
+            a.every((p, i) => samePoint(p, b[(((s + dir * i) % n) + n) % n]))
+          ) {
+            return true;
+          }
+        }
+      }
+      return false;
+    };
+    const sameWall = (a: CadWall, b: CadWall) =>
+      sameLoop(a.outer, b.outer) && matchAll(a.holes, b.holes, sameLoop);
+    const sameSegment = (
+      [p1, p2]: [PlanPoint, PlanPoint],
+      [q1, q2]: [PlanPoint, PlanPoint],
+    ) =>
+      (samePoint(p1, q1) && samePoint(p2, q2)) ||
+      (samePoint(p1, q2) && samePoint(p2, q1));
+    const wallsChanged =
+      !matchAll(base.walls, uploaded.walls, sameWall) ||
+      !matchAll(base.wallSegments, uploaded.wallSegments, sameSegment);
+
+    const angleNear = (a: number, b: number) => {
+      const d = Math.abs(a - b) % (2 * Math.PI);
+      return Math.min(d, 2 * Math.PI - d) <= STRUCTURE_TOLERANCE_RAD;
+    };
+    const sameOpening = (o: CadOpening, p: CadOpening) =>
+      o.blockName === p.blockName &&
+      o.type === p.type &&
+      near(o.x, p.x) &&
+      near(o.y, p.y) &&
+      near(o.width, p.width) &&
+      angleNear(o.rotation, p.rotation);
+    const changed: Pick<CadOpening, 'handle' | 'blockName'>[] = [];
+    const was = new Map(
+      base.openings.flatMap((o) => (o.handle ? [[o.handle, o] as const] : [])),
+    );
+    const now = new Map(
+      uploaded.openings.flatMap((o) =>
+        o.handle ? [[o.handle, o] as const] : [],
+      ),
+    );
+    for (const handle of new Set([...now.keys(), ...was.keys()])) {
+      const a = was.get(handle);
+      const b = now.get(handle);
+      if (!a || !b || !sameOpening(a, b)) {
+        const o = (b ?? a) as CadOpening;
+        changed.push({ handle: o.handle, blockName: o.blockName });
+      }
+    }
+    // Cửa không có handle: ghép theo vị trí; còn thừa ở bên nào thì là đổi.
+    const unmatched = base.openings.filter((o) => !o.handle);
+    for (const o of uploaded.openings.filter((x) => !x.handle)) {
+      const i = unmatched.findIndex((p) => sameOpening(p, o));
+      if (i >= 0) unmatched.splice(i, 1);
+      else changed.push({ handle: null, blockName: o.blockName });
+    }
+    for (const o of unmatched) {
+      changed.push({ handle: null, blockName: o.blockName });
+    }
+    return { wallsChanged, changedOpenings: changed };
+  }
+
   /** Số bản `MAJOR` đã dùng (quy tắc 7; `MINOR` không tính). `versions` cùng một `version_type`. */
   static countMajor(versions: readonly VersionRevisionInfo[]): number {
     return versions.filter((v) => v.revisionType === 'MAJOR').length;
@@ -411,9 +514,11 @@ export class DesignVersion {
   }
 
   /**
-   * Bản RENDER_3D đầu tiên do hệ thống tạo khi khách duyệt Layout (cha là bản LAYOUT_2D, không thuộc `stage`), Lead chưa
-   * lưu lần nào (vẫn là bản mới nhất, đang chờ khách): khách chưa duyệt / yêu cầu sửa được (comment vẫn viết được); lần
-   * lưu / upload đầu của Lead luôn MINOR (bỏ qua giá trị client gửi). `stage` = các version RENDER_3D của dự án, cũ trước.
+   * Bản RENDER_3D đầu tiên do hệ thống tạo khi khách duyệt Layout (cha là bản LAYOUT_2D, không thuộc `stage`) mà Lead
+   * chưa lưu / upload lần nào (vẫn là bản mới nhất, đang chờ khách): khách chưa duyệt / yêu cầu sửa được (comment vẫn
+   * viết được); lần lưu / upload đầu của Lead luôn MINOR (bỏ qua giá trị client gửi). Bản LAYOUT_2D tạo khi khách mở
+   * lại bản 2D không tính (khách duyệt được ngay, chặn bởi comment lý do còn mở).
+   * `stage` = các version cùng `version_type` của dự án, cũ trước.
    */
   static isAwaitingDesigner(
     version: Pick<
@@ -422,14 +527,34 @@ export class DesignVersion {
     >,
     stage: readonly Pick<DesignVersion, 'id'>[],
   ): boolean {
-    return (
+    const systemCreated =
       version.versionType === 'RENDER_3D' &&
-      stage.at(-1)?.id === version.id &&
       version.parentVersionId !== null &&
-      !stage.some((v) => v.id === version.parentVersionId) &&
+      !stage.some((v) => v.id === version.parentVersionId);
+    return (
+      systemCreated &&
+      stage.at(-1)?.id === version.id &&
       (version.status === 'SUBMITTED' ||
         version.status === 'REVISION_REQUESTED')
     );
+  }
+
+  /**
+   * Các bản của "vòng" hiện tại để đếm lượt Major (quy tắc 7) và xét "bản đầu của giai đoạn". RENDER_3D: từ bản do hệ
+   * thống tạo gần nhất khi khách duyệt Layout (cha không thuộc `stage`) trở đi; khách mở lại bản 2D rồi duyệt lại thì
+   * các bản 3D cũ (đã SUPERSEDED) không còn tính. Giai đoạn khác: cả `stage` (lượt Major 2D tính cả các bản trước lần
+   * mở lại). `stage` cùng `version_type`, cũ trước.
+   */
+  static currentRound<
+    T extends Pick<DesignVersion, 'id' | 'versionType' | 'parentVersionId'>,
+  >(stage: readonly T[]): readonly T[] {
+    if (stage[0]?.versionType !== 'RENDER_3D') return stage;
+    const ids = new Set(stage.map((v) => v.id));
+    for (let i = stage.length - 1; i >= 0; i--) {
+      const parent = stage[i].parentVersionId;
+      if (parent !== null && !ids.has(parent)) return stage.slice(i);
+    }
+    return stage;
   }
 
   /** SUBMITTED → REVISION_REQUESTED; đã ở REVISION_REQUESTED thì giữ nguyên (khách gửi thêm yêu cầu). */
@@ -496,4 +621,27 @@ export class DesignVersion {
     }
     this.status = next;
   }
+}
+
+/**
+ * Hai danh sách khớp nhau từng phần tử (không theo thứ tự): cùng số phần tử, mỗi phần tử của `a` ghép được với một phần
+ * tử chưa dùng của `b`. Thử phần tử cùng vị trí trước (file lưu lại thường giữ thứ tự).
+ */
+function matchAll<T>(
+  a: readonly T[],
+  b: readonly T[],
+  same: (x: T, y: T) => boolean,
+): boolean {
+  if (a.length !== b.length) return false;
+  const used = new Set<number>();
+  return a.every((x, i) => {
+    if (!used.has(i) && same(x, b[i])) {
+      used.add(i);
+      return true;
+    }
+    const j = b.findIndex((y, k) => !used.has(k) && same(x, y));
+    if (j < 0) return false;
+    used.add(j);
+    return true;
+  });
 }

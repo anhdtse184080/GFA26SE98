@@ -4,6 +4,7 @@ import type { AuthUser } from '../../common/auth/auth-user.js';
 import {
   BusinessRuleError,
   ConflictError,
+  NotFoundError,
   RequestValidationError,
 } from '../../common/errors/index.js';
 import {
@@ -12,6 +13,7 @@ import {
   type CadDrawing,
   type CadFiles,
   type CadLayerKind,
+  type CadLayoutChange,
 } from '../../common/ports/cad-files.js';
 import { CLOCK, type Clock } from '../../common/ports/clock.js';
 import {
@@ -57,6 +59,7 @@ import {
   type FloorScene,
   type RevisionType,
 } from './entities/design-version.entity.js';
+import { detectLayoutChanges } from './layout-changes.js';
 
 export const MAX_DXF_BYTES = 20 * 1024 * 1024;
 /** Số file DXF tối đa trong một lần upload (mỗi tầng một file). */
@@ -64,17 +67,7 @@ export const MAX_DXF_FILES = 10;
 export const DXF_CONTENT_TYPE = 'application/dxf';
 export const DEFAULT_WALL_HEIGHT = 2.7;
 const LAYOUT: DesignVersionType = 'LAYOUT_2D';
-const RENDER: DesignVersionType = 'RENDER_3D';
 const DXF_HANDLE_MAX_LENGTH = 16;
-
-/** Một món đặt trong phòng, để so đồ trong phòng giữa hai bản (`changedMemberRooms`). */
-interface PlacedItem {
-  roomId: string | null;
-  blockName: string;
-  x: number;
-  y: number;
-  rotationDeg: number;
-}
 
 /** Layer của block → `design_elements.element_type` (DB_CONTEXT §4.5). */
 const ELEMENT_TYPE_BY_LAYER: Readonly<Record<CadLayerKind, DesignElementType>> =
@@ -83,6 +76,21 @@ const ELEMENT_TYPE_BY_LAYER: Readonly<Record<CadLayerKind, DesignElementType>> =
     LIGHTING: 'LIGHTING',
     WALL_ITEM: 'DECOR',
   };
+
+/** Tối đa số handle cửa trả về trong `details.changedHandles` của `STRUCTURE_CHANGED`. */
+const MAX_CHANGED_HANDLES = 20;
+
+/**
+ * Bước chọn sản phẩm (dự án PRODUCT_SELECTION) chỉ đổi món: không upload DXF (cả Lead lẫn Member theo phòng).
+ * Tường / cửa theo khảo sát; muốn sửa mặt bằng thì khách mở lại một bản 2D.
+ */
+export function layoutLockedInProducts(status: string): BusinessRuleError {
+  return new BusinessRuleError(
+    'LAYOUT_LOCKED_IN_PRODUCTS',
+    'Bước chọn sản phẩm chỉ đổi món; muốn sửa mặt bằng hãy để khách mở lại bản 2D',
+    { status },
+  );
+}
 
 /** Dùng cả ở interceptor upload (multer chặn file quá 20 MB). */
 export function invalidDxfFile(field = 'files'): RequestValidationError {
@@ -119,11 +127,37 @@ export interface UploadedDxfFiles {
   file?: UploadedFileData;
 }
 
-/** Một file đã đọc, kèm tầng đích (tầng mới thì chưa có id). */
-interface FloorDrawing {
+/**
+ * Thay đổi trong file Lead upload bị bỏ qua vì nằm trong phòng đang giao cho Member (món trong phòng đó giữ như bản
+ * trước). `op`, `handle`, `blockName` theo file Lead: ADD = món Lead thêm, MOVE = món Lead dời / đổi, DELETE = món Lead xóa.
+ */
+export interface MemberRoomIgnoredChange {
+  floorId: string;
+  roomId: string;
+  roomName: string;
+  memberId: string;
+  memberName: string;
+  op: 'ADD' | 'MOVE' | 'DELETE';
+  handle: string | null;
+  blockName: string;
+  reason: 'ROOM_ASSIGNED_TO_MEMBER';
+}
+
+/** Kết quả upload: chi tiết version mới + thay đổi bị bỏ qua ở phòng của Member. */
+export type LayoutUploadResult = VersionDetail & {
+  ignoredChanges: MemberRoomIgnoredChange[];
+};
+
+/** File đã đọc của một tầng (chưa tra danh mục). `data` là nội dung sẽ lưu: file gốc, hoặc file tổng đã giữ phòng Member. */
+interface ReadFloorDrawing {
   target: { floor: Floor } | { newFloor: Omit<FloorTarget, 'floorId'> };
   file: UploadedFileData;
+  data: Buffer;
   drawing: CadDrawing;
+}
+
+/** Một file đã đọc, kèm tầng đích (tầng mới thì chưa có id). */
+interface FloorDrawing extends ReadFloorDrawing {
   categories: Map<string, string | null>;
   categoryWarnings: string[];
   key: string;
@@ -131,9 +165,11 @@ interface FloorDrawing {
 
 /**
  * Core 3 – Designer upload DXF mặt bằng theo tầng (DB_CONTEXT v8, §6 quy tắc 6, 7): mỗi file là một tầng
- * (có sẵn, hoặc tạo mới), một lần upload = một version cho cả nhà: `LAYOUT_2D` khi dự án IN_DESIGN, `RENDER_3D` khi
- * dự án PRODUCT_SELECTION (sửa hình học ở giai đoạn Products). Tầng không upload thì chép scene,
- * món và file từ bản trước. Nhận lại món theo khóa `(floor_id, dxf_handle)`. Tách khỏi `DesignsService` (~600 dòng).
+ * (có sẵn, hoặc tạo mới), một lần upload = một version `LAYOUT_2D` cho cả nhà, chỉ khi dự án IN_DESIGN. Tường và cửa
+ * lấy theo khảo sát: bước mặt bằng chỉ sắp xếp / thêm / di chuyển đồ (từ bản thứ hai, tường / cửa khác bản trước →
+ * `STRUCTURE_CHANGED`); bước chọn sản phẩm chỉ đổi món, không upload DXF (`LAYOUT_LOCKED_IN_PRODUCTS`).
+ * Tầng không upload thì chép scene, món và file từ bản trước. Nhận lại món theo khóa `(floor_id, dxf_handle)`.
+ * Tách khỏi `DesignsService` (~600 dòng).
  */
 @Injectable()
 export class DesignUploadsService {
@@ -156,20 +192,24 @@ export class DesignUploadsService {
   ) {}
 
   /**
-   * Designer của dự án upload DXF → version `LAYOUT_2D` (dự án IN_DESIGN) hoặc `RENDER_3D` (dự án PRODUCT_SELECTION)
-   * (`UPLOAD`, SUBMITTED) + món + file `DRAWING_2D` từng tầng. RENDER_3D: món khớp khóa `(floor_id, dxf_handle)` với
-   * bản trước giữ sản phẩm đã chọn (cả `unit_price_snapshot`) nếu vẫn cùng danh mục; món mới = Not chosen;
-   * bản trước → SUPERSEDED, yêu cầu sửa đang mở của bản trước → RESOLVED, `addressedCommentIds` (comment gốc OPEN
-   * đang hiện ở bản trước, kiểm trước khi lưu file và kiểm lại trong transaction) → ADDRESSED,
+   * Designer của dự án (IN_DESIGN) upload DXF → version `LAYOUT_2D` (`UPLOAD`, SUBMITTED) + món + file `DRAWING_2D`
+   * từng tầng; bản trước → SUPERSEDED, yêu cầu sửa đang mở của bản trước → RESOLVED, `addressedCommentIds` (comment
+   * gốc OPEN đang hiện ở bản trước, kiểm trước khi lưu file và kiểm lại trong transaction) → ADDRESSED,
    * tạo tầng mới (một transaction). File lưu lên storage trước transaction; ghi DB lỗi thì xóa các file vừa lưu.
    * Bản LAYOUT_2D đầu tiên cần concept APPROVED (quy tắc 5), concept đó là `parent_version_id`.
+   * Từ bản thứ hai: mỗi tầng upload đã có bản vẽ ở bản trước phải giữ nguyên tường / cửa (so với file của bản trước,
+   * sai số 1 mm), không thì `STRUCTURE_CHANGED` (`details`: `floorId`, `wallsChanged`, `changedHandles` ≤ 20).
+   * Mỗi phòng một người sửa: trên tầng đã có bản vẽ mà có phòng đang giao cho Member, thay đổi đồ của file Lead trong
+   * phòng đó bị bỏ qua (món giữ như bản trước, nháp của Member không đụng) và trả ở `ignoredChanges`; thay đổi ở phòng
+   * của Lead, phòng chưa giao, ngoài phòng vẫn nhận. File lưu cho tầng đó là file Lead đã trả phòng Member về như cũ.
    * @throws ForbiddenError `NOT_PROJECT_DESIGNER`
    * @throws RequestValidationError thiếu file, file không phải DXF, `floors` không khớp số file
    * @throws BadRequestError `INVALID_ADDRESSED_COMMENTS` (id sai, hoặc gửi kèm bản đầu của giai đoạn)
-   * @throws BusinessRuleError `PROJECT_NOT_IN_DESIGN` | `STAGE_ALREADY_APPROVED` | `REVISION_TYPE_REQUIRED`
-   *   | `REVISION_TYPE_NOT_ALLOWED` | `REVISION_LIMIT_REACHED` | `FLOOR_NOT_IN_APARTMENT` | `DUPLICATE_FLOOR`
-   *   | `CONCEPT_NOT_APPROVED` | `PREVIOUS_MILESTONE_UNPAID` (RENDER_3D khi đợt LAYOUT_2D chưa PAID)
-   *   | `MEMBER_ROOMS_CHANGED` (file đổi đồ trong phòng đang giao cho Member)
+   * @throws NotFoundError `DESIGN_FILE_NOT_FOUND` (không đọc được file bản trước của tầng có phòng giao cho Member)
+   * @throws BusinessRuleError `LAYOUT_LOCKED_IN_PRODUCTS` (dự án PRODUCT_SELECTION) | `PROJECT_NOT_IN_DESIGN`
+   *   | `STAGE_ALREADY_APPROVED` | `REVISION_TYPE_REQUIRED` | `REVISION_TYPE_NOT_ALLOWED` | `REVISION_LIMIT_REACHED`
+   *   | `FLOOR_NOT_IN_APARTMENT` | `DUPLICATE_FLOOR` | `CONCEPT_NOT_APPROVED` | `STRUCTURE_CHANGED`
+   *   | `MEMBER_ROOMS_CHANGED` (hiếm: file Lead thiếu block / handle nên không trả được phòng Member về như cũ)
    * @throws ConflictError `DESIGN_VERSION_CONFLICT` | `FLOOR_LEVEL_EXISTS`
    */
   async uploadLayout(
@@ -177,45 +217,47 @@ export class DesignUploadsService {
     actor: AuthUser,
     input: UploadLayoutInput,
     received: UploadedDxfFiles,
-  ): Promise<VersionDetail> {
-    const { project, versionType } = await this.getUploadableProject(
-      projectId,
-      actor,
-    );
-    // Bản RENDER_3D gửi khách duyệt ngay: khách phải trả đợt mặt bằng trước (kiểm trước khi lưu file).
-    if (versionType === RENDER) {
-      await this.contracts.assertStagePaid(project.id, 'LAYOUT_2D');
-    }
+  ): Promise<LayoutUploadResult> {
+    const project = await this.getUploadableProject(projectId, actor);
     const floors = await this.designs.apartmentFloors(project);
-    const pairs = this.pairFilesWithFloors(input.floors, received, floors);
     // kiểm tra sớm để không lưu file vô ích; kiểm lại trong transaction (đã khóa các version của giai đoạn)
-    const currentStage = await this.versions.findByStage(
-      project.id,
-      versionType,
+    const currentStage = await this.versions.findByStage(project.id, LAYOUT);
+    const pairs = this.pairFilesWithFloors(
+      input.floors,
+      received,
+      floors,
+      new Set(
+        (currentStage.at(-1)?.sceneJson?.floors ?? []).map((f) => f.floorId),
+      ),
     );
     await this.designs.assertCanAddRevision(
       project.id,
       currentStage,
       this.designs.revisionTypeFor(currentStage, input.revisionType),
     );
-    if (versionType === LAYOUT && currentStage.length === 0) {
+    if (currentStage.length === 0) {
       await this.approvedConceptOf(project.id);
     }
     await this.comments.assertOpenRootsVisibleAt(
       input.addressedCommentIds,
       currentStage.at(-1) ?? null,
     );
-    const drawings: FloorDrawing[] = [];
-    for (const { target, file, field } of pairs) {
+    const read: ReadFloorDrawing[] = pairs.map(({ target, file, field }) => {
       const drawing = this.cad.readDxf(file.buffer, {
         wallHeight: input.wallHeight ?? DEFAULT_WALL_HEIGHT,
       });
       if (!drawing) throw invalidDxfFile(field);
-      const categories = await this.resolveCategories(drawing.blocks);
+      return { target, file, data: file.buffer, drawing };
+    });
+    const parent = currentStage.at(-1) ?? null;
+    const bases = await this.baseDrawingsOf(parent, read);
+    this.assertStructureUnchanged(parent, read, bases);
+    const kept = await this.keepMemberRooms(project, parent, read, bases);
+    const drawings: FloorDrawing[] = [];
+    for (const r of read) {
+      const categories = await this.resolveCategories(r.drawing.blocks);
       drawings.push({
-        target,
-        file,
-        drawing,
+        ...r,
         categories: categories.byBlockName,
         categoryWarnings: categories.warnings,
         key: `projects/${project.id}/design-versions/${randomUUID()}.dxf`,
@@ -226,18 +268,14 @@ export class DesignUploadsService {
     let created: { id: string; review: StageReview | null };
     try {
       for (const d of drawings) {
-        await this.storage.save(d.key, d.file.buffer, DXF_CONTENT_TYPE);
+        await this.storage.save(d.key, d.data, DXF_CONTENT_TYPE);
         saved.push(d.key);
       }
       created = await this.uow.run(() =>
-        this.createUploadVersion(
-          project,
-          versionType,
-          actor,
-          input,
-          drawings,
-          floors,
-        ),
+        this.createUploadVersion(project, actor, input, drawings, floors, {
+          parentId: parent?.id ?? null,
+          memberRoomsKept: kept.checked,
+        }),
       );
     } catch (error) {
       for (const key of saved) await this.deleteFileQuietly(key);
@@ -248,30 +286,216 @@ export class DesignUploadsService {
       created.review,
       input.title,
     );
-    return this.designs.getVersion(created.id, actor);
+    return {
+      ...(await this.designs.getVersion(created.id, actor)),
+      ignoredChanges: kept.ignored,
+    };
   }
 
   // ---------- Private ----------
 
   /**
-   * Dự án Designer upload được và giai đoạn của version mới: IN_DESIGN → LAYOUT_2D, PRODUCT_SELECTION → RENDER_3D.
-   * @throws ForbiddenError `NOT_PROJECT_DESIGNER` @throws BusinessRuleError `PROJECT_NOT_IN_DESIGN`
+   * Dự án Designer upload được: chỉ IN_DESIGN (bản LAYOUT_2D). PRODUCT_SELECTION chỉ đổi món trên web.
+   * @throws ForbiddenError `NOT_PROJECT_DESIGNER`
+   * @throws BusinessRuleError `LAYOUT_LOCKED_IN_PRODUCTS` | `PROJECT_NOT_IN_DESIGN`
    */
   private async getUploadableProject(
     projectId: string,
     actor: AuthUser,
-  ): Promise<{ project: Project; versionType: DesignVersionType }> {
+  ): Promise<Project> {
     const project = await this.projects.getAccessibleProject(projectId, actor);
     this.designs.assertProjectDesigner(project, actor);
-    if (project.status === 'IN_DESIGN') return { project, versionType: LAYOUT };
+    if (project.status === 'IN_DESIGN') return project;
     if (project.status === 'PRODUCT_SELECTION') {
-      return { project, versionType: RENDER };
+      throw layoutLockedInProducts(project.status);
     }
     throw new BusinessRuleError(
       'PROJECT_NOT_IN_DESIGN',
-      'Dự án không ở giai đoạn thiết kế mặt bằng hoặc chọn sản phẩm',
+      'Dự án không ở giai đoạn thiết kế mặt bằng',
       { status: project.status },
     );
+  }
+
+  /**
+   * File của `parent` (bản LAYOUT_2D trước) cho từng tầng upload đã có bản vẽ ở `parent`, đọc lại bằng `CadFiles`
+   * (khóa = floorId; không đọc được → `null`). Bản đầu (không có `parent`) và tầng mới → không có trong kết quả.
+   */
+  private async baseDrawingsOf(
+    parent: DesignVersion | null,
+    drawings: readonly ReadFloorDrawing[],
+  ): Promise<Map<string, CadDrawing | null>> {
+    const bases = new Map<string, CadDrawing | null>();
+    if (parent?.versionType !== LAYOUT) return bases;
+    const drawn = new Set(
+      (parent.sceneJson?.floors ?? []).map((f) => f.floorId),
+    );
+    const assets = await this.versions.findDrawings(parent.id);
+    for (const d of drawings) {
+      if (!('floor' in d.target) || !drawn.has(d.target.floor.id)) continue;
+      const floorId = d.target.floor.id;
+      const asset = assets.find((a) => a.floorId === floorId);
+      const data = asset ? await this.storage.read(asset.fileKey) : null;
+      bases.set(
+        floorId,
+        data
+          ? this.cad.readDxf(data, { wallHeight: d.drawing.scene.wallHeight })
+          : null,
+      );
+    }
+    return bases;
+  }
+
+  /**
+   * Tường / cửa theo khảo sát: mỗi tầng upload đã có bản vẽ ở `parent` phải giữ nguyên tường và cửa so với file của
+   * tầng đó ở `parent` (`bases`, sai số `STRUCTURE_TOLERANCE_M`). Bản đầu và tầng mới không kiểm; file gốc không đọc
+   * được → bỏ qua (log cảnh báo).
+   * @throws BusinessRuleError `STRUCTURE_CHANGED`
+   */
+  private assertStructureUnchanged(
+    parent: DesignVersion | null,
+    drawings: readonly ReadFloorDrawing[],
+    bases: ReadonlyMap<string, CadDrawing | null>,
+  ): void {
+    for (const d of drawings) {
+      if (!('floor' in d.target) || !bases.has(d.target.floor.id)) continue;
+      const floorId = d.target.floor.id;
+      const base = bases.get(floorId);
+      if (!base) {
+        this.logger.warn(
+          `Không đọc được file DXF tầng ${floorId} của version ${parent?.id}: bỏ qua kiểm tra tường / cửa`,
+        );
+        continue;
+      }
+      const diff = DesignVersion.structureChanges(base.scene, d.drawing.scene);
+      if (diff.wallsChanged || diff.changedOpenings.length) {
+        throw new BusinessRuleError(
+          'STRUCTURE_CHANGED',
+          'Tường và cửa lấy theo khảo sát, không được thay đổi: bước mặt bằng chỉ sắp xếp, thêm, di chuyển đồ',
+          {
+            floorId,
+            wallsChanged: diff.wallsChanged,
+            changedHandles: diff.changedOpenings
+              .flatMap((o) => (o.handle ? [o.handle] : []))
+              .slice(0, MAX_CHANGED_HANDLES),
+          },
+        );
+      }
+    }
+  }
+
+  /**
+   * Mỗi phòng một người sửa: với mỗi tầng upload đã có bản vẽ ở `parent` mà có phòng đang giao cho Member, so file Lead
+   * với file của tầng ở `parent` (`detectLayoutChanges`, như Member upload theo phòng). Thay đổi chạm phòng của Member
+   * (món ở phòng đó bị dời / đổi / xóa, món được thêm hoặc dời vào phòng đó) bị bỏ qua: trả ngược lại trên file Lead
+   * (`applyLayoutChanges`: dời về chỗ cũ, xóa món thêm, thêm lại món bị xóa với handle cũ) để `d.data` / `d.drawing`
+   * thành file tổng, món ở phòng Member giữ như bản trước nên nháp của Member vẫn khớp. Thay đổi ở phòng khác giữ nguyên
+   * (kể cả block mới, chữ, món ngoài phòng). `checked` = có tầng đã kiểm (để kiểm bản trước không đổi trong transaction).
+   * @throws NotFoundError `DESIGN_FILE_NOT_FOUND` (không đọc được file của tầng ở `parent`)
+   * @throws BusinessRuleError `MEMBER_ROOMS_CHANGED` (file Lead thiếu block / handle nên không trả về được)
+   */
+  private async keepMemberRooms(
+    project: Project,
+    parent: DesignVersion | null,
+    drawings: ReadFloorDrawing[],
+    bases: ReadonlyMap<string, CadDrawing | null>,
+  ): Promise<{ ignored: MemberRoomIgnoredChange[]; checked: boolean }> {
+    const ignored: MemberRoomIgnoredChange[] = [];
+    if (!parent || !bases.size) return { ignored, checked: false };
+    const memberRooms = await this.projects.findMemberRoomAssignments(project);
+    if (!memberRooms.size) return { ignored, checked: false };
+    let checked = false;
+    let elements: DesignElement[] | null = null;
+    for (const d of drawings) {
+      if (!('floor' in d.target) || !bases.has(d.target.floor.id)) continue;
+      const floorId = d.target.floor.id;
+      const scene = DesignVersion.sceneOf(parent.sceneJson, floorId);
+      const nameOf = new Map(
+        (scene?.rooms ?? []).flatMap((r) =>
+          r.roomId ? [[r.roomId, r.name] as const] : [],
+        ),
+      );
+      if (![...nameOf.keys()].some((id) => memberRooms.has(id))) continue;
+      checked = true;
+      const base = bases.get(floorId);
+      if (!scene || !base) {
+        throw new NotFoundError(
+          'DESIGN_FILE_NOT_FOUND',
+          'Không đọc được file bản vẽ của tầng ở bản trước nên không giữ được phòng đang giao cho Member',
+          { designVersionId: parent.id, floorId },
+        );
+      }
+      elements ??= await this.versions.findElements(parent.id);
+      const reverts: CadLayoutChange[] = [];
+      const skipped: MemberRoomIgnoredChange[] = [];
+      for (const c of detectLayoutChanges({
+        floorId,
+        sceneJson: parent.sceneJson,
+        wallThickness: scene.wallThickness,
+        base,
+        uploaded: d.drawing,
+        elements: elements.filter((e) => e.floorId === floorId),
+      })) {
+        const nextRoom = c.next?.roomId ?? null;
+        const roomId = [c.oldRoomId, nextRoom].find(
+          (id): id is string => !!id && memberRooms.has(id),
+        );
+        if (!roomId) continue;
+        const member = memberRooms.get(roomId)!;
+        // trả ngược: ADD → xóa món Lead thêm; MOVE → về chỗ / block cũ; DELETE → thêm lại món cũ (giữ handle)
+        const back = c.before ?? c.block;
+        reverts.push({
+          op: c.op === 'ADD' ? 'DELETE' : c.op === 'MOVE' ? 'MOVE' : 'ADD',
+          handle: c.op === 'ADD' ? c.block.handle : back.handle,
+          keepHandle: c.op === 'DELETE',
+          blockName: back.blockName,
+          layer: back.layer,
+          insert: { x: back.insert.x, y: back.insert.y },
+          rotation: back.rotationDeg,
+          scale: { x: back.xScale, y: back.yScale },
+        });
+        skipped.push({
+          floorId,
+          roomId,
+          roomName:
+            nameOf.get(roomId) ??
+            (roomId === nextRoom ? c.next?.name : null) ??
+            '',
+          memberId: member.designerId,
+          memberName: member.designerName,
+          op: c.op,
+          handle: c.block.handle,
+          blockName: c.block.blockName,
+          reason: 'ROOM_ASSIGNED_TO_MEMBER',
+        });
+      }
+      if (!reverts.length) continue;
+      const applied = reverts.some((r) => !r.handle && r.op !== 'ADD')
+        ? null
+        : this.cad.applyLayoutChanges(d.data, reverts);
+      const merged =
+        applied && !applied.skipped.length
+          ? this.cad.readDxf(applied.data, {
+              wallHeight: d.drawing.scene.wallHeight,
+            })
+          : null;
+      if (!applied || !merged) {
+        throw new BusinessRuleError(
+          'MEMBER_ROOMS_CHANGED',
+          'File upload sửa đồ trong phòng đang giao cho Member mà không trả về như cũ được (file thiếu block hoặc handle): gộp nháp của Member trước, hoặc giao phòng lại cho chính mình',
+          {
+            floorId,
+            rooms: [...new Set(skipped.map((s) => s.roomId))].map((id) => ({
+              roomId: id,
+              name: nameOf.get(id) ?? null,
+            })),
+          },
+        );
+      }
+      d.data = applied.data;
+      d.drawing = merged;
+      ignored.push(...skipped);
+    }
+    return { ignored, checked };
   }
 
   /**
@@ -293,15 +517,18 @@ export class DesignUploadsService {
 
   /**
    * Ghép file với tầng đích. Có `floors`: chỉ nhận field `files`, cùng số phần tử, mỗi phần tử là tầng có sẵn
-   * (`floorId`) hoặc tầng mới (`level` + `name`). Không có `floors` (kiểu cũ): đúng 1 file → tầng thấp nhất
-   * (căn chưa có tầng nào thì tạo Tầng 1).
+   * (`floorId`) hoặc tầng mới (`level` + `name`). Tầng mới trùng level với một tầng có sẵn của căn: tầng đó chưa có
+   * bản vẽ ở bản trước (`drawnFloorIds`, vd tầng 2 tạo từ khảo sát) → dùng luôn tầng có sẵn; đã có bản vẽ →
+   * `FLOOR_LEVEL_EXISTS`. Không có `floors` (kiểu cũ): đúng 1 file → tầng thấp nhất (căn chưa có tầng nào thì tạo Tầng 1).
    * @throws RequestValidationError `floors` không khớp số file, thiếu file
    * @throws BusinessRuleError `FLOOR_NOT_IN_APARTMENT` | `DUPLICATE_FLOOR`
+   * @throws ConflictError `FLOOR_LEVEL_EXISTS`
    */
   private pairFilesWithFloors(
     targets: FloorTarget[] | undefined,
     received: UploadedDxfFiles,
     floors: readonly Floor[],
+    drawnFloorIds: ReadonlySet<string>,
   ): {
     target: FloorDrawing['target'];
     file: UploadedFileData;
@@ -379,6 +606,27 @@ export class DesignUploadsService {
           },
         ]);
       }
+      // Căn đã có tầng cùng level (vd tầng 2 từ khảo sát) mà bản trước chưa vẽ: dùng luôn tầng đó thay vì tạo mới.
+      const existing = floors.find((f) => f.level === t.level);
+      if (existing) {
+        if (drawnFloorIds.has(existing.id)) {
+          throw new ConflictError(
+            'FLOOR_LEVEL_EXISTS',
+            'Căn đã có tầng này, chọn tầng có sẵn thay vì tạo mới',
+            { apartmentId: existing.apartmentId, level: t.level },
+          );
+        }
+        if (seenFloors.has(existing.id) || seenLevels.has(existing.level)) {
+          throw this.duplicateFloor(existing.level);
+        }
+        seenFloors.add(existing.id);
+        seenLevels.add(existing.level);
+        return {
+          target: { floor: existing },
+          file: received.files[i],
+          field: 'files',
+        };
+      }
       if (seenLevels.has(t.level)) throw this.duplicateFloor(t.level);
       seenLevels.add(t.level);
       return {
@@ -397,26 +645,37 @@ export class DesignUploadsService {
 
   /**
    * Phần chạy trong transaction của `uploadLayout`: trả id version mới và hạn duyệt vừa ghi cho đợt của giai đoạn
-   * (quy tắc 8; không có đợt / đợt đã phát hành → không ghi).
+   * (quy tắc 8; không có đợt / đợt đã phát hành → không ghi). `basedOn`: bản trước lúc kiểm (trước khi lưu file); bản
+   * trước đã đổi → kiểm lại tường / cửa, hoặc 409 nếu file đã được trả phòng Member về theo bản cũ.
    */
   private async createUploadVersion(
     project: Project,
-    versionType: DesignVersionType,
     actor: AuthUser,
     input: UploadLayoutInput,
     drawings: readonly FloorDrawing[],
     floors: readonly Floor[],
+    basedOn: { parentId: string | null; memberRoomsKept: boolean },
   ): Promise<{ id: string; review: StageReview | null }> {
+    const versionType = LAYOUT;
     const stage = await this.versions.findByStageForUpdate(
       project.id,
       versionType,
     );
-    // Lần upload đầu từ bản RENDER_3D do hệ thống tạo: luôn MINOR (bỏ qua giá trị client gửi).
     const revisionType = this.designs.revisionTypeFor(
       stage,
       input.revisionType,
     );
     await this.designs.assertCanAddRevision(project.id, stage, revisionType);
+    const parent = stage.at(-1) ?? null;
+    if ((parent?.id ?? null) !== basedOn.parentId) {
+      if (basedOn.memberRoomsKept) throw this.versionConflict();
+      // Kiểm lại tường / cửa với bản trước đã khóa (khác bản đã kiểm trước khi lưu file).
+      this.assertStructureUnchanged(
+        parent,
+        drawings,
+        await this.baseDrawingsOf(parent, drawings),
+      );
+    }
     const apartmentId = project.requireApartmentId();
     const created = await this.apartments.createFloors(
       apartmentId,
@@ -439,16 +698,12 @@ export class DesignUploadsService {
       [...floors, ...created].map((f) => [f.id, f.level]),
     );
 
-    const parent = stage.at(-1) ?? null;
     await this.comments.assertOpenRootsVisibleAt(
       input.addressedCommentIds,
       parent,
     );
     // Bản LAYOUT_2D đầu tiên: cha là concept khách đã chọn (chỉ ghi `parent_version_id`, không chép gì từ concept).
-    const concept =
-      !parent && versionType === LAYOUT
-        ? await this.approvedConceptOf(project.id)
-        : null;
+    const concept = !parent ? await this.approvedConceptOf(project.id) : null;
     const uploaded = new Set(drawings.map((d) => floorOf(d).id));
     const plan = DesignVersion.planFloors(
       parent
@@ -499,17 +754,9 @@ export class DesignUploadsService {
           floorId,
           d.categories,
           previous,
-          versionType === RENDER,
+          false, // LAYOUT_2D chưa có sản phẩm đã chọn
           attached.roomIds,
         ),
-      );
-    }
-    if (parent) {
-      await this.assertMemberRoomsUntouched(
-        project,
-        plan.replacedElements,
-        newElements,
-        newScenes,
       );
     }
     const keptFloorIds = new Set(plan.keptFloors.map((f) => f.floorId));
@@ -528,7 +775,7 @@ export class DesignUploadsService {
         fileKey: d.key,
         fileName: d.file.originalname.slice(0, 255) || 'layout.dxf',
         mimeType: DXF_CONTENT_TYPE,
-        sizeBytes: String(d.file.size),
+        sizeBytes: String(d.data.length),
         uploadedById: actor.id,
       })),
     ];
@@ -560,110 +807,13 @@ export class DesignUploadsService {
       elements,
       assets,
     );
-    if (!saved) {
-      throw new ConflictError(
-        'DESIGN_VERSION_CONFLICT',
-        'Có version khác vừa được tạo cùng lúc, vui lòng thử lại',
-      );
-    }
+    if (!saved) throw this.versionConflict();
     if (parent) {
       await this.designs.resolvePendingRevisions(parent.id, saved.id, now);
     }
     await this.comments.markAddressedIn(input.addressedCommentIds, saved);
     if (parent) await this.rooms.carryForward(parent.id, saved);
     return { id: saved.id, review };
-  }
-
-  /**
-   * Mỗi phòng một người sửa (như khi Lead sửa trên web): file Lead upload không được đổi đồ trong phòng đang giao cho
-   * Member, nếu không thì phần Member làm (nháp chưa gộp) bị file của Lead đè mất. Lead gộp nháp của Member trước, rồi
-   * tải file mới về sửa tiếp; hoặc giao phòng lại cho chính mình. Tường, cửa, phòng không giao vẫn sửa bình thường.
-   * @throws BusinessRuleError `MEMBER_ROOMS_CHANGED` (`details.rooms`: id và tên phòng)
-   */
-  private async assertMemberRoomsUntouched(
-    project: Project,
-    before: readonly DesignElement[],
-    after: readonly NewVersionElement[],
-    scenes: readonly FloorScene[],
-  ): Promise<void> {
-    const memberRooms =
-      await this.projects.findRoomIdsAssignedToMembers(project);
-    if (!memberRooms.size) return;
-    const at = (p: { x: number; y: number; rotation_deg: number } | null) => ({
-      x: p?.x ?? 0,
-      y: p?.y ?? 0,
-      rotationDeg: p?.rotation_deg ?? 0,
-    });
-    const roomIds = this.changedMemberRooms(
-      before.map((e) => ({
-        roomId: e.roomId,
-        blockName: e.blockName,
-        ...at(e.position),
-      })),
-      after.map((e) => ({
-        roomId: e.roomId,
-        blockName: e.blockName,
-        ...at(e.position),
-      })),
-      memberRooms,
-    );
-    if (!roomIds.length) return;
-    const nameOf = new Map(
-      scenes.flatMap((s) =>
-        s.scene.rooms.flatMap((r) => (r.roomId ? [[r.roomId, r.name]] : [])),
-      ) as [string, string][],
-    );
-    throw new BusinessRuleError(
-      'MEMBER_ROOMS_CHANGED',
-      'File upload sửa đồ trong phòng đang giao cho Member: gộp nháp của Member trước, hoặc giao phòng lại cho chính mình',
-      {
-        rooms: roomIds.map((id) => ({
-          roomId: id,
-          name: nameOf.get(id) ?? null,
-        })),
-      },
-    );
-  }
-
-  /**
-   * Phòng (trong `memberRooms`) mà đồ trong đó khác giữa bản cha và file Lead vừa upload: thêm, xóa, dời, xoay hoặc đổi
-   * block. So theo nội dung, không theo handle, vì file Lead tự vẽ lại có handle khác hẳn.
-   */
-  private changedMemberRooms(
-    before: readonly PlacedItem[],
-    after: readonly PlacedItem[],
-    memberRooms: ReadonlySet<string>,
-  ): string[] {
-    const count = (items: readonly PlacedItem[]) => {
-      const byRoom = new Map<string, Map<string, number>>();
-      for (const item of items) {
-        if (!item.roomId || !memberRooms.has(item.roomId)) continue;
-        const sigs = byRoom.get(item.roomId) ?? new Map<string, number>();
-        const sig = this.placementSignature(item);
-        sigs.set(sig, (sigs.get(sig) ?? 0) + 1);
-        byRoom.set(item.roomId, sigs);
-      }
-      return byRoom;
-    };
-    const was = count(before);
-    const now = count(after);
-    const same = (a?: Map<string, number>, b?: Map<string, number>) =>
-      (a?.size ?? 0) === (b?.size ?? 0) &&
-      [...(a ?? [])].every(([sig, n]) => b?.get(sig) === n);
-    return [...new Set([...was.keys(), ...now.keys()])].filter(
-      (roomId) => !same(was.get(roomId), now.get(roomId)),
-    );
-  }
-
-  /** Món như nhau khi cùng block, cùng tâm (làm tròn 1 cm) và cùng góc (làm tròn 0,1°). */
-  private placementSignature(item: PlacedItem): string {
-    const r = (v: number, step: number) => Math.round(v / step);
-    return [
-      item.blockName,
-      r(item.x, 0.01),
-      r(item.y, 0.01),
-      r(((item.rotationDeg % 360) + 360) % 360, 0.1),
-    ].join('|');
   }
 
   /**
@@ -775,6 +925,13 @@ export class DesignUploadsService {
         ],
       },
     ]);
+  }
+
+  private versionConflict(): ConflictError {
+    return new ConflictError(
+      'DESIGN_VERSION_CONFLICT',
+      'Có version khác vừa được tạo cùng lúc, vui lòng thử lại',
+    );
   }
 
   private duplicateFloor(level: number): BusinessRuleError {

@@ -36,6 +36,7 @@ import {
   MAX_CONCEPT_IMAGE_BYTES,
   MAX_CONCEPT_IMAGES,
 } from './design-concepts.service.js';
+import { DesignLayoutReopenService } from './design-layout-reopen.service.js';
 import { DesignProductsService } from './design-products.service.js';
 import { DesignRoomUploadsService } from './design-room-uploads.service.js';
 import { DesignRoomsService } from './design-rooms.service.js';
@@ -55,6 +56,7 @@ import {
   ElementModelQueryDto,
   ListDesignVersionsQueryDto,
   ProductOptionsQueryDto,
+  ReopenLayoutDto,
   RoomDraftUploadDto,
   SaveDesignEditDto,
   SaveRoomDraftDto,
@@ -69,6 +71,7 @@ import {
   CommentResponseDto,
   ConceptResponseDto,
   DesignVersionDetailResponseDto,
+  LayoutUploadResponseDto,
   SavedEditResponseDto,
   DesignVersionListResponseDto,
   ProductOptionPageResponseDto,
@@ -151,6 +154,7 @@ export class DesignsController {
     private readonly designRooms: DesignRoomsService,
     private readonly designRoomUploads: DesignRoomUploadsService,
     private readonly designConcepts: DesignConceptsService,
+    private readonly designLayoutReopen: DesignLayoutReopenService,
   ) {}
 
   /**
@@ -158,11 +162,15 @@ export class DesignsController {
    * cùng thứ tự; tầng có sẵn `{floorId}` hoặc tầng mới `{level, name, floorHeightMm}`), hoặc kiểu cũ một field `file`.
    * Một lần upload = một version cho cả nhà; tầng không upload chép từ bản trước. `addressedCommentIds` (JSON: comment
    * gốc OPEN đang hiện ở bản hiện tại) → ADDRESSED; id sai hoặc gửi kèm bản đầu của giai đoạn → 400
-   * INVALID_ADDRESSED_COMMENTS (`details.invalidCommentIds`, kiểm trước khi lưu file). Bản đầu không gửi `revisionType`
-   * (lần đầu Lead upload từ bản chọn sản phẩm do hệ thống tạo: bỏ qua giá trị gửi lên, luôn MINOR); từ bản 2
-   * bắt buộc MINOR | MAJOR; hết lượt Major → 422 REVISION_LIMIT_REACHED. File không phải DXF / `floors` không khớp số
-   * file → 400. Upload ở giai đoạn chọn sản phẩm (RENDER_3D) khi khách chưa trả đợt mặt bằng → 422
-   * PREVIOUS_MILESTONE_UNPAID.
+   * INVALID_ADDRESSED_COMMENTS (`details.invalidCommentIds`, kiểm trước khi lưu file). Bản đầu không gửi `revisionType`;
+   * từ bản 2 bắt buộc MINOR | MAJOR; hết lượt Major → 422 REVISION_LIMIT_REACHED. File không phải DXF / `floors` không
+   * khớp số file → 400. Chỉ upload ở bước mặt bằng (dự án IN_DESIGN, tạo LAYOUT_2D): dự án PRODUCT_SELECTION → 422
+   * LAYOUT_LOCKED_IN_PRODUCTS (bước 3D chỉ đổi món). Tường / cửa theo khảo sát: từ bản 2, tầng đã có bản vẽ mà tường
+   * hoặc cửa khác bản trước (sai số 1 mm) → 422 STRUCTURE_CHANGED (`details`: `floorId`, `wallsChanged`,
+   * `changedHandles` ≤ 20). Phòng đang giao cho Member: thay đổi của file trong phòng đó bị bỏ qua (món giữ như bản
+   * trước, nháp Member không đụng) và trả ở `ignoredChanges` (`floorId`, `roomId`, `roomName`, `memberId`, `memberName`,
+   * `op`, `handle`, `blockName`, `reason` = ROOM_ASSIGNED_TO_MEMBER); phòng khác vẫn nhận. Hiếm: không trả về được (file
+   * thiếu block / handle) → 422 MEMBER_ROOMS_CHANGED.
    */
   @Roles('DESIGNER')
   @Post('projects/:projectId/design-versions')
@@ -178,8 +186,8 @@ export class DesignsController {
     @Body() dto: UploadDesignVersionDto,
     @UploadedFiles() uploaded: UploadedFileFields | undefined,
     @CurrentUser() actor: AuthUser,
-  ): Promise<DesignVersionDetailResponseDto> {
-    return DesignVersionDetailResponseDto.fromDetail(
+  ): Promise<LayoutUploadResponseDto> {
+    return LayoutUploadResponseDto.fromUpload(
       await this.designUploads.uploadLayout(
         projectId,
         actor,
@@ -243,7 +251,7 @@ export class DesignsController {
   }
 
   /**
-   * Khách yêu cầu sửa bản hiện tại. Bản chọn sản phẩm do hệ thống tạo mà Designer chưa lưu lần nào (`awaitingDesigner`)
+   * Khách yêu cầu sửa bản hiện tại. Bản do hệ thống tạo mà Designer chưa lưu / upload lần nào (`awaitingDesigner`)
    * → 422 VERSION_NOT_SUBMITTED_BY_DESIGNER.
    */
   @Roles('CUSTOMER')
@@ -273,6 +281,29 @@ export class DesignsController {
   ): Promise<DesignVersionDetailResponseDto> {
     return DesignVersionDetailResponseDto.fromDetail(
       await this.designProducts.approve(id, actor),
+    );
+  }
+
+  /**
+   * Khách (dự án PRODUCT_SELECTION) chọn một bản mặt bằng LAYOUT_2D bất kỳ (bản cũ SUPERSEDED hoặc chính bản APPROVED)
+   * để quay lại bước 2D, kèm lý do (`reason`, 1–1000 ký tự). Trả bản LAYOUT_2D mới (200): chép từ bản được chọn (MINOR,
+   * không tính lượt Major), SUBMITTED, kèm comment gốc OPEN chứa lý do: khách duyệt ngay → 422 COMMENTS_OPEN, duyệt được
+   * sau khi Lead ADDRESS comment và khách ACCEPT (không cần Lead upload); Lead vẫn upload bản sửa MINOR / MAJOR như
+   * thường. Bản 2D đã duyệt và mọi bản RENDER_3D → SUPERSEDED; dự án → IN_DESIGN; đợt thanh toán mặt bằng giữ nguyên.
+   * Email Lead và Staff phụ trách.
+   * 404 DESIGN_VERSION_NOT_FOUND; 403 NOT_PROJECT_CUSTOMER; 422 INVALID_DESIGN_VERSION (không phải LAYOUT_2D) |
+   * PROJECT_NOT_IN_PRODUCT_SELECTION | INVALID_DESIGN_VERSION_STATUS_TRANSITION (bản 2D đang chờ duyệt).
+   */
+  @Roles('CUSTOMER')
+  @Post('design-versions/:id/layout-reopening')
+  @HttpCode(HttpStatus.OK)
+  async reopenLayout(
+    @Param('id', new ParseUUIDPipe()) id: string,
+    @Body() dto: ReopenLayoutDto,
+    @CurrentUser() actor: AuthUser,
+  ): Promise<DesignVersionDetailResponseDto> {
+    return DesignVersionDetailResponseDto.fromDetail(
+      await this.designLayoutReopen.reopen(id, actor, dto.reason),
     );
   }
 
@@ -455,7 +486,9 @@ export class DesignsController {
    * `floorId` bắt buộc khi version nhiều tầng). Không tạo version: thay đổi đồ (thêm / xóa / dời theo handle) nằm trong
    * phòng được giao vào nháp từng phòng (`layoutChanges`, về DRAFT); phần còn lại ở `ignored` kèm lý do.
    * Không có phòng được giao → 403 ROOM_NOT_ASSIGNED; không phải bản mới nhất → 409 VERSION_NOT_CURRENT;
-   * file không phải DXF → 400.
+   * file không phải DXF → 400. Chỉ ở bước mặt bằng (dự án IN_DESIGN): dự án PRODUCT_SELECTION → 422
+   * LAYOUT_LOCKED_IN_PRODUCTS (bước 3D chỉ đổi mẫu trên web). Tường / cửa đổi (sai số 1 mm) → `ignored`
+   * `STRUCTURE_LEAD_ONLY` (tường, cửa theo khảo sát).
    */
   @Roles('DESIGNER')
   @Post('design-versions/:id/room-drafts/uploads')

@@ -92,7 +92,8 @@ export interface CadDrawing {
 
 /**
  * Một thay đổi vị trí đồ (INSERT ở layer đồ) áp vào file DXF theo handle. `insert` theo đơn vị bản vẽ.
- * ADD: `handle` là handle trong file Member upload (chỉ để đối chiếu), file tổng cấp handle mới.
+ * ADD: `handle` là handle trong file Member upload (chỉ để đối chiếu), file tổng cấp handle mới; `keepHandle` → dùng
+ * lại chính `handle` nếu file chưa có handle đó (trả món Lead lỡ xóa về đúng món cũ), không thì cấp mới.
  */
 export interface CadLayoutChange {
   op: 'ADD' | 'DELETE' | 'MOVE';
@@ -102,6 +103,7 @@ export interface CadLayoutChange {
   rotation: number;
   scale: { x: number; y: number };
   layer: string;
+  keepHandle?: boolean;
 }
 
 export interface AppliedLayout {

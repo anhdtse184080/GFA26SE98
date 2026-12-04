@@ -415,6 +415,16 @@ export class CreateRevisionRequestDto {
   content: string;
 }
 
+/** Khách mở lại một bản mặt bằng 2D (`POST /design-versions/:id/layout-reopening`). */
+export class ReopenLayoutDto {
+  /** Lý do quay lại bước mặt bằng (ghi vào yêu cầu sửa và comment gốc trên bản 2D mới). @example Muốn đổi vị trí giường sang tường kia */
+  @Transform(trim)
+  @IsString()
+  @IsNotEmpty()
+  @MaxLength(1000)
+  reason: string;
+}
+
 export class CreateConceptDto {
   /** @example Japandi ấm, gỗ sồi sáng */
   @Transform(trim)

@@ -5,9 +5,11 @@ import { CatalogModule } from '../catalog/catalog.module.js';
 import { ContractsModule } from '../contracts/contracts.module.js';
 import { ProductsModule } from '../products/products.module.js';
 import { ProjectsModule } from '../projects/projects.module.js';
+import { UsersModule } from '../users/users.module.js';
 import { CommentsRepository } from './comments.repository.js';
 import { DesignCommentsService } from './design-comments.service.js';
 import { DesignConceptsService } from './design-concepts.service.js';
+import { DesignLayoutReopenService } from './design-layout-reopen.service.js';
 import { DesignProductsService } from './design-products.service.js';
 import { DesignRoomUploadsService } from './design-room-uploads.service.js';
 import { DesignRoomsService } from './design-rooms.service.js';
@@ -28,7 +30,8 @@ import { RoomEditDraftsRepository } from './room-edit-drafts.repository.js';
 /**
  * `design_versions`, `design_elements`, `design_assets`, `revision_requests`, `comments`.
  * Phụ thuộc `projects` (quyền xem dự án), `apartments` (tầng của căn nhà), `catalog` + `products`
- * (gán danh mục cho món theo tên block), `contracts` (giới hạn sửa Major theo hợp đồng).
+ * (gán danh mục cho món theo tên block), `contracts` (giới hạn sửa Major theo hợp đồng), `users` (email khi khách mở
+ * lại bản mặt bằng 2D).
  * Duyệt bản RENDER_3D phát event `design.render-approved` (module quotations nghe, cùng transaction).
  */
 @Module({
@@ -47,12 +50,14 @@ import { RoomEditDraftsRepository } from './room-edit-drafts.repository.js';
     CatalogModule,
     ProductsModule,
     ContractsModule,
+    UsersModule,
   ],
   controllers: [DesignsController],
   providers: [
     DesignsService,
     DesignCommentsService,
     DesignConceptsService,
+    DesignLayoutReopenService,
     DesignProductsService,
     DesignUploadsService,
     DesignRoomsService,

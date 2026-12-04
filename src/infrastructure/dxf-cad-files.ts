@@ -824,7 +824,8 @@ const num = (n: number) => {
 
 /**
  * Áp MOVE / DELETE (tìm INSERT trong ENTITIES theo group 5) và ADD (chèn INSERT mới cuối ENTITIES, handle lấy từ
- * `$HANDSEED`, không thấp hơn handle lớn nhất đang có, rồi cập nhật `$HANDSEED`). Chỉ nhận block đã có trong BLOCKS
+ * `$HANDSEED`, không thấp hơn handle lớn nhất đang có, rồi cập nhật `$HANDSEED`; `keepHandle` dùng lại handle cũ nếu
+ * file chưa có). Chỉ nhận block đã có trong BLOCKS
  * nên không chép BLOCK / BLOCK_RECORD. Giữ kiểu xuống dòng của file gốc.
  */
 function applyChanges(
@@ -901,11 +902,13 @@ function applyChanges(
   // Handle mới: max($HANDSEED, handle lớn nhất + 1)
   let seedIndex = -1;
   let maxHandle = 0n;
+  const used = new Set<bigint>();
   pairs.forEach((p, i) => {
     if (p.code === 9 && val(i) === '$HANDSEED' && pairs[i + 1]?.code === 5) {
       seedIndex = i + 1;
     } else if ((p.code === 5 || p.code === 105) && HEX_RE.test(val(i))) {
       const h = BigInt(`0x${val(i)}`);
+      if (i !== seedIndex) used.add(h);
       if (h > maxHandle && i !== seedIndex) maxHandle = h;
     }
   });
@@ -925,8 +928,15 @@ function applyChanges(
       return;
     }
     if (c.op === 'ADD') {
-      const handle = next.toString(16).toUpperCase();
-      next += 1n;
+      const wanted =
+        c.keepHandle && c.handle && HEX_RE.test(c.handle)
+          ? BigInt(`0x${c.handle}`)
+          : null;
+      const reuse = wanted !== null && wanted > 0n && !used.has(wanted);
+      const id = reuse ? wanted : next;
+      used.add(id);
+      if (id >= next) next = id + 1n;
+      const handle = id.toString(16).toUpperCase();
       addedHandles.push({ index, handle });
       added.push(
         pair(0, 'INSERT'),

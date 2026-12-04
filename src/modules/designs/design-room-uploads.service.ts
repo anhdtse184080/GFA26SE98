@@ -30,6 +30,7 @@ import {
   DesignUploadsService,
   DXF_CONTENT_TYPE,
   invalidDxfFile,
+  layoutLockedInProducts,
 } from './design-uploads.service.js';
 import {
   DesignVersionsRepository,
@@ -52,10 +53,8 @@ import {
   RoomEditDraft,
   type RoomDraftStatus,
 } from './entities/room-edit-draft.entity.js';
+import { detectLayoutChanges, LAYOUT_EPSILON } from './layout-changes.js';
 import { RoomEditDraftsRepository } from './room-edit-drafts.repository.js';
-
-/** Sai số so điểm chèn / tỉ lệ / góc giữa hai file (đơn vị bản vẽ, độ). */
-const EPSILON = 1e-6;
 
 export interface RoomDraftUploadResult {
   accepted: AcceptedLayoutChange[];
@@ -137,12 +136,14 @@ export class DesignRoomUploadsService {
   /**
    * Đọc file DXF Member sửa, so với file của version hiện tại theo handle (chỉ INSERT ở layer đồ), nhận thay đổi nằm
    * trong phòng được giao vào nháp từng phòng (thay `layoutChanges`, giữ đổi mẫu, về DRAFT); phần còn lại trả ở
-   * `ignored`. Không nhận được thay đổi nào → không đụng nháp.
+   * `ignored`. Không nhận được thay đổi nào → không đụng nháp. Chỉ dùng ở bước mặt bằng (dự án IN_DESIGN, bản LAYOUT_2D):
+   * bước chọn sản phẩm chỉ đổi món trên web → `LAYOUT_LOCKED_IN_PRODUCTS`. Tường / cửa đổi (so có sai số) → `ignored`
+   * `STRUCTURE_LEAD_ONLY` (tường, cửa theo khảo sát).
    * @throws ForbiddenError `ROOM_NOT_ASSIGNED`
    * @throws RequestValidationError file không phải DXF, thiếu / sai `floorId`
    * @throws NotFoundError `DESIGN_FILE_NOT_FOUND`
    * @throws ConflictError `VERSION_NOT_CURRENT`
-   * @throws BusinessRuleError `PROJECT_CLOSED` | `PROJECT_NOT_IN_PRODUCT_SELECTION` | `DXF_UNITS_MISMATCH`
+   * @throws BusinessRuleError `LAYOUT_LOCKED_IN_PRODUCTS` | `PROJECT_CLOSED` | `PROJECT_NOT_IN_DESIGN` | `DXF_UNITS_MISMATCH`
    */
   async uploadToDrafts(
     versionId: string,
@@ -154,7 +155,11 @@ export class DesignRoomUploadsService {
       versionId,
       actor,
     );
-    // kiểm sớm (bản hiện tại, giai đoạn Products) để không đọc file vô ích; kiểm lại khi ghi nháp
+    // Bước chọn sản phẩm chỉ đổi món (đổi mẫu trên web), không dời / thêm / xóa đồ qua DXF.
+    if (project.status === 'PRODUCT_SELECTION') {
+      throw layoutLockedInProducts(project.status);
+    }
+    // kiểm sớm (bản hiện tại, giai đoạn mặt bằng) để không đọc file vô ích; kiểm lại khi ghi nháp
     await this.uow.run(() => this.rooms.lockDraftableVersion(versionId, actor));
     const access = await this.projects.getProjectAccess(project, actor);
     if (!access.roomIds.length) throw this.roomNotAssigned(null);
@@ -166,7 +171,7 @@ export class DesignRoomUploadsService {
     });
     if (!uploaded) throw invalidDxfFile('file');
     const base = await this.readDrawing(version.id, asset, scene.wallHeight);
-    if (Math.abs(uploaded.scene.unitScale - scene.unitScale) > EPSILON) {
+    if (Math.abs(uploaded.scene.unitScale - scene.unitScale) > LAYOUT_EPSILON) {
       throw new BusinessRuleError(
         'DXF_UNITS_MISMATCH',
         'Đơn vị bản vẽ ($INSUNITS) khác file gốc: tải file của version hiện tại về rồi sửa',
@@ -540,31 +545,13 @@ export class DesignRoomUploadsService {
     }[];
     ignored: IgnoredLayoutChange[];
   } {
-    const { floorId, scene, base, uploaded, elements, assigned } = input;
+    const { floorId, scene, base, uploaded, assigned } = input;
     const nameOf = new Map(
       scene.rooms.flatMap((r) =>
         r.roomId ? [[r.roomId, r.name] as const] : [],
       ),
     );
     const blockNames = new Set(base.blockNames);
-    const baseByHandle = new Map(
-      base.blocks.flatMap((b) => (b.handle ? [[b.handle, b] as const] : [])),
-    );
-    const upByHandle = new Map(
-      uploaded.blocks.flatMap((b) =>
-        b.handle ? [[b.handle, b] as const] : [],
-      ),
-    );
-    const elementOf = new Map(
-      elements.flatMap((e) => (e.dxfHandle ? [[e.dxfHandle, e] as const] : [])),
-    );
-    const roomAt = (b: CadBlock) =>
-      DesignVersion.roomNear(
-        input.sceneJson,
-        floorId,
-        [b.x, b.y],
-        scene.wallThickness,
-      );
     const accepted: {
       roomId: string;
       change: DraftLayoutChange;
@@ -604,50 +591,35 @@ export class DesignRoomUploadsService {
           roomName: nameOf.get(roomId) ?? '',
         },
       });
-    const oldRoomOf = (b: CadBlock) =>
-      (b.handle ? elementOf.get(b.handle)?.roomId : null) ?? null;
 
-    for (const b of uploaded.blocks) {
-      const before = b.handle ? baseByHandle.get(b.handle) : undefined;
-      if (before && !changed(before, b)) continue;
-      if (!blockNames.has(b.blockName)) {
+    for (const { op, block: b, oldRoomId: old, next } of detectLayoutChanges({
+      floorId,
+      sceneJson: input.sceneJson,
+      wallThickness: scene.wallThickness,
+      base,
+      uploaded,
+      elements: input.elements,
+    })) {
+      if (op !== 'DELETE' && !blockNames.has(b.blockName)) {
         ignore(b, 'BLOCK_NOT_IN_BASE', null);
-        continue;
-      }
-      const next = roomAt(b);
-      if (!before) {
-        if (!next.roomId) ignore(b, 'UNKNOWN_ROOM', null);
+      } else if (op === 'ADD') {
+        if (!next?.roomId) ignore(b, 'UNKNOWN_ROOM', null);
         else if (!assigned.has(next.roomId)) {
           ignore(b, 'OUTSIDE_ASSIGNED_ROOMS', next.name);
         } else accept('ADD', b, next.roomId);
-        continue;
-      }
-      const old = oldRoomOf(before);
-      if (!old) ignore(b, 'UNKNOWN_ROOM', null);
+      } else if (!old) ignore(b, 'UNKNOWN_ROOM', null);
       else if (!assigned.has(old)) {
         ignore(b, 'OUTSIDE_ASSIGNED_ROOMS', nameOf.get(old) ?? null);
-      } else if (!next.roomId) ignore(b, 'UNKNOWN_ROOM', null);
+      } else if (op === 'DELETE') accept('DELETE', b, old);
+      else if (!next?.roomId) ignore(b, 'UNKNOWN_ROOM', null);
       else if (!assigned.has(next.roomId)) {
         ignore(b, 'MOVED_OUT_OF_ROOM', next.name);
       } else accept('MOVE', b, next.roomId);
     }
-    for (const b of base.blocks) {
-      if (!b.handle || upByHandle.has(b.handle)) continue;
-      const old = oldRoomOf(b);
-      if (!old) ignore(b, 'UNKNOWN_ROOM', null);
-      else if (!assigned.has(old)) {
-        ignore(b, 'OUTSIDE_ASSIGNED_ROOMS', nameOf.get(old) ?? null);
-      } else accept('DELETE', b, old);
-    }
 
-    // Tường, cửa: phần của Lead. So với file gốc vừa đọc lại (scene_json qua JSONB đổi thứ tự khóa).
-    const one = (s: CadScene): SceneJson => ({
-      floors: [{ floorId, scene: s }],
-    });
-    const diff = DesignVersion.compareScenes(
-      one(base.scene),
-      one(uploaded.scene),
-    );
+    // Tường, cửa: theo khảo sát, không sửa qua nháp. So với file gốc vừa đọc lại (scene_json qua JSONB đổi thứ tự khóa),
+    // có sai số (AutoCAD lưu lại file lệch vài số lẻ).
+    const diff = DesignVersion.structureChanges(base.scene, uploaded.scene);
     if (diff.wallsChanged) {
       ignored.push({
         handle: null,
@@ -656,30 +628,13 @@ export class DesignRoomUploadsService {
         reason: 'STRUCTURE_LEAD_ONLY',
       });
     }
-    if (diff.openingsChanged) {
-      const sig = (o: CadScene['openings'][number]) =>
-        [o.blockName, o.x, o.y, o.rotation, o.width]
-          .map((v) => (typeof v === 'number' ? Math.round(v * 1000) : v))
-          .join('|');
-      const was = new Map(base.scene.openings.map((o) => [o.handle, sig(o)]));
-      const now = new Map(
-        uploaded.scene.openings.map((o) => [o.handle, sig(o)]),
-      );
-      for (const o of [...uploaded.scene.openings, ...base.scene.openings]) {
-        if (was.get(o.handle) === now.get(o.handle)) continue;
-        if (
-          ignored.some(
-            (i) => i.handle === o.handle && i.reason === 'STRUCTURE_LEAD_ONLY',
-          )
-        )
-          continue;
-        ignored.push({
-          handle: o.handle,
-          blockName: o.blockName,
-          roomName: null,
-          reason: 'STRUCTURE_LEAD_ONLY',
-        });
-      }
+    for (const o of diff.changedOpenings) {
+      ignored.push({
+        handle: o.handle,
+        blockName: o.blockName,
+        roomName: null,
+        reason: 'STRUCTURE_LEAD_ONLY',
+      });
     }
     return { accepted, ignored };
   }
@@ -860,18 +815,4 @@ export class DesignRoomUploadsService {
       );
     }
   }
-}
-
-/** Cùng handle nhưng khác điểm chèn, góc xoay, tỉ lệ, block hoặc layer. */
-function changed(a: CadBlock, b: CadBlock): boolean {
-  const differs = (x: number, y: number) => Math.abs(x - y) > EPSILON;
-  return (
-    differs(a.insert.x, b.insert.x) ||
-    differs(a.insert.y, b.insert.y) ||
-    differs(a.rotationDeg, b.rotationDeg) ||
-    differs(a.xScale, b.xScale) ||
-    differs(a.yScale, b.yScale) ||
-    a.blockName !== b.blockName ||
-    a.layer.toUpperCase() !== b.layer.toUpperCase()
-  );
 }
