@@ -10,6 +10,7 @@ import {
 } from '../infrastructure/gcs-file-storage.js';
 import { createMailer } from '../infrastructure/mail/create-mailer.js';
 import { OpenAiChatModel } from '../infrastructure/openai-chat-model.js';
+import { OpenAiImageEditor } from '../infrastructure/openai-image-editor.js';
 import { OpenAiTextEmbedder } from '../infrastructure/openai-text-embedder.js';
 import { PayosPaymentGateway } from '../infrastructure/payos-payment-gateway.js';
 import { PdfLibContractRenderer } from '../infrastructure/pdf/pdf-lib-contract-renderer.js';
@@ -18,6 +19,7 @@ import { SharpImagePreviewRenderer } from '../infrastructure/sharp-image-preview
 import { SystemClock } from '../infrastructure/system-clock.js';
 import { DomainExceptionFilter } from './filters/domain-exception.filter.js';
 import { AI_CHAT_MODEL } from './ports/ai-chat-model.js';
+import { AI_IMAGE_EDITOR } from './ports/ai-image-editor.js';
 import { CAD_FILES } from './ports/cad-files.js';
 import { CLOCK } from './ports/clock.js';
 import { CONTRACT_PDF_RENDERER } from './ports/contract-pdf-renderer.js';
@@ -100,6 +102,26 @@ import { createValidationPipe } from './validation/validation.pipe.js';
       },
     },
     {
+      provide: AI_IMAGE_EDITOR,
+      inject: [ConfigService],
+      // Thiếu OPENAI_API_KEY → "chưa cấu hình", gửi ảnh trong chat AI trả 503.
+      useFactory: (config: ConfigService<EnvironmentVariables, true>) => {
+        const apiKey = config.get('OPENAI_API_KEY', { infer: true });
+        return new OpenAiImageEditor(
+          apiKey
+            ? {
+                apiKey,
+                model: config.get('OPENAI_IMAGE_MODEL', { infer: true }),
+                quality: config.get('OPENAI_IMAGE_QUALITY', { infer: true }),
+                inputFidelity:
+                  config.get('OPENAI_IMAGE_INPUT_FIDELITY', { infer: true }) ??
+                  null,
+              }
+            : null,
+        );
+      },
+    },
+    {
       provide: TEXT_EMBEDDER,
       inject: [ConfigService],
       useFactory: (config: ConfigService<EnvironmentVariables, true>) => {
@@ -128,6 +150,7 @@ import { createValidationPipe } from './validation/validation.pipe.js';
     IMAGE_PREVIEW_RENDERER,
     PAYMENT_GATEWAY,
     AI_CHAT_MODEL,
+    AI_IMAGE_EDITOR,
     TEXT_EMBEDDER,
   ],
 })

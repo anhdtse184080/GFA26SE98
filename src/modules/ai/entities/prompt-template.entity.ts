@@ -23,6 +23,10 @@ export const PROMPT_TEMPLATE_CODES = {
   PRODUCT_KNOWLEDGE_ENRICHMENT: 'PRODUCT_KNOWLEDGE_ENRICHMENT',
   /** Designer: xếp hạng + viết lý do cho các combo sản phẩm hệ thống đã ghép (v22, `ai-knowledge/prompts/*.md`). */
   PRODUCT_COMBO_RECOMMENDATION: 'PRODUCT_COMBO_RECOMMENDATION',
+  /** Customer: vẽ lại ảnh phòng theo phong cách (v23, `ai-knowledge/prompts/*.md`). */
+  ROOM_IMAGE_RESTYLE: 'ROOM_IMAGE_RESTYLE',
+  /** Customer: sửa tiếp ảnh AI đã vẽ theo yêu cầu, giữ phong cách (v23). */
+  ROOM_IMAGE_REFINE: 'ROOM_IMAGE_REFINE',
 } as const;
 
 /**

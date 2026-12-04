@@ -4,6 +4,7 @@ import { Decimal } from 'decimal.js';
 import type { AuthUser } from '../../common/auth/auth-user.js';
 import { ROLE_DISPLAY_NAMES } from '../../common/auth/role-code.js';
 import {
+  BadRequestError,
   BusinessRuleError,
   NotFoundError,
   ServiceUnavailableError,
@@ -34,6 +35,7 @@ import {
 } from '../site-surveys/site-surveys.service.js';
 import { AiConversationsRepository } from './ai-conversations.repository.js';
 import { AiGenerationsRepository } from './ai-generations.repository.js';
+import { AiImagesService, type RestyleRequest } from './ai-images.service.js';
 import { AiKnowledgeService } from './ai-knowledge.service.js';
 import type { AiConversation } from './entities/ai-conversation.entity.js';
 import type {
@@ -66,7 +68,9 @@ export type AiStreamEvent =
   | { event: 'message'; data: AiMessage }
   | {
       event: 'status';
-      data: { kind: 'SEARCHING_STYLES' | 'SEARCHING_PRODUCTS' };
+      data: {
+        kind: 'SEARCHING_STYLES' | 'SEARCHING_PRODUCTS' | 'GENERATING_IMAGE';
+      };
     }
   | { event: 'delta'; data: { text: string } }
   | { event: 'products'; data: { items: AiSuggestedProduct[] } }
@@ -137,6 +141,7 @@ export class AiService {
     private readonly generations: AiGenerationsRepository,
     private readonly templates: PromptTemplatesRepository,
     private readonly knowledge: AiKnowledgeService,
+    private readonly images: AiImagesService,
     private readonly projects: ProjectsService,
     private readonly siteSurveys: SiteSurveysService,
     private readonly uow: UnitOfWork,
@@ -234,24 +239,47 @@ export class AiService {
 
   /**
    * Kiểm tra, giữ lượt AI, ghi tin USER rồi trả luồng sự kiện của câu trả lời. Lỗi ném ra ở đây (trước khi stream)
-   * thành response JSON thường; lỗi trong luồng thành sự kiện `error`.
+   * thành response JSON thường; lỗi trong luồng thành sự kiện `error`. Có ảnh (`file` / `baseImageId`, v23) → vẽ lại
+   * ảnh phòng theo phong cách (`AiImagesService`).
    * @throws NotFoundError `AI_CONVERSATION_NOT_FOUND` | `PROJECT_NOT_FOUND`
+   * @throws BadRequestError `AI_MESSAGE_EMPTY` | `INVALID_AI_IMAGE_REQUEST`
    * @throws BusinessRuleError `PROJECT_CLOSED` | `AI_QUOTA_EXCEEDED`
    * @throws ServiceUnavailableError `AI_PROVIDER_NOT_CONFIGURED` | `AI_PROMPT_NOT_CONFIGURED`
    */
   async startReply(
     id: string,
     actor: AuthUser,
-    content: string,
+    request: RestyleRequest,
     signal: AbortSignal,
   ): Promise<AsyncIterable<AiStreamEvent>> {
-    const question = content.trim();
+    const question = request.content.trim();
     const conversation = await this.getOwnConversationOrThrow(id, actor);
     const project = await this.projects.getAccessibleProject(
       conversation.projectId,
       actor,
     );
     this.assertChatOpen(project);
+    if (request.file || request.baseImageId) {
+      return this.images.startRestyle(
+        actor,
+        project,
+        conversation,
+        request,
+        signal,
+      );
+    }
+    if (request.styleId) {
+      throw new BadRequestError(
+        'INVALID_AI_IMAGE_REQUEST',
+        'styleId chỉ dùng khi gửi ảnh (file hoặc baseImageId)',
+      );
+    }
+    if (!question) {
+      throw new BadRequestError(
+        'AI_MESSAGE_EMPTY',
+        'Nhập câu hỏi hoặc gửi ảnh phòng',
+      );
+    }
     if (!this.model.isConfigured()) {
       throw new ServiceUnavailableError(
         'AI_PROVIDER_NOT_CONFIGURED',
@@ -340,7 +368,7 @@ export class AiService {
         ...ctx.history.map((m): AiChatInputItem => ({
           type: 'message',
           role: m.role === 'USER' ? 'user' : 'assistant',
-          content: m.content,
+          content: historyText(m),
         })),
         { type: 'message', role: 'user', content: ctx.question },
       ];
@@ -766,6 +794,15 @@ function clip(text: string): string {
   return oneLine.length > SURVEY_NOTE_MAX_CHARS
     ? `${oneLine.slice(0, SURVEY_NOTE_MAX_CHARS)}…`
     : oneLine;
+}
+
+/** Nội dung tin gửi lại cho model chat: ảnh (v23) không gửi, chỉ ghi chú là có ảnh. */
+function historyText(message: AiMessage): string {
+  if (!message.attachments?.length || message.role !== 'USER') {
+    return message.content;
+  }
+  const note = '[Khách gửi ảnh phòng để AI vẽ lại theo phong cách]';
+  return message.content ? `${message.content}\n${note}` : note;
 }
 
 function toolError(message: string): ToolCallResult {
