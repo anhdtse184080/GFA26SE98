@@ -524,6 +524,12 @@ const PROMPT_FILES_DIR = fileURLToPath(
   new URL('../../../ai-knowledge/prompts/', import.meta.url),
 );
 
+/** Prompt gửi cho model sửa ảnh (v23), còn lại gửi model chat. */
+const IMAGE_PROMPT_CODES: ReadonlySet<string> = new Set([
+  PROMPT_TEMPLATE_CODES.ROOM_IMAGE_RESTYLE,
+  PROMPT_TEMPLATE_CODES.ROOM_IMAGE_REFINE,
+]);
+
 interface FilePrompt {
   file: string;
   code: string;
@@ -626,7 +632,9 @@ async function syncFilePromptTemplates(
       template: prompt.template,
       variables: prompt.variables,
       modelProvider: 'OPENAI',
-      modelName: 'env:OPENAI_CHAT_MODEL',
+      modelName: IMAGE_PROMPT_CODES.has(prompt.code)
+        ? 'env:OPENAI_IMAGE_MODEL'
+        : 'env:OPENAI_CHAT_MODEL',
       isActive: true,
       updatedBy: adminId,
     });

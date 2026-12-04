@@ -7,11 +7,20 @@ export interface ImagePreviewOptions {
   watermark: string;
 }
 
-/** Ảnh xem trước (thu nhỏ + watermark), dùng cho khách xem hồ sơ bàn giao khi chưa được tải bản gốc. */
+/**
+ * Xử lý ảnh: ảnh xem trước (thu nhỏ + watermark) cho khách xem hồ sơ bàn giao khi chưa được tải bản gốc; chuẩn hóa ảnh
+ * khách gửi cho chat AI (v23).
+ */
 export interface ImagePreviewRenderer {
   /** PNG / JPEG vào → JPEG ra. */
   renderWatermarkedPreview(
     image: Buffer,
     options: ImagePreviewOptions,
   ): Promise<Buffer>;
+
+  /**
+   * PNG / JPEG / WebP vào → JPEG ra: xoay theo EXIF, thu nhỏ cạnh dài ≤ `maxEdge`, **bỏ toàn bộ metadata** (EXIF, vị trí
+   * GPS). Ảnh hỏng → ném lỗi.
+   */
+  normalizeImage(image: Buffer, options: { maxEdge: number }): Promise<Buffer>;
 }

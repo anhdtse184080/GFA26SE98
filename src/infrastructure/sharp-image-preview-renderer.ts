@@ -5,6 +5,7 @@ import type {
 } from '../common/ports/image-preview-renderer.js';
 
 const JPEG_QUALITY = 80;
+const NORMALIZED_JPEG_QUALITY = 88;
 
 function escapeXml(value: string): string {
   return value
@@ -15,7 +16,10 @@ function escapeXml(value: string): string {
     .replaceAll("'", '&apos;');
 }
 
-/** Thu nhỏ bằng sharp, phủ lớp SVG chữ chéo lặp lại (trắng viền tối, bán trong suốt) rồi xuất JPEG. */
+/**
+ * Thu nhỏ bằng sharp, phủ lớp SVG chữ chéo lặp lại (trắng viền tối, bán trong suốt) rồi xuất JPEG; chuẩn hóa ảnh (xoay,
+ * thu nhỏ, bỏ metadata).
+ */
 export class SharpImagePreviewRenderer implements ImagePreviewRenderer {
   async renderWatermarkedPreview(
     image: Buffer,
@@ -38,6 +42,21 @@ export class SharpImagePreviewRenderer implements ImagePreviewRenderer {
     return sharp(resized.data)
       .composite([{ input: overlay, top: 0, left: 0 }])
       .jpeg({ quality: JPEG_QUALITY, mozjpeg: true })
+      .toBuffer();
+  }
+
+  /** sharp mặc định không chép metadata sang ảnh ra (không gọi `withMetadata`). */
+  normalizeImage(image: Buffer, options: { maxEdge: number }): Promise<Buffer> {
+    return sharp(image)
+      .rotate()
+      .resize({
+        width: options.maxEdge,
+        height: options.maxEdge,
+        fit: 'inside',
+        withoutEnlargement: true,
+      })
+      .flatten({ background: '#ffffff' })
+      .jpeg({ quality: NORMALIZED_JPEG_QUALITY, mozjpeg: true })
       .toBuffer();
   }
 

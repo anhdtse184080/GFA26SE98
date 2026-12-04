@@ -9,14 +9,32 @@ import {
   Post,
   Query,
   Res,
+  StreamableFile,
+  UploadedFile,
   UseGuards,
+  UseInterceptors,
 } from '@nestjs/common';
-import { ApiOkResponse, ApiProduces, ApiTags } from '@nestjs/swagger';
+import {
+  ApiBody,
+  ApiConsumes,
+  ApiOkResponse,
+  ApiProduces,
+  ApiTags,
+} from '@nestjs/swagger';
 import { Throttle, ThrottlerGuard } from '@nestjs/throttler';
 import type { Response } from 'express';
 import type { AuthUser } from '../../common/auth/auth-user.js';
 import { CurrentUser, Roles } from '../../common/auth/decorators.js';
 import { PaginationQueryDto } from '../../common/pagination/pagination-query.dto.js';
+import {
+  SingleFileUpload,
+  type UploadedFileData,
+} from '../../common/upload/single-file-upload.js';
+import {
+  AiImagesService,
+  invalidAiImage,
+  MAX_AI_IMAGE_BYTES,
+} from './ai-images.service.js';
 import { AiKnowledgeService } from './ai-knowledge.service.js';
 import { AiRecommendationsService } from './ai-recommendations.service.js';
 import { AiService, type AiStreamEvent } from './ai.service.js';
@@ -42,8 +60,32 @@ import {
   KnowledgeIndexStatusResponseDto,
 } from './dto/ai.response.dto.js';
 
-/** Ping SSE để proxy / trình duyệt không đóng kết nối khi model đang suy nghĩ / đang chạy tool. */
+/** Ping SSE để proxy / trình duyệt không đóng kết nối khi model đang suy nghĩ / đang chạy tool / đang vẽ ảnh. */
 const SSE_KEEP_ALIVE_MS = 15_000;
+
+const SEND_MESSAGE_BODY = {
+  schema: {
+    type: 'object',
+    properties: {
+      content: { type: 'string', maxLength: 2000 },
+      baseImageId: {
+        type: 'string',
+        format: 'uuid',
+        description: 'Customer: id ảnh đã có trong hội thoại để AI sửa tiếp',
+      },
+      styleId: {
+        type: 'string',
+        format: 'uuid',
+        description: 'Customer: phong cách để vẽ lại ảnh',
+      },
+      file: {
+        type: 'string',
+        format: 'binary',
+        description: 'Customer (multipart): ảnh phòng PNG, JPEG, WebP ≤ 20 MB',
+      },
+    },
+  },
+};
 
 /**
  * Trợ lý AI theo dự án (v20): Customer, Designer, Staff, Admin xem được dự án (Supplier → 403).
@@ -55,6 +97,7 @@ const SSE_KEEP_ALIVE_MS = 15_000;
 export class AiController {
   constructor(
     private readonly ai: AiService,
+    private readonly images: AiImagesService,
     private readonly knowledge: AiKnowledgeService,
     private readonly recommendations: AiRecommendationsService,
   ) {}
@@ -119,19 +162,29 @@ export class AiController {
 
   /**
    * Gửi câu hỏi, câu trả lời stream về dạng SSE (200, `text/event-stream`). Sự kiện: `message` (tin USER đã lưu),
-   * `status` (`SEARCHING_STYLES` | `SEARCHING_PRODUCTS`), `delta` (`{ text }`), `products` (`{ items }`), `done`
-   * (`{ message, generationId, usage, quota }`) hoặc `error` (`{ code, message }`). Lỗi trước khi stream là JSON thường:
-   * 404 AI_CONVERSATION_NOT_FOUND, 422 AI_QUOTA_EXCEEDED | PROJECT_CLOSED, 503 AI_PROVIDER_NOT_CONFIGURED, 429.
+   * `status` (`SEARCHING_STYLES` | `SEARCHING_PRODUCTS` | `GENERATING_IMAGE`), `delta` (`{ text }`), `products`
+   * (`{ items }`), `done` (`{ message, generationId, usage, quota }`) hoặc `error` (`{ code, message }`).
+   * v23 (chỉ Customer): multipart `file` (ảnh phòng PNG / JPEG / WebP ≤ 20 MB) + `content?` + `styleId?`, hoặc JSON
+   * `{ content?, baseImageId, styleId? }` → AI vẽ lại ảnh theo phong cách, `done.message.attachments` có ảnh AI (1 lượt).
+   * Lỗi trước khi stream là JSON thường: 400 AI_MESSAGE_EMPTY | INVALID_AI_IMAGE_REQUEST | INVALID_BASE_IMAGE,
+   * 403 AI_IMAGE_EDIT_FORBIDDEN, 404 AI_CONVERSATION_NOT_FOUND, 422 AI_QUOTA_EXCEEDED | PROJECT_CLOSED |
+   * INVALID_AI_IMAGE | AI_STYLE_REQUIRED, 503 AI_PROVIDER_NOT_CONFIGURED | AI_PROMPT_NOT_CONFIGURED, 429.
    * Client ngắt kết nối → hủy lượt gọi OpenAI (vẫn tính lượt).
    */
   @Post('ai-conversations/:id/messages')
   @UseGuards(ThrottlerGuard)
   @Throttle({ default: { limit: 10, ttl: 60_000 } })
+  @UseInterceptors(
+    SingleFileUpload('file', MAX_AI_IMAGE_BYTES, () => invalidAiImage()),
+  )
+  @ApiConsumes('application/json', 'multipart/form-data')
+  @ApiBody(SEND_MESSAGE_BODY)
   @ApiProduces('text/event-stream')
   @ApiOkResponse({ description: 'Luồng SSE' })
   async send(
     @Param('id', new ParseUUIDPipe()) id: string,
     @Body() dto: SendAiMessageDto,
+    @UploadedFile() file: UploadedFileData | undefined,
     @CurrentUser() actor: AuthUser,
     @Res() res: Response,
   ): Promise<void> {
@@ -142,7 +195,12 @@ export class AiController {
     const events = await this.ai.startReply(
       id,
       actor,
-      dto.content,
+      {
+        content: dto.content ?? '',
+        file: file ?? null,
+        baseImageId: dto.baseImageId ?? null,
+        styleId: dto.styleId ?? null,
+      },
       abort.signal,
     );
 
@@ -168,6 +226,23 @@ export class AiController {
       clearInterval(keepAlive);
       res.end();
     }
+  }
+
+  /** Ảnh đính kèm của tin AI (ảnh phòng khách gửi / ảnh AI vẽ lại); chỉ người tạo hội thoại. 404 AI_ATTACHMENT_NOT_FOUND. */
+  @Get('ai-messages/:id/attachments/:attachmentId')
+  async attachment(
+    @Param('id', new ParseUUIDPipe()) id: string,
+    @Param('attachmentId', new ParseUUIDPipe()) attachmentId: string,
+    @CurrentUser() actor: AuthUser,
+    @Res({ passthrough: true }) res: Response,
+  ): Promise<StreamableFile> {
+    const file = await this.images.downloadAttachment(id, attachmentId, actor);
+    res.setHeader('Cache-Control', 'private, no-store');
+    return new StreamableFile(file.data, {
+      type: file.contentType,
+      length: file.data.length,
+      disposition: `inline; filename="${file.fileName}"`,
+    });
   }
 
   // ---------- Gợi ý combo sản phẩm (v22) ----------

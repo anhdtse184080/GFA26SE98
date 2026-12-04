@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { AiComboBuilderService } from '../../../src/modules/ai/ai-combo-builder.service.js';
 import { AiConversationsRepository } from '../../../src/modules/ai/ai-conversations.repository.js';
 import { AiGenerationsRepository } from '../../../src/modules/ai/ai-generations.repository.js';
+import { AiImagesService } from '../../../src/modules/ai/ai-images.service.js';
 import { AiKnowledgeDocumentsService } from '../../../src/modules/ai/ai-knowledge-documents.service.js';
 import { AiKnowledgeService } from '../../../src/modules/ai/ai-knowledge.service.js';
 import { AiRecommendationsRepository } from '../../../src/modules/ai/ai-recommendations.repository.js';
@@ -20,6 +21,8 @@ import { SiteSurveysService } from '../../../src/modules/site-surveys/site-surve
 import {
   build,
   FakeAiChatModel,
+  FakeAiImageEditor,
+  FakeImagePreviewRenderer,
   FakeTextEmbedder,
   fakeConfig,
   mockOf,
@@ -209,11 +212,27 @@ export async function createAiHarness(
   const config = fakeConfig();
 
   const builder = new AiComboBuilderService(knowledge, h.projects, h.products, model);
+  const imageEditor = new FakeAiImageEditor();
+  const imagePreview = new FakeImagePreviewRenderer();
+  const images = new AiImagesService(
+    conversations,
+    generations,
+    templates,
+    h.projects,
+    styles,
+    h.uow,
+    imageEditor,
+    h.storage,
+    imagePreview,
+    h.clock,
+    config,
+  );
   const ai = new AiService(
     conversations,
     generations,
     templates,
     knowledge,
+    images,
     h.projects,
     siteSurveys,
     h.uow,
@@ -255,6 +274,9 @@ export async function createAiHarness(
     messageStore,
     siteSurveys,
     builder,
+    imageEditor,
+    imagePreview,
+    images,
     ai,
     recommender,
     /** Cấu hình kết quả tìm lai (đã xếp RRF) mà repository trả. */

@@ -8,7 +8,10 @@ import type {
 import type { AiQuota } from '../ai.service.js';
 import type { AiConversation } from '../entities/ai-conversation.entity.js';
 import type { AiSuggestedProduct } from '../entities/ai-generation.entity.js';
-import type { AiMessage } from '../entities/ai-message.entity.js';
+import type {
+  AiAttachmentSource,
+  AiMessage,
+} from '../entities/ai-message.entity.js';
 import type {
   AiRecommendationType,
   ComboVariant,
@@ -95,15 +98,33 @@ export class AiSuggestedProductResponseDto {
   }
 }
 
+/** Ảnh trong tin AI (v23). */
+export class AiMessageAttachmentResponseDto {
+  /** Dùng làm `baseImageId` để AI sửa tiếp ảnh này */
+  id: string;
+  /** `/ai-messages/:messageId/attachments/:id` (cần đăng nhập) */
+  url: string;
+  mimeType: string;
+  sizeBytes: number;
+  /** `UPLOAD` = ảnh khách gửi; `AI` = ảnh AI vẽ lại */
+  source: AiAttachmentSource;
+  /** Ảnh AI: phong cách đã dùng */
+  styleId: string | null;
+  /** Ảnh AI: ảnh nền đã sửa */
+  baseAttachmentId: string | null;
+}
+
 export class AiMessageResponseDto {
   id: string;
   conversationId: string;
   /** `USER` | `ASSISTANT` */
   role: string;
-  /** Markdown với tin ASSISTANT */
+  /** Markdown với tin ASSISTANT; tin USER chỉ gửi ảnh thì rỗng */
   content: string;
   /** Tin ASSISTANT: sản phẩm AI đã gợi ý trong câu trả lời */
   products: AiSuggestedProductResponseDto[];
+  /** Ảnh phòng khách gửi (tin USER) / ảnh AI vẽ lại theo phong cách (tin ASSISTANT) */
+  attachments: AiMessageAttachmentResponseDto[];
   createdAt: Date;
 
   static from(m: AiMessage): AiMessageResponseDto {
@@ -115,6 +136,15 @@ export class AiMessageResponseDto {
       products: (m.generation?.output?.structured.products ?? []).map((p) =>
         AiSuggestedProductResponseDto.from(p),
       ),
+      attachments: (m.attachments ?? []).map((a) => ({
+        id: a.id,
+        url: `/ai-messages/${m.id}/attachments/${a.id}`,
+        mimeType: a.mimeType,
+        sizeBytes: a.sizeBytes,
+        source: a.source,
+        styleId: a.styleId,
+        baseAttachmentId: a.baseAttachmentId,
+      })),
       createdAt: m.createdAt,
     };
   }

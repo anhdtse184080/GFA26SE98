@@ -224,6 +224,29 @@ export class EnvironmentVariables {
   @Min(0)
   OPENAI_CHAT_OUTPUT_USD_PER_MTOK: number = 0;
 
+  /** Model sửa ảnh (v23: khách gửi ảnh phòng trong chat AI, AI vẽ lại theo phong cách). `gpt-image-1` đã ngừng. */
+  @IsString()
+  @IsNotEmpty()
+  OPENAI_IMAGE_MODEL: string = 'gpt-image-2';
+
+  /** Chất lượng ảnh sinh ra (càng cao càng chậm / đắt). */
+  @IsIn(['low', 'medium', 'high'])
+  OPENAI_IMAGE_QUALITY: 'low' | 'medium' | 'high' = 'medium';
+
+  /** Mức bám ảnh gốc; chỉ khai báo với model hỗ trợ (vd `gpt-image-1.5`), `gpt-image-2` để trống. */
+  @IsOptional()
+  @IsIn(['low', 'high'])
+  OPENAI_IMAGE_INPUT_FIDELITY?: 'low' | 'high';
+
+  /** Đơn giá model ảnh (USD / 1 triệu token: đầu vào gồm chữ + ảnh, đầu ra là ảnh) để ghi `ai_generations.cost`. */
+  @IsNumber()
+  @Min(0)
+  OPENAI_IMAGE_INPUT_USD_PER_MTOK: number = 0;
+
+  @IsNumber()
+  @Min(0)
+  OPENAI_IMAGE_OUTPUT_USD_PER_MTOK: number = 0;
+
   /** Số tin gần nhất của hội thoại gửi kèm cho model. */
   @IsInt()
   @Min(2)

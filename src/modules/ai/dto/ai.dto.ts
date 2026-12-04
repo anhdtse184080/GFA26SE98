@@ -6,7 +6,6 @@ import {
   IsBoolean,
   IsIn,
   IsInt,
-  IsNotEmpty,
   IsOptional,
   IsString,
   IsUUID,
@@ -38,13 +37,30 @@ export class CreateAiConversationDto {
   title?: string;
 }
 
+/**
+ * JSON `{ content }` (hỏi đáp), multipart `file` + `content?` + `styleId?` (Customer gửi ảnh phòng, v23), hoặc JSON
+ * `{ content?, baseImageId, styleId? }` (Customer sửa tiếp một ảnh đã có trong hội thoại).
+ */
 export class SendAiMessageDto {
-  /** Câu hỏi cho trợ lý AI. @example Phong cách Japandi có hợp căn hộ 2 phòng ngủ 70 m² không? */
+  /**
+   * Câu hỏi cho trợ lý AI; bắt buộc khi không gửi ảnh. Khi gửi ảnh: yêu cầu thêm cho AI (tùy chọn).
+   * @example Phong cách Japandi có hợp căn hộ 2 phòng ngủ 70 m² không?
+   */
+  @IsOptional()
   @Transform(trim)
   @IsString()
-  @IsNotEmpty()
   @MaxLength(MAX_AI_QUESTION_LENGTH)
-  content: string;
+  content?: string;
+
+  /** Id ảnh đã có trong hội thoại (`attachments[].id`) để AI sửa tiếp; không gửi cùng `file` */
+  @IsOptional()
+  @IsUUID()
+  baseImageId?: string;
+
+  /** Phong cách để vẽ lại ảnh; bỏ trống = phong cách của ảnh đang sửa / phong cách ưa thích của dự án */
+  @IsOptional()
+  @IsUUID()
+  styleId?: string;
 }
 
 export class AiMessagesQueryDto {

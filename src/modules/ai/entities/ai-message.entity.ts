@@ -16,10 +16,25 @@ import { AiGeneration } from './ai-generation.entity.js';
 export const AI_MESSAGE_ROLES = ['USER', 'ASSISTANT'] as const;
 export type AiMessageRole = (typeof AI_MESSAGE_ROLES)[number];
 
-/** `ai_messages.attachments`: ảnh / file gửi kèm (chưa dùng ở v20). */
+export const AI_ATTACHMENT_SOURCES = ['UPLOAD', 'AI'] as const;
+export type AiAttachmentSource = (typeof AI_ATTACHMENT_SOURCES)[number];
+
+/**
+ * `ai_messages.attachments` (v23): ảnh phòng khách gửi (`UPLOAD`, tin USER) hoặc ảnh AI vẽ lại theo phong cách (`AI`,
+ * tin ASSISTANT). Tin USER sửa tiếp trên ảnh có sẵn thì tham chiếu ảnh đó (cùng `id`, `url`), không chép file.
+ */
 export interface AiMessageAttachment {
+  /** Id ảnh, dùng ở `GET /ai-messages/:id/attachments/:attachmentId` và `baseImageId`. */
+  id: string;
+  /** Khóa FileStorage (`ai-conversations/<conversationId>/<id>.jpg`), không trả ra API. */
   url: string;
   mimeType: string;
+  sizeBytes: number;
+  source: AiAttachmentSource;
+  /** Ảnh AI: phong cách đã dùng (sửa tiếp thì giữ phong cách này). */
+  styleId: string | null;
+  /** Ảnh AI: ảnh nền đã sửa. */
+  baseAttachmentId: string | null;
 }
 
 /** Tin trong hội thoại AI (DB_CONTEXT §4.7). Log trao đổi: không sửa, không xóa. */

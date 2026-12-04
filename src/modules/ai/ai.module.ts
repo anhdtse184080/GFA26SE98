@@ -10,6 +10,7 @@ import { SiteSurveysModule } from '../site-surveys/site-surveys.module.js';
 import { AiComboBuilderService } from './ai-combo-builder.service.js';
 import { AiConversationsRepository } from './ai-conversations.repository.js';
 import { AiGenerationsRepository } from './ai-generations.repository.js';
+import { AiImagesService } from './ai-images.service.js';
 import { AiKnowledgeDocumentsService } from './ai-knowledge-documents.service.js';
 import { AiKnowledgeService } from './ai-knowledge.service.js';
 import { AiRecommendationsRepository } from './ai-recommendations.repository.js';
@@ -34,6 +35,7 @@ import { PromptTemplatesRepository } from './prompt-templates.repository.js';
  * từ điển thuộc tính `ai-knowledge/attribute-dictionary.md`, LLM làm giàu chunk sản phẩm (`AiKnowledgeDocumentsService`)
  * và gợi ý combo sản phẩm cho Designer (`AiRecommendationsService` + `AiComboBuilderService` dựng phạm vi / ứng viên / xếp hạng, v22: `ai_recommendations`; phụ thuộc thêm `designs`
  * (món của version, quyền xem), `contracts` (phí thiết kế); nghe event `design.recommendations-referenced`).
+ * v23: `AiImagesService`: khách gửi ảnh phòng trong chat AI, AI vẽ lại theo phong cách (`ai_messages.attachments`).
  */
 @Module({
   imports: [
@@ -56,6 +58,7 @@ import { PromptTemplatesRepository } from './prompt-templates.repository.js';
   controllers: [AiController],
   providers: [
     AiService,
+    AiImagesService,
     AiKnowledgeService,
     AiKnowledgeDocumentsService,
     AiRecommendationsService,

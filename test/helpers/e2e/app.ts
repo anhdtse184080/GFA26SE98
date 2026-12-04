@@ -4,6 +4,7 @@ import request from 'supertest';
 import type { DataSource } from 'typeorm';
 import type { RoleCode } from '../../../src/common/auth/role-code.js';
 import { AI_CHAT_MODEL } from '../../../src/common/ports/ai-chat-model.js';
+import { AI_IMAGE_EDITOR } from '../../../src/common/ports/ai-image-editor.js';
 import { CLOCK } from '../../../src/common/ports/clock.js';
 import { CONTRACT_PDF_RENDERER } from '../../../src/common/ports/contract-pdf-renderer.js';
 import { FILE_STORAGE } from '../../../src/common/ports/file-storage.js';
@@ -15,6 +16,7 @@ import { QUOTATION_PDF_RENDERER } from '../../../src/common/ports/quotation-pdf-
 import { TEXT_EMBEDDER } from '../../../src/common/ports/text-embedder.js';
 import {
   FakeAiChatModel,
+  FakeAiImageEditor,
   FakeClock,
   FakeContractPdfRenderer,
   FakeImagePreviewRenderer,
@@ -57,6 +59,7 @@ export interface E2eFakes {
   storage: InMemoryFileStorage;
   payments: FakePaymentGateway;
   ai: FakeAiChatModel;
+  imageEditor: FakeAiImageEditor;
   embedder: FakeTextEmbedder;
   /** Chạy theo giờ hệ thống; dời giờ bằng `clock.set(...)` / `clock.advance(...)`. */
   clock: FakeClock;
@@ -106,6 +109,7 @@ export async function createE2eApp(options: E2eOptions = {}): Promise<E2eContext
     storage: new InMemoryFileStorage(),
     payments: new FakePaymentGateway(),
     ai: new FakeAiChatModel(),
+    imageEditor: new FakeAiImageEditor(),
     embedder: new FakeTextEmbedder(),
     clock: new RunningClock(),
     contractPdf: new FakeContractPdfRenderer(),
@@ -124,6 +128,8 @@ export async function createE2eApp(options: E2eOptions = {}): Promise<E2eContext
     .useValue(fakes.payments)
     .overrideProvider(AI_CHAT_MODEL)
     .useValue(fakes.ai)
+    .overrideProvider(AI_IMAGE_EDITOR)
+    .useValue(fakes.imageEditor)
     .overrideProvider(TEXT_EMBEDDER)
     .useValue(fakes.embedder)
     .overrideProvider(CLOCK)

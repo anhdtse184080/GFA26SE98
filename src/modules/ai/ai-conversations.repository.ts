@@ -62,6 +62,21 @@ export class AiConversationsRepository {
     return this.messageRepo.findOne({ where: { id } });
   }
 
+  /** Tin (cũ nhất) của hội thoại có ảnh đính kèm `attachmentId` (v23: chọn ảnh để sửa tiếp). */
+  findMessageWithAttachment(
+    conversationId: string,
+    attachmentId: string,
+  ): Promise<AiMessage | null> {
+    return this.messageRepo
+      .createQueryBuilder('m')
+      .where('m.conversationId = :conversationId', { conversationId })
+      .andWhere('m.attachments @> :match::jsonb', {
+        match: JSON.stringify([{ id: attachmentId }]),
+      })
+      .orderBy('m.createdAt', 'ASC')
+      .getOne();
+  }
+
   /**
    * Trang tin, mới trước, kèm lượt gọi AI (tin ASSISTANT: thẻ sản phẩm ở `output`). `before`: chỉ lấy tin cũ hơn tin
    * này. Lấy `limit + 1` dòng để biết còn trang sau.

@@ -15,12 +15,14 @@ async function setup() {
 }
 
 const signal = () => new AbortController().signal;
+/** Tin chữ thường (không ảnh) cho `AiService.startReply`. */
+const text = (content: string) => ({ content, file: null, baseImageId: null, styleId: null });
 
 describe('UT_AiChat', () => {
   it('UT_AiChat UTCID01 - người xem được dự án, còn lượt → lưu câu trả lời kèm tư liệu tìm được; dùng 1 lượt', async () => {
     const { h, conversation } = await setup();
 
-    const events = await drain(await h.ai.startReply(conversation.id, h.asCustomer, 'Nên chọn phong cách gì?', signal()));
+    const events = await drain(await h.ai.startReply(conversation.id, h.asCustomer, text('Nên chọn phong cách gì?'), signal()));
 
     const kinds = events.map((e) => e.event);
     expect(kinds.slice(0, 2)).toEqual(['message', 'status']);
@@ -88,7 +90,7 @@ describe('UT_AiChat', () => {
     expect(create).toBeInstanceOf(NotFoundError);
     expect(create.code).toBe('PROJECT_NOT_FOUND');
 
-    const reply = await caught(h.ai.startReply(conversation.id, outsider, 'Xin chào', signal()));
+    const reply = await caught(h.ai.startReply(conversation.id, outsider, text('Xin chào'), signal()));
     expect(reply).toBeInstanceOf(NotFoundError);
     expect(reply.code).toBe('AI_CONVERSATION_NOT_FOUND');
     expect(h.project.aiGenerationUsed).toBe(0);
@@ -98,7 +100,7 @@ describe('UT_AiChat', () => {
     const { h, conversation } = await setup();
     h.project.aiGenerationUsed = h.project.aiGenerationLimit - 1;
 
-    const events = await drain(await h.ai.startReply(conversation.id, h.asCustomer, 'Màu sơn?', signal()));
+    const events = await drain(await h.ai.startReply(conversation.id, h.asCustomer, text('Màu sơn?'), signal()));
 
     const done = events.at(-1)!;
     expect(done.event).toBe('done');
@@ -108,7 +110,7 @@ describe('UT_AiChat', () => {
       limit: h.project.aiGenerationLimit,
     });
     // Lượt tiếp theo bị chặn.
-    const next = await caught(h.ai.startReply(conversation.id, h.asCustomer, 'Nữa?', signal()));
+    const next = await caught(h.ai.startReply(conversation.id, h.asCustomer, text('Nữa?'), signal()));
     expect(next.code).toBe('AI_QUOTA_EXCEEDED');
   });
 
@@ -116,7 +118,7 @@ describe('UT_AiChat', () => {
     const { h, conversation } = await setup();
     h.model.mode = 'error';
 
-    const events = await drain(await h.ai.startReply(conversation.id, h.asCustomer, 'Câu hỏi', signal()));
+    const events = await drain(await h.ai.startReply(conversation.id, h.asCustomer, text('Câu hỏi'), signal()));
 
     expect(events.at(-1)).toEqual({
       event: 'error',
@@ -166,7 +168,7 @@ describe('UT_AiChat', () => {
     ];
     h.model.reply = 'Có mẫu sofa da hợp với bạn.';
 
-    const events = await drain(await h.ai.startReply(conversation.id, h.asLead, 'Tìm sofa da nâu', signal()));
+    const events = await drain(await h.ai.startReply(conversation.id, h.asLead, text('Tìm sofa da nâu'), signal()));
 
     const [query, , filter, limit] = h.chunks.searchProducts.mock.calls.at(-1)!;
     expect(query).toBe('sofa da màu nâu');
@@ -198,7 +200,7 @@ describe('UT_AiChat', () => {
       { callId: 'd', name: 'search_style_guides', argumentsJson: '{"query":"Japandi","materialFamily":"WOOD"}' },
     ];
 
-    const events = await drain(await h.ai.startReply(conversation.id, h.asLead, 'Japandi là gì?', signal()));
+    const events = await drain(await h.ai.startReply(conversation.id, h.asLead, text('Japandi là gì?'), signal()));
 
     expect(events.at(-1)).toMatchObject({ event: 'done' });
     const outputs = (h.model.turns[1].input as { callId: string; output: string }[]).map((o) => [o.callId, JSON.parse(o.output)]);
@@ -216,7 +218,7 @@ describe('UT_AiChat', () => {
 
   it('UT_AiChat UTCID09 - xem lịch sử tin theo trang (before = tin cũ nhất); id tin không thuộc hội thoại → NotFoundError AI_MESSAGE_NOT_FOUND', async () => {
     const { h, conversation } = await setup();
-    await drain(await h.ai.startReply(conversation.id, h.asCustomer, 'Câu 1', signal()));
+    await drain(await h.ai.startReply(conversation.id, h.asCustomer, text('Câu 1'), signal()));
     const [first] = h.messageStore;
     h.conversations.findMessagePage.mockResolvedValue({ items: [...h.messageStore].reverse(), hasMore: false });
     h.conversations.findMessageById.mockImplementation((id: string) => Promise.resolve(h.messageStore.find((m) => m.id === id) ?? null));
