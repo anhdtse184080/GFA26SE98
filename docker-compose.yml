@@ -52,15 +52,15 @@ services:
       JWT_SECRET: ${JWT_SECRET:-dev-only-jwt-secret-change-me-0123456789abcdef}
       JWT_EXPIRES_IN: ${JWT_EXPIRES_IN:-15m}
       REFRESH_TOKEN_EXPIRES_IN: ${REFRESH_TOKEN_EXPIRES_IN:-7d}
-      SEED_ADMIN_EMAIL: ${SEED_ADMIN_EMAIL:-admin@fa26se095.local}
+      SEED_ADMIN_EMAIL: ${SEED_ADMIN_EMAIL:-admin@arcnsync.vn}
       SEED_ADMIN_PASSWORD: ${SEED_ADMIN_PASSWORD:-Admin@12345}
-      SEED_STAFF_EMAIL: ${SEED_STAFF_EMAIL:-staff@fa26se095.local}
+      SEED_STAFF_EMAIL: ${SEED_STAFF_EMAIL:-trang.nguyen@arcnsync.vn}
       SEED_STAFF_PASSWORD: ${SEED_STAFF_PASSWORD:-Demo@12345}
-      SEED_DESIGNER_EMAIL: ${SEED_DESIGNER_EMAIL:-designer@fa26se095.local}
+      SEED_DESIGNER_EMAIL: ${SEED_DESIGNER_EMAIL:-khoa.tran@arcnsync.vn}
       SEED_DESIGNER_PASSWORD: ${SEED_DESIGNER_PASSWORD:-Demo@12345}
-      SEED_SUPPLIER_EMAIL: ${SEED_SUPPLIER_EMAIL:-supplier@fa26se095.local}
+      SEED_SUPPLIER_EMAIL: ${SEED_SUPPLIER_EMAIL:-kinhdoanh@mocviet.vn}
       SEED_SUPPLIER_PASSWORD: ${SEED_SUPPLIER_PASSWORD:-Demo@12345}
-      SEED_CUSTOMER_EMAIL: ${SEED_CUSTOMER_EMAIL:-customer@fa26se095.local}
+      SEED_CUSTOMER_EMAIL: ${SEED_CUSTOMER_EMAIL:-ngochan.vo@gmail.com}
       SEED_CUSTOMER_PASSWORD: ${SEED_CUSTOMER_PASSWORD:-Demo@12345}
       FRONTEND_URL: ${FRONTEND_URL:-http://localhost:5173}
       # `log`: email (OTP, lời mời) chỉ in ra log container, xem bằng `docker compose logs backend-api`.

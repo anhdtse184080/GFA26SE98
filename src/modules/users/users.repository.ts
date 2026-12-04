@@ -1,6 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import { In } from 'typeorm';
-import { ROLE_IDS } from '../../common/auth/role-code.js';
+import { ROLE_IDS, type RoleCode } from '../../common/auth/role-code.js';
 import type {
   PageRequest,
   Paginated,
@@ -306,5 +306,37 @@ export class UsersRepository {
 
   save(user: User): Promise<User> {
     return this.repo.save(user);
+  }
+
+  // ---------- thống kê (dashboard Admin) ----------
+
+  /** Số tài khoản theo role code; role không có tài khoản thì vắng mặt. */
+  async countByRoleCode(): Promise<Partial<Record<RoleCode, number>>> {
+    const rows = await this.repo
+      .createQueryBuilder('u')
+      .innerJoin('u.role', 'r')
+      .select('r.code', 'key')
+      .addSelect('COUNT(*)::int', 'count')
+      .groupBy('r.code')
+      .getRawMany<{ key: RoleCode; count: number }>();
+    return Object.fromEntries(rows.map((r) => [r.key, Number(r.count)]));
+  }
+
+  /** Số tài khoản theo trạng thái; trạng thái không có tài khoản thì vắng mặt. */
+  async countByStatus(): Promise<Partial<Record<UserStatus, number>>> {
+    const rows = await this.repo
+      .createQueryBuilder('u')
+      .select('u.status', 'key')
+      .addSelect('COUNT(*)::int', 'count')
+      .groupBy('u.status')
+      .getRawMany<{ key: UserStatus; count: number }>();
+    return Object.fromEntries(rows.map((r) => [r.key, Number(r.count)]));
+  }
+
+  countCreatedSince(since: Date): Promise<number> {
+    return this.repo
+      .createQueryBuilder('u')
+      .where('u.createdAt >= :since', { since })
+      .getCount();
   }
 }

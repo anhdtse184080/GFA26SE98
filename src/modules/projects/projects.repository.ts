@@ -195,4 +195,40 @@ export class ProjectsRepository {
       Object.assign(new Project(), project, { designer: undefined }),
     );
   }
+
+  // ---------- thống kê (dashboard Admin) ----------
+
+  /** Số dự án theo trạng thái; trạng thái không có dự án thì vắng mặt. */
+  async countByStatus(): Promise<Partial<Record<ProjectStatus, number>>> {
+    const rows = await this.repo
+      .createQueryBuilder('p')
+      .select('p.status', 'key')
+      .addSelect('COUNT(*)::int', 'count')
+      .groupBy('p.status')
+      .getRawMany<{ key: ProjectStatus; count: number }>();
+    return Object.fromEntries(rows.map((r) => [r.key, Number(r.count)]));
+  }
+
+  countCreatedSince(since: Date): Promise<number> {
+    return this.repo
+      .createQueryBuilder('p')
+      .where('p.createdAt >= :since', { since })
+      .getCount();
+  }
+
+  countCompletedSince(since: Date): Promise<number> {
+    return this.repo
+      .createQueryBuilder('p')
+      .where('p.completedAt >= :since', { since })
+      .getCount();
+  }
+
+  /** Cập nhật gần nhất trước, kèm customer và Staff phụ trách. */
+  findRecentlyUpdated(limit: number): Promise<Project[]> {
+    return this.repo.find({
+      relations: { customer: true, staff: true },
+      order: { updatedAt: 'DESC', id: 'ASC' },
+      take: limit,
+    });
+  }
 }

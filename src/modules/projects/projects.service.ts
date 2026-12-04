@@ -614,4 +614,25 @@ export class ProjectsService {
     }
     return `PRJ-${yy}${mm}${dd}-${suffix}`;
   }
+
+  // ---------- thống kê (dashboard Admin) ----------
+
+  /** Số dự án theo trạng thái (trạng thái không có dòng thì vắng mặt), số tạo / hoàn thành từ `since`. */
+  async getProjectStats(since: Date): Promise<{
+    byStatus: Partial<Record<ProjectStatus, number>>;
+    createdSince: number;
+    completedSince: number;
+  }> {
+    const [byStatus, createdSince, completedSince] = await Promise.all([
+      this.projects.countByStatus(),
+      this.projects.countCreatedSince(since),
+      this.projects.countCompletedSince(since),
+    ]);
+    return { byStatus, createdSince, completedSince };
+  }
+
+  /** `limit` dự án cập nhật gần nhất, kèm customer và Staff phụ trách. */
+  listRecentlyUpdated(limit: number): Promise<Project[]> {
+    return this.projects.findRecentlyUpdated(limit);
+  }
 }

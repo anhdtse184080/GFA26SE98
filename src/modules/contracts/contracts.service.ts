@@ -1015,4 +1015,31 @@ export class ContractsService {
       'Không sinh được số hợp đồng duy nhất, vui lòng thử lại',
     );
   }
+
+  // ---------- thống kê (dashboard Admin) ----------
+
+  /**
+   * Hợp đồng ACTIVE (số lượng, tổng `total_design_fee`) và tiền còn phải thu: tổng đợt INVOICED + OVERDUE,
+   * số đợt OVERDUE. Tiền là chuỗi VND 2 chữ số thập phân.
+   */
+  async getReceivableStats(): Promise<{
+    activeContracts: number;
+    activeContractValue: string;
+    outstanding: string;
+    overdueMilestones: number;
+  }> {
+    const [contracts, milestones] = await Promise.all([
+      this.contracts.sumDesignFeeByStatus(),
+      this.contracts.sumMilestoneAmountByStatus(),
+    ]);
+    const outstanding = new Decimal(milestones.INVOICED?.total ?? 0).plus(
+      milestones.OVERDUE?.total ?? 0,
+    );
+    return {
+      activeContracts: contracts.ACTIVE?.count ?? 0,
+      activeContractValue: new Decimal(contracts.ACTIVE?.total ?? 0).toFixed(2),
+      outstanding: outstanding.toFixed(2),
+      overdueMilestones: milestones.OVERDUE?.count ?? 0,
+    };
+  }
 }

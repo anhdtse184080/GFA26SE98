@@ -78,35 +78,35 @@ export class EnvironmentVariables {
 
   /** Tài khoản demo mỗi role do `npm run seed` tạo (ACTIVE, đăng nhập được ngay; bỏ qua khi production). */
   @IsEmail()
-  SEED_STAFF_EMAIL: string = 'staff@fa26se095.local';
+  SEED_STAFF_EMAIL: string = 'trang.nguyen@arcnsync.vn';
 
   @IsString()
   @MinLength(8)
   SEED_STAFF_PASSWORD: string = 'Demo@12345';
 
   @IsEmail()
-  SEED_DESIGNER_EMAIL: string = 'designer@fa26se095.local';
+  SEED_DESIGNER_EMAIL: string = 'khoa.tran@arcnsync.vn';
 
   @IsString()
   @MinLength(8)
   SEED_DESIGNER_PASSWORD: string = 'Demo@12345';
 
   @IsEmail()
-  SEED_DESIGNER2_EMAIL: string = 'designer2@fa26se095.local';
+  SEED_DESIGNER2_EMAIL: string = 'anh.le@arcnsync.vn';
 
   @IsString()
   @MinLength(8)
   SEED_DESIGNER2_PASSWORD: string = 'Demo@12345';
 
   @IsEmail()
-  SEED_SUPPLIER_EMAIL: string = 'supplier@fa26se095.local';
+  SEED_SUPPLIER_EMAIL: string = 'kinhdoanh@mocviet.vn';
 
   @IsString()
   @MinLength(8)
   SEED_SUPPLIER_PASSWORD: string = 'Demo@12345';
 
   @IsEmail()
-  SEED_CUSTOMER_EMAIL: string = 'customer@fa26se095.local';
+  SEED_CUSTOMER_EMAIL: string = 'ngochan.vo@gmail.com';
 
   @IsString()
   @MinLength(8)

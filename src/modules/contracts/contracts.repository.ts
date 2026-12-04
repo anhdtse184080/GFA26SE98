@@ -3,11 +3,18 @@ import { In, LessThan, Not } from 'typeorm';
 import { isUniqueViolation } from '../../database/postgres/unique-violation.js';
 import { TransactionContext } from '../../database/transaction-context.js';
 import { ContractSignature } from './entities/contract-signature.entity.js';
-import { Contract } from './entities/contract.entity.js';
+import { Contract, type ContractStatus } from './entities/contract.entity.js';
 import {
   type MilestoneStageType,
+  type MilestoneStatus,
   PaymentMilestone,
 } from './entities/payment-milestone.entity.js';
+
+/** Số dòng và tổng tiền (chuỗi NUMERIC) của một trạng thái. */
+export interface StatusTotal {
+  count: number;
+  total: string;
+}
 
 export type NewContract = Pick<
   Contract,
@@ -289,6 +296,40 @@ export class ContractsRepository {
     if (milestones.length === 0) return;
     await this.milestoneRepo.insert(
       milestones.map((m) => ({ ...m, contractId })),
+    );
+  }
+
+  // ---------- thống kê (dashboard Admin) ----------
+
+  /** Số hợp đồng và tổng `total_design_fee` theo trạng thái; trạng thái không có hợp đồng thì vắng mặt. */
+  async sumDesignFeeByStatus(): Promise<
+    Partial<Record<ContractStatus, StatusTotal>>
+  > {
+    const rows = await this.repo
+      .createQueryBuilder('c')
+      .select('c.status', 'key')
+      .addSelect('COUNT(*)::int', 'count')
+      .addSelect('SUM(c.totalDesignFee)::text', 'total')
+      .groupBy('c.status')
+      .getRawMany<{ key: ContractStatus; count: number; total: string }>();
+    return Object.fromEntries(
+      rows.map((r) => [r.key, { count: Number(r.count), total: r.total }]),
+    );
+  }
+
+  /** Số đợt và tổng `amount` theo trạng thái; trạng thái không có đợt thì vắng mặt. */
+  async sumMilestoneAmountByStatus(): Promise<
+    Partial<Record<MilestoneStatus, StatusTotal>>
+  > {
+    const rows = await this.milestoneRepo
+      .createQueryBuilder('m')
+      .select('m.status', 'key')
+      .addSelect('COUNT(*)::int', 'count')
+      .addSelect('SUM(m.amount)::text', 'total')
+      .groupBy('m.status')
+      .getRawMany<{ key: MilestoneStatus; count: number; total: string }>();
+    return Object.fromEntries(
+      rows.map((r) => [r.key, { count: Number(r.count), total: r.total }]),
     );
   }
 }

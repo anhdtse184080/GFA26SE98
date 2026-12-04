@@ -9,7 +9,15 @@ import {
   type PaymentGatewayName,
   PaymentTransaction,
   type PaymentTransactionStatus,
+  type PaymentTransactionType,
 } from './entities/payment-transaction.entity.js';
+
+/** Tổng tiền giao dịch SUCCESS của một loại trong một tháng ("YYYY-MM"). */
+export interface MonthlyTypeTotal {
+  month: string;
+  type: PaymentTransactionType;
+  total: string;
+}
 
 /** Lọc lịch sử giao dịch; `customerId` / `staffId` = phạm vi theo dự án của actor. */
 export interface PaymentTransactionFilter {
@@ -140,5 +148,47 @@ export class PaymentsRepository {
         completedAt: transaction.completedAt,
       },
     );
+  }
+
+  // ---------- thống kê (dashboard Admin) ----------
+
+  /** Tổng `amount` giao dịch SUCCESS theo loại (PAYMENT / REFUND); có `since` thì chỉ `completed_at >= since`. */
+  async sumSuccessfulByType(
+    since?: Date,
+  ): Promise<Partial<Record<PaymentTransactionType, string>>> {
+    const qb = this.repo
+      .createQueryBuilder('t')
+      .select('t.type', 'key')
+      .addSelect('SUM(t.amount)::text', 'total')
+      .where('t.status = :status', { status: 'SUCCESS' });
+    if (since) qb.andWhere('t.completedAt >= :since', { since });
+    const rows = await qb
+      .groupBy('t.type')
+      .getRawMany<{ key: PaymentTransactionType; total: string }>();
+    return Object.fromEntries(rows.map((r) => [r.key, r.total]));
+  }
+
+  /**
+   * Tổng `amount` giao dịch SUCCESS theo tháng ("YYYY-MM" của `completed_at` ở múi giờ `timeZone`) và loại,
+   * chỉ giao dịch có `completed_at >= from`. Tháng không có giao dịch thì vắng mặt.
+   */
+  sumSuccessfulByMonthAndType(
+    from: Date,
+    timeZone: string,
+  ): Promise<MonthlyTypeTotal[]> {
+    return this.repo
+      .createQueryBuilder('t')
+      .select(
+        `to_char(t.completedAt AT TIME ZONE :timeZone, 'YYYY-MM')`,
+        'month',
+      )
+      .addSelect('t.type', 'type')
+      .addSelect('SUM(t.amount)::text', 'total')
+      .where('t.status = :status', { status: 'SUCCESS' })
+      .andWhere('t.completedAt >= :from', { from })
+      .setParameter('timeZone', timeZone)
+      .groupBy('1')
+      .addGroupBy('2')
+      .getRawMany<MonthlyTypeTotal>();
   }
 }

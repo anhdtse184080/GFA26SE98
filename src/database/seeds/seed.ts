@@ -71,25 +71,25 @@ interface DemoUser {
 const DEMO_USERS: readonly DemoUser[] = [
   {
     role: 'STAFF',
-    fullName: 'Demo Staff',
+    fullName: 'Nguyễn Thị Thu Trang',
     phone: '0900000001',
     createdByAdmin: true,
   },
   {
     role: 'DESIGNER',
-    fullName: 'Demo Designer',
+    fullName: 'Trần Minh Khoa',
     phone: '0900000002',
     createdByAdmin: true,
   },
   {
     role: 'SUPPLIER',
-    fullName: 'Demo Supplier',
+    fullName: 'Phạm Văn Hùng',
     phone: '0900000003',
     createdByAdmin: true,
   },
   {
     role: 'CUSTOMER',
-    fullName: 'Demo Customer',
+    fullName: 'Võ Thị Ngọc Hân',
     phone: '0900000004',
     createdByAdmin: false,
   },
@@ -97,7 +97,7 @@ const DEMO_USERS: readonly DemoUser[] = [
 
 const SECOND_DESIGNER: DemoUser & { employeeCode: string } = {
   role: 'DESIGNER',
-  fullName: 'Demo Designer 2',
+  fullName: 'Lê Hoàng Anh',
   phone: '0900000005',
   createdByAdmin: true,
   employeeCode: 'DS0002',
@@ -169,7 +169,7 @@ export async function seedDatabase(
         roleId: ROLE_IDS.ADMIN,
         email,
         passwordHash,
-        fullName: 'System Administrator',
+        fullName: 'Quản trị hệ thống',
         phone: null,
         createdById: null,
       })) !== null;
@@ -255,16 +255,16 @@ async function insertProfile(
       title: 'KTS',
       specialization: 'Thiết kế nội thất căn hộ chung cư',
       yearsOfExperience: 3,
-      bio: 'Tài khoản designer demo',
+      bio: 'Kiến trúc sư nội thất, 5 năm kinh nghiệm thiết kế căn hộ và nhà phố',
       isAvailable: true,
     });
   } else if (role === 'SUPPLIER') {
     await manager.getRepository(SupplierProfile).insert({
       userId,
-      companyName: 'Công ty Nội thất Demo',
+      companyName: 'Công ty TNHH Nội thất Mộc Việt',
       taxCode: '0100000001',
       businessAddress: '1 Nguyễn Huệ, Quận 1, TP. Hồ Chí Minh',
-      contactName: 'Demo Supplier',
+      contactName: 'Phạm Văn Hùng',
       contactPhone: '0900000003',
       website: null,
       partnershipStatus: 'ACTIVE',

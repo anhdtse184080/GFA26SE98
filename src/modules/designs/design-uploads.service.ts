@@ -67,6 +67,15 @@ const LAYOUT: DesignVersionType = 'LAYOUT_2D';
 const RENDER: DesignVersionType = 'RENDER_3D';
 const DXF_HANDLE_MAX_LENGTH = 16;
 
+/** Một món đặt trong phòng, để so đồ trong phòng giữa hai bản (`changedMemberRooms`). */
+interface PlacedItem {
+  roomId: string | null;
+  blockName: string;
+  x: number;
+  y: number;
+  rotationDeg: number;
+}
+
 /** Layer của block → `design_elements.element_type` (DB_CONTEXT §4.5). */
 const ELEMENT_TYPE_BY_LAYER: Readonly<Record<CadLayerKind, DesignElementType>> =
   {
@@ -160,6 +169,7 @@ export class DesignUploadsService {
    * @throws BusinessRuleError `PROJECT_NOT_IN_DESIGN` | `STAGE_ALREADY_APPROVED` | `REVISION_TYPE_REQUIRED`
    *   | `REVISION_TYPE_NOT_ALLOWED` | `REVISION_LIMIT_REACHED` | `FLOOR_NOT_IN_APARTMENT` | `DUPLICATE_FLOOR`
    *   | `CONCEPT_NOT_APPROVED` | `PREVIOUS_MILESTONE_UNPAID` (RENDER_3D khi đợt LAYOUT_2D chưa PAID)
+   *   | `MEMBER_ROOMS_CHANGED` (file đổi đồ trong phòng đang giao cho Member)
    * @throws ConflictError `DESIGN_VERSION_CONFLICT` | `FLOOR_LEVEL_EXISTS`
    */
   async uploadLayout(
@@ -494,6 +504,14 @@ export class DesignUploadsService {
         ),
       );
     }
+    if (parent) {
+      await this.assertMemberRoomsUntouched(
+        project,
+        plan.replacedElements,
+        newElements,
+        newScenes,
+      );
+    }
     const keptFloorIds = new Set(plan.keptFloors.map((f) => f.floorId));
     const elements: NewVersionElement[] = [
       ...plan.keptElements.map((e) => copyElement(e)),
@@ -554,6 +572,98 @@ export class DesignUploadsService {
     await this.comments.markAddressedIn(input.addressedCommentIds, saved);
     if (parent) await this.rooms.carryForward(parent.id, saved);
     return { id: saved.id, review };
+  }
+
+  /**
+   * Mỗi phòng một người sửa (như khi Lead sửa trên web): file Lead upload không được đổi đồ trong phòng đang giao cho
+   * Member, nếu không thì phần Member làm (nháp chưa gộp) bị file của Lead đè mất. Lead gộp nháp của Member trước, rồi
+   * tải file mới về sửa tiếp; hoặc giao phòng lại cho chính mình. Tường, cửa, phòng không giao vẫn sửa bình thường.
+   * @throws BusinessRuleError `MEMBER_ROOMS_CHANGED` (`details.rooms`: id và tên phòng)
+   */
+  private async assertMemberRoomsUntouched(
+    project: Project,
+    before: readonly DesignElement[],
+    after: readonly NewVersionElement[],
+    scenes: readonly FloorScene[],
+  ): Promise<void> {
+    const memberRooms =
+      await this.projects.findRoomIdsAssignedToMembers(project);
+    if (!memberRooms.size) return;
+    const at = (p: { x: number; y: number; rotation_deg: number } | null) => ({
+      x: p?.x ?? 0,
+      y: p?.y ?? 0,
+      rotationDeg: p?.rotation_deg ?? 0,
+    });
+    const roomIds = this.changedMemberRooms(
+      before.map((e) => ({
+        roomId: e.roomId,
+        blockName: e.blockName,
+        ...at(e.position),
+      })),
+      after.map((e) => ({
+        roomId: e.roomId,
+        blockName: e.blockName,
+        ...at(e.position),
+      })),
+      memberRooms,
+    );
+    if (!roomIds.length) return;
+    const nameOf = new Map(
+      scenes.flatMap((s) =>
+        s.scene.rooms.flatMap((r) => (r.roomId ? [[r.roomId, r.name]] : [])),
+      ) as [string, string][],
+    );
+    throw new BusinessRuleError(
+      'MEMBER_ROOMS_CHANGED',
+      'File upload sửa đồ trong phòng đang giao cho Member: gộp nháp của Member trước, hoặc giao phòng lại cho chính mình',
+      {
+        rooms: roomIds.map((id) => ({
+          roomId: id,
+          name: nameOf.get(id) ?? null,
+        })),
+      },
+    );
+  }
+
+  /**
+   * Phòng (trong `memberRooms`) mà đồ trong đó khác giữa bản cha và file Lead vừa upload: thêm, xóa, dời, xoay hoặc đổi
+   * block. So theo nội dung, không theo handle, vì file Lead tự vẽ lại có handle khác hẳn.
+   */
+  private changedMemberRooms(
+    before: readonly PlacedItem[],
+    after: readonly PlacedItem[],
+    memberRooms: ReadonlySet<string>,
+  ): string[] {
+    const count = (items: readonly PlacedItem[]) => {
+      const byRoom = new Map<string, Map<string, number>>();
+      for (const item of items) {
+        if (!item.roomId || !memberRooms.has(item.roomId)) continue;
+        const sigs = byRoom.get(item.roomId) ?? new Map<string, number>();
+        const sig = this.placementSignature(item);
+        sigs.set(sig, (sigs.get(sig) ?? 0) + 1);
+        byRoom.set(item.roomId, sigs);
+      }
+      return byRoom;
+    };
+    const was = count(before);
+    const now = count(after);
+    const same = (a?: Map<string, number>, b?: Map<string, number>) =>
+      (a?.size ?? 0) === (b?.size ?? 0) &&
+      [...(a ?? [])].every(([sig, n]) => b?.get(sig) === n);
+    return [...new Set([...was.keys(), ...now.keys()])].filter(
+      (roomId) => !same(was.get(roomId), now.get(roomId)),
+    );
+  }
+
+  /** Món như nhau khi cùng block, cùng tâm (làm tròn 1 cm) và cùng góc (làm tròn 0,1°). */
+  private placementSignature(item: PlacedItem): string {
+    const r = (v: number, step: number) => Math.round(v / step);
+    return [
+      item.blockName,
+      r(item.x, 0.01),
+      r(item.y, 0.01),
+      r(((item.rotationDeg % 360) + 360) % 360, 0.1),
+    ].join('|');
   }
 
   /**

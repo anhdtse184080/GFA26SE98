@@ -1,0 +1,2 @@
+# DXF test fixtures: text CAD files with one value per line; hide them from diffs / PR stats
+*.dxf -diff linguist-generated=true
