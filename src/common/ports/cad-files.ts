@@ -43,7 +43,16 @@ export interface CadRoom {
   roomId?: string | null;
 }
 
-/** Phần bản vẽ không phải vật thể: lưu vào `design_versions.scene_json`. */
+/** Lan can (layer RAILING): polyline / LINE, mét; `closed` = polyline kín. */
+export interface CadRailing {
+  points: PlanPoint[];
+  closed: boolean;
+}
+
+/**
+ * Phần bản vẽ không phải vật thể: lưu vào `design_versions.scene_json`.
+ * `railings` / `railingHeight` / `slabs` / `stairs` chỉ có khi file có layer tương ứng (version cũ không có).
+ */
 export interface CadScene {
   /** Mét trên một đơn vị bản vẽ (theo `$INSUNITS`). */
   unitScale: number;
@@ -56,6 +65,14 @@ export interface CadScene {
   wallSegments: [PlanPoint, PlanPoint][];
   openings: CadOpening[];
   rooms: CadRoom[];
+  /** Lan can ban công / cầu thang (layer RAILING); khi tìm phòng là vật chắn như tường, so cấu trúc như tường. */
+  railings?: CadRailing[];
+  /** Chiều cao lan can, mét (có khi có `railings`). */
+  railingHeight?: number;
+  /** Mặt sàn (polyline kín ở layer SLAB), mét: ô ngoài mọi sàn không thành ban công. */
+  slabs?: PlanPoint[][];
+  /** Viền ngoài cầu thang (polyline kín ở layer STAIR), mét; không chắn khi tìm phòng. */
+  stairs?: PlanPoint[][];
   warnings: string[];
 }
 

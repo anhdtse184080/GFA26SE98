@@ -7,6 +7,7 @@ import type {
   CadLayoutChange,
   CadLayerKind,
   CadOpening,
+  CadRailing,
   CadRoom,
   CadWall,
   PlanPoint,
@@ -22,6 +23,8 @@ const DxfParser =
  * - tường (WALL, A-WALL, TUONG…): polyline kín là viền tường (vòng nằm trong vòng khác là lỗ), polyline hở / LINE là đường tim
  * - nội thất (FURNITURE, NOI THAT…), đèn (LIGHTING, DEN…), đồ treo tường (WALL-ITEM, DO TREO…): block INSERT
  * - cửa (DOOR, CUA), cửa sổ (WINDOW, CUASO): block INSERT, gắn vào tường gần nhất
+ * - lan can (RAILING, LAN CAN, PARAPET…): polyline / LINE, chắn như tường mỏng khi tìm phòng (ban công thành phòng)
+ * - sàn (SLAB, SAN NEN…), cầu thang (STAIR, CAU THANG…): polyline kín, chỉ để hiển thị (sàn giới hạn vùng ban công)
  * Ghi: `applyLayoutChanges` sửa trực tiếp văn bản DXF theo handle (dxf-parser không có writer).
  * Chưa làm: snap đồ treo tường vào mặt tường, nhận version gốc của file.
  */
@@ -121,8 +124,16 @@ const FURNITURE_RE = /FURN|NOI.?THAT|NỘI.?THẤT|FF.?E|EQUIP|DECOR|INTERIOR/i;
 // "CUASO" (cửa sổ) cũng chứa "CUA" (cửa) nên thử cửa sổ trước
 const WINDOW_RE = /WINDOW|WIN|CUASO|CỬA.?SỔ/i;
 const DOOR_RE = /DOOR|CUA|CỬA/i;
+// Lan can / sàn / cầu thang: thử trước tường và NOT_FURNITURE_RE ("SAN" đứng riêng, tránh khớp nhầm "SANITARY").
+const RAILING_RE = /RAIL|LAN.?CAN|BALUSTR|PARAPET/i;
+const SLAB_RE = /^SLAB|^SAN$|SAN.?NEN|FLOOR.?PLATE/i;
+const STAIR_RE = /STAIR|CAU.?THANG/i;
 const NOT_FURNITURE_RE =
-  /DOOR|WIN|CUA|CỬA|DIM|TEXT|ANNO|TITLE|GRID|AXIS|HATCH|WALL|TUONG|TƯỜNG|LIGHT|LAMP|LTG|ĐÈN/i;
+  /DOOR|WIN|CUA|CỬA|DIM|TEXT|ANNO|TITLE|GRID|AXIS|HATCH|WALL|TUONG|TƯỜNG|LIGHT|LAMP|LTG|ĐÈN|RAIL|LAN.?CAN|BALUSTR|PARAPET|^SLAB|^SAN$|SAN.?NEN|FLOOR.?PLATE|STAIR|CAU.?THANG/i;
+/** Mét. */
+const RAILING_HEIGHT = 1.1;
+/** Bề dày lan can khi tìm phòng, mét (mỏng hơn tường). */
+const RAILING_THICKNESS = 0.05;
 
 function toDrawing(dxf: ParsedDxf, wallHeight: number): CadDrawing {
   const unitCode = dxf.header?.$INSUNITS;
@@ -135,9 +146,37 @@ function toDrawing(dxf: ParsedDxf, wallHeight: number): CadDrawing {
   const layerOf = (e: DxfEntity) => (e.layer ?? '').toUpperCase();
   const allLayers = [...new Set(entities.map(layerOf))];
 
+  // ----- Lan can, sàn, cầu thang (không là tường / đồ) -----
+  const railingLayers = allLayers.filter((n) => RAILING_RE.test(n));
+  const slabLayers = allLayers.filter(
+    (n) => !RAILING_RE.test(n) && SLAB_RE.test(n),
+  );
+  const stairLayers = allLayers.filter(
+    (n) => !RAILING_RE.test(n) && !SLAB_RE.test(n) && STAIR_RE.test(n),
+  );
+  const onLayers = (layers: readonly string[]) =>
+    entities.filter((x) => x.vertices && layers.includes(layerOf(x)));
+  const scaled = (e: DxfEntity) =>
+    entityPoints(e).map(([x, y]): PlanPoint => [x * k, y * k]);
+  const isClosed = (e: DxfEntity, pts: readonly PlanPoint[]) =>
+    (e.shape === true || e.closed === true) && pts.length >= 3;
+  const railings: CadRailing[] = onLayers(railingLayers).flatMap((e) => {
+    const points = scaled(e);
+    return points.length >= 2 ? [{ points, closed: isClosed(e, points) }] : [];
+  });
+  const closedLoops = (layers: readonly string[]) =>
+    onLayers(layers).flatMap((e) => {
+      const pts = scaled(e);
+      return isClosed(e, pts) ? [pts] : [];
+    });
+  const slabs = closedLoops(slabLayers);
+  // chỉ viền ngoài: bỏ vòng nằm trong vòng khác (bậc, chiếu nghỉ vẽ kín bên trong)
+  const stairs = outermostLoops(closedLoops(stairLayers));
+
   // ----- Tường -----
+  const structural = new Set([...railingLayers, ...slabLayers, ...stairLayers]);
   const wallLayers = allLayers.filter(
-    (n) => WALL_RE.test(n) && !WALL_ITEM_RE.test(n),
+    (n) => WALL_RE.test(n) && !WALL_ITEM_RE.test(n) && !structural.has(n),
   );
   if (!wallLayers.length) warnings.push('Không nhận ra layer tường.');
   const loops: PlanPoint[][] = [];
@@ -292,7 +331,10 @@ function toDrawing(dxf: ParsedDxf, wallHeight: number): CadDrawing {
     return at && name ? [{ name, at: [at.x * k, at.y * k] }] : [];
   });
 
-  const rooms = detectRooms(walls, segments, openings, t, blocks, labels);
+  const rooms = detectRooms(walls, segments, openings, t, blocks, labels, {
+    railings,
+    slabs,
+  });
   return {
     scene: {
       unitScale: k,
@@ -302,6 +344,10 @@ function toDrawing(dxf: ParsedDxf, wallHeight: number): CadDrawing {
       wallSegments: segments,
       openings,
       rooms,
+      // chỉ thêm khi có: file không có các layer này cho scene y như cũ
+      ...(railings.length ? { railings, railingHeight: RAILING_HEIGHT } : {}),
+      ...(slabs.length ? { slabs } : {}),
+      ...(stairs.length ? { stairs } : {}),
       warnings,
     },
     blocks,
@@ -439,6 +485,31 @@ function distToWall(p: PlanPoint, wall: CadWall): number {
  * vòng khác khi tâm nằm trong và không đỉnh nào nằm ngoài (nằm trên cạnh vẫn tính).
  */
 function nestLoops(loops: PlanPoint[][]): CadWall[] {
+  const containers = containersOf(loops);
+  const depth = containers.map((c) => c.length);
+  const parent = containers.map((c) =>
+    c.length ? c.reduce((a, b) => (depth[b] > depth[a] ? b : a)) : -1,
+  );
+  const walls: CadWall[] = [];
+  loops.forEach((loop, i) => {
+    if (depth[i] % 2 === 0) {
+      walls.push({
+        outer: loop,
+        holes: loops.filter((_, j) => parent[j] === i && depth[j] % 2 === 1),
+      });
+    }
+  });
+  return walls;
+}
+
+/** Các vòng không nằm trong vòng nào khác (cùng quy tắc "nằm trong" của `nestLoops`). */
+function outermostLoops(loops: PlanPoint[][]): PlanPoint[][] {
+  const containers = containersOf(loops);
+  return loops.filter((_, i) => !containers[i].length);
+}
+
+/** Với mỗi vòng: chỉ số các vòng chứa nó. */
+function containersOf(loops: PlanPoint[][]): number[][] {
   const area = (l: PlanPoint[]) =>
     Math.abs(
       l.reduce((s, [x1, y1], i) => {
@@ -467,23 +538,9 @@ function nestLoops(loops: PlanPoint[][]): CadWall[] {
     inLoop(centre(inner), outer) &&
     inner.every((p) => inLoop(p, outer) || onEdge(p, outer));
 
-  const containers = loops.map((loop, i) =>
+  return loops.map((loop, i) =>
     loops.map((_, j) => j).filter((j) => j !== i && inside(loop, loops[j])),
   );
-  const depth = containers.map((c) => c.length);
-  const parent = containers.map((c) =>
-    c.length ? c.reduce((a, b) => (depth[b] > depth[a] ? b : a)) : -1,
-  );
-  const walls: CadWall[] = [];
-  loops.forEach((loop, i) => {
-    if (depth[i] % 2 === 0) {
-      walls.push({
-        outer: loop,
-        holes: loops.filter((_, j) => parent[j] === i && depth[j] % 2 === 1),
-      });
-    }
-  });
-  return walls;
 }
 
 // ---------- Phòng ----------
@@ -501,6 +558,8 @@ const MIN_ROOM_AREA = 1;
 const MAX_GRID_CELLS = 300_000;
 const ROOM_NAME_MAX_LENGTH = 90;
 const UNNAMED_ROOM = 'Phòng';
+/** Vùng giáp lan can, ngoài tường bao, không có chữ: khớp BALCONY ở `design-rooms.service.ts`. */
+const BALCONY_ROOM = 'Ban công';
 
 interface RoomLabel {
   name: string;
@@ -596,9 +655,13 @@ function outlineOf(
 }
 
 /**
- * Raster hóa mặt bằng: ô bị tường / đường tim / ô cửa chặn (cửa không nối hai phòng); vùng trống chạm biên là bên ngoài;
- * mỗi vùng trống liền nhau ≥ 1 m² là một phòng. Tên lấy theo chữ ở layer TEXT nằm trong phòng (gần nhãn nhất),
- * không có thì theo đồ bên trong, trùng tên thì đánh số. Ghi `roomIndex` vào từng block của `blocks`.
+ * Raster hóa mặt bằng: ô bị tường / đường tim / ô cửa / lan can chặn (cửa không nối hai phòng); vùng trống chạm biên là
+ * bên ngoài; mỗi vùng trống liền nhau ≥ 1 m² là một phòng. Tên lấy theo chữ ở layer TEXT nằm trong phòng (gần nhãn
+ * nhất), không có thì vùng ban công là "Ban công", còn lại theo đồ bên trong; trùng tên thì đánh số. Ghi `roomIndex`
+ * vào từng block của `blocks`.
+ * Ban công = vùng giáp lan can (dày `RAILING_THICKNESS`) và nằm ngoài tường bao (nhãn ngoài mọi viền ngoài của tường
+ * kín; bản vẽ chỉ có đường tim thì lan can chiếm ≥ 1/4 viền vùng), nên lan can cầu thang trong phòng không biến phòng
+ * thành ban công. Có sàn (SLAB) thì vùng ban công có ô nằm ngoài mọi sàn vẫn là bên ngoài. Cầu thang không chắn.
  */
 function detectRooms(
   walls: CadWall[],
@@ -607,8 +670,24 @@ function detectRooms(
   t: number,
   blocks: CadBlock[],
   labels: readonly RoomLabel[],
+  extra: { railings: readonly CadRailing[]; slabs: readonly PlanPoint[][] } = {
+    railings: [],
+    slabs: [],
+  },
 ): CadRoom[] {
-  const pts = [...walls.flatMap((w) => w.outer), ...segments.flat()];
+  const railSegs = extra.railings.flatMap(({ points, closed }) => {
+    const segs: [PlanPoint, PlanPoint][] = [];
+    for (let i = 0; i < points.length - 1; i++) {
+      segs.push([points[i], points[i + 1]]);
+    }
+    if (closed) segs.push([points[points.length - 1], points[0]]);
+    return segs;
+  });
+  const pts = [
+    ...walls.flatMap((w) => w.outer),
+    ...segments.flat(),
+    ...railSegs.flat(),
+  ];
   if (!pts.length) return [];
   const xs = pts.map((p) => p[0]);
   const ys = pts.map((p) => p[1]);
@@ -635,10 +714,14 @@ function detectRooms(
     s: Math.sin(o.rotation),
   }));
   const blocked = new Uint8Array(nx * ny);
+  // ô chỉ bị lan can chặn (không phải tường / cửa): để biết vùng nào giáp lan can
+  const railCell = new Uint8Array(nx * ny);
+  // nửa bề dày + nửa ô: lan can mỏng hơn ô lưới vẫn chặn liền một dải ô (không lọt qua khe chéo)
+  const railReach = RAILING_THICKNESS / 2 + cell / 2;
   for (let j = 0; j < ny; j++) {
     for (let i = 0; i < nx; i++) {
       const p = at(i, j);
-      const b =
+      const wall =
         walls.some(
           (w) => inLoop(p, w.outer) && !w.holes.some((h) => inLoop(p, h)),
         ) ||
@@ -654,13 +737,25 @@ function detectRooms(
             Math.abs(across) <= t / 2 + cell
           );
         });
-      blocked[j * nx + i] = b ? 1 : 0;
+      const rail =
+        !wall && railSegs.some((sg) => distToSeg(p, sg) <= railReach);
+      blocked[j * nx + i] = wall || rail ? 1 : 0;
+      railCell[j * nx + i] = rail ? 1 : 0;
     }
   }
+  const loopWalls = walls.length > 0;
+  const inFootprint = (p: PlanPoint) => walls.some((w) => inLoop(p, w.outer));
+  const onSlab = (p: PlanPoint) =>
+    extra.slabs.some((s) => inLoop(p, s) || distToLoop(p, s) <= cell);
 
   // đánh nhãn từng vùng trống; vùng chạm biên là bên ngoài
   const patchOf = new Int32Array(nx * ny).fill(-1);
-  const rooms: { area: number; label: PlanPoint; boundary: PlanPoint[] }[] = [];
+  const rooms: {
+    area: number;
+    label: PlanPoint;
+    boundary: PlanPoint[];
+    balcony: boolean;
+  }[] = [];
   const corner = (i: number, j: number): PlanPoint => [
     x0 + i * cell,
     y0 + j * cell,
@@ -673,6 +768,9 @@ function detectRooms(
     const cells = [start];
     patchOf[start] = patch;
     let border = false;
+    // số lần giáp ô bị chặn / giáp ô lan can (tỉ lệ lan can trên viền vùng)
+    let blockedHits = 0;
+    let railHits = 0;
     for (let q = 0; q < cells.length; q++) {
       const c = cells[q];
       const i = c % nx;
@@ -688,9 +786,14 @@ function detectRooms(
         const b = j + dj;
         if (a < 0 || b < 0 || a >= nx || b >= ny) continue;
         const n = b * nx + a;
-        if (!blocked[n] && patchOf[n] === -1) {
-          patchOf[n] = patch;
-          cells.push(n);
+        if (!blocked[n]) {
+          if (patchOf[n] === -1) {
+            patchOf[n] = patch;
+            cells.push(n);
+          }
+        } else {
+          blockedHits++;
+          if (railCell[n]) railHits++;
         }
       }
     }
@@ -709,11 +812,22 @@ function detectRooms(
         label = q;
       }
     }
+    const balcony =
+      railHits > 0 &&
+      (loopWalls ? !inFootprint(label) : railHits * 4 >= blockedHits);
+    if (
+      balcony &&
+      extra.slabs.length &&
+      cells.some((c) => !onSlab(at(c % nx, Math.floor(c / nx))))
+    ) {
+      continue; // lan can bao một vùng không có sàn: vẫn là bên ngoài
+    }
     roomOfPatch.set(patch, rooms.length);
     rooms.push({
       area: Math.round(area * 100) / 100,
       label,
       boundary: outlineOf(cells, patch, patchOf, nx, corner),
+      balcony,
     });
   }
 
@@ -775,7 +889,11 @@ function detectRooms(
     const first = [...v.keys()].sort((a, b) => a - b)[0];
     return (
       texts[r]?.name ??
-      (first === undefined ? UNNAMED_ROOM : ROOM_KINDS[first][1])
+      (rooms[r].balcony
+        ? BALCONY_ROOM
+        : first === undefined
+          ? UNNAMED_ROOM
+          : ROOM_KINDS[first][1])
     );
   });
   const total: Record<string, number> = {};

@@ -3,7 +3,6 @@ import { Inject, Injectable, Logger } from '@nestjs/common';
 import type { AuthUser } from '../../common/auth/auth-user.js';
 import {
   BusinessRuleError,
-  ConflictError,
   ForbiddenError,
   NotFoundError,
   RequestValidationError,
@@ -13,6 +12,7 @@ import {
   type CadBlock,
   type CadDrawing,
   type CadFiles,
+  type CadLayoutChange,
   type CadScene,
 } from '../../common/ports/cad-files.js';
 import { CLOCK, type Clock } from '../../common/ports/clock.js';
@@ -38,7 +38,10 @@ import {
   type NewVersionElement,
 } from './design-versions.repository.js';
 import { copyElement, DesignsService } from './designs.service.js';
-import { DesignElement } from './entities/design-element.entity.js';
+import {
+  DesignElement,
+  type DesignElementType,
+} from './entities/design-element.entity.js';
 import {
   DesignVersion,
   type FloorScene,
@@ -55,6 +58,13 @@ import {
 } from './entities/room-edit-draft.entity.js';
 import { detectLayoutChanges, LAYOUT_EPSILON } from './layout-changes.js';
 import { RoomEditDraftsRepository } from './room-edit-drafts.repository.js';
+
+/** Món đọc từ INSERT ở layer đồ (FURNITURE, LIGHTING, WALL-ITEM → DECOR): bỏ khỏi `room-file` nếu ngoài phòng. */
+const ROOM_FILE_ELEMENT_TYPES: ReadonlySet<DesignElementType> = new Set([
+  'FURNITURE',
+  'LIGHTING',
+  'DECOR',
+]);
 
 export interface RoomDraftUploadResult {
   accepted: AcceptedLayoutChange[];
@@ -138,7 +148,8 @@ export class DesignRoomUploadsService {
    * trong phòng được giao vào nháp từng phòng (thay `layoutChanges`, giữ đổi mẫu, về DRAFT); phần còn lại trả ở
    * `ignored`. Không nhận được thay đổi nào → không đụng nháp. Chỉ dùng ở bước mặt bằng (dự án IN_DESIGN, bản LAYOUT_2D):
    * bước chọn sản phẩm chỉ đổi món trên web → `LAYOUT_LOCKED_IN_PRODUCTS`. Tường / cửa đổi (so có sai số) → `ignored`
-   * `STRUCTURE_LEAD_ONLY` (tường, cửa theo khảo sát).
+   * `STRUCTURE_LEAD_ONLY` (tường, cửa theo khảo sát). Member: món ngoài phòng được giao bị xóa khỏi file (vd file tải
+   * từ `downloadRoomFile`) → bỏ qua im lặng, không vào `ignored`.
    * @throws ForbiddenError `ROOM_NOT_ASSIGNED`
    * @throws RequestValidationError file không phải DXF, thiếu / sai `floorId`
    * @throws NotFoundError `DESIGN_FILE_NOT_FOUND`
@@ -189,6 +200,8 @@ export class DesignRoomUploadsService {
       uploaded,
       elements,
       assigned: new Set(access.roomIds),
+      // Member thường upload lại file `room-file` (đã bỏ đồ phòng khác): món ngoài phòng bị xóa không phải thay đổi.
+      skipOutsideDeletes: !access.isLead,
     });
     const publicAccepted = accepted.map((a) => a.summary);
     if (!accepted.length) {
@@ -235,6 +248,72 @@ export class DesignRoomUploadsService {
           d.changes.overrides.length,
         status: d.status,
       })),
+    };
+  }
+
+  /**
+   * File DXF của tầng để Member sửa phòng mình (`GET /design-versions/:id/room-file`): giữ nguyên tường, cửa, cửa sổ,
+   * chữ (bối cảnh cả tầng), xóa INSERT ở layer đồ (FURNITURE, LIGHTING, WALL-ITEM) của món trên tầng thuộc phòng không
+   * được giao (kể cả món chưa thuộc phòng nào). Xóa theo handle, các handle còn lại giữ nguyên nên upload lại qua
+   * `uploadToDrafts` so khớp được (món bị xóa ở đây không tính là thay đổi). Lead nhận cả tầng, không lọc.
+   * Tên file `layout-{nhãn}[-t{tầng}]-phong-cua-toi.dxf`.
+   * @throws ForbiddenError `ROOM_NOT_ASSIGNED` (Member chưa được giao phòng nào)
+   * @throws RequestValidationError `floorId` (version nhiều tầng mà không gửi, hoặc tầng không có bản vẽ)
+   * @throws NotFoundError `DESIGN_VERSION_NOT_FOUND` | `PROJECT_NOT_FOUND` | `DESIGN_FILE_NOT_FOUND`
+   * @throws BusinessRuleError `CONCEPT_NOT_SUPPORTED`
+   */
+  async downloadRoomFile(
+    versionId: string,
+    actor: AuthUser,
+    floorId?: string,
+  ): Promise<DraftSourceFile> {
+    const { version, project } = await this.designs.getAccessibleDrawingVersion(
+      versionId,
+      actor,
+    );
+    const access = await this.projects.getProjectAccess(project, actor);
+    if (!access.isLead && !access.roomIds.length) {
+      throw this.roomNotAssigned(null);
+    }
+    const asset = await this.drawingOf(version.id, floorId);
+    const base = await this.storage.read(asset.fileKey);
+    if (!base) throw this.fileNotFound(version.id, asset.floorId);
+    let data = base;
+    if (!access.isLead) {
+      const mine = new Set(access.roomIds);
+      const others = (await this.versions.findElements(version.id)).filter(
+        (e) =>
+          e.floorId === asset.floorId &&
+          e.dxfHandle !== null &&
+          ROOM_FILE_ELEMENT_TYPES.has(e.elementType) &&
+          !(e.roomId !== null && mine.has(e.roomId)),
+      );
+      if (others.length) {
+        const applied = this.cad.applyLayoutChanges(
+          base,
+          others.map((e): CadLayoutChange => ({
+            op: 'DELETE',
+            handle: e.dxfHandle,
+            blockName: e.blockName ?? '',
+            insert: { x: 0, y: 0 },
+            rotation: 0,
+            scale: { x: 1, y: 1 },
+            layer: '',
+          })),
+        );
+        if (!applied) throw this.fileNotFound(version.id, asset.floorId);
+        data = applied.data;
+      }
+    }
+    return {
+      data,
+      contentType: DXF_CONTENT_TYPE,
+      fileName: await this.designs.drawingFileName(
+        versionId,
+        actor,
+        asset.floorId,
+        '-phong-cua-toi',
+      ),
     };
   }
 
@@ -398,12 +477,8 @@ export class DesignRoomUploadsService {
   }
 
   /** Sau khi gộp (nháp đã xóa): xóa file DXF Member upload không còn nháp nào giữ. Gọi sau commit. */
-  async cleanupSourceFiles(keys: readonly string[]): Promise<void> {
-    for (const key of new Set(keys)) {
-      if (!(await this.drafts.existsBySourceFileKey(key))) {
-        await this.deleteQuietly(key);
-      }
-    }
+  cleanupSourceFiles(keys: readonly string[]): Promise<void> {
+    return this.uploads.cleanupSourceFiles(keys);
   }
 
   /** Xóa các file tổng đã lưu khi gộp không thành công. */
@@ -419,21 +494,7 @@ export class DesignRoomUploadsService {
     prepared: PreparedLayoutMerge,
     drafts: readonly RoomEditDraft[],
   ): void {
-    const changed = drafts.filter(
-      (d) =>
-        d.layoutChanges.length &&
-        prepared.stamps.get(d.id) !== d.updatedAt.getTime(),
-    );
-    const missing = [...prepared.stamps.keys()].filter(
-      (id) => !drafts.some((d) => d.id === id),
-    );
-    if (changed.length || missing.length) {
-      throw new ConflictError(
-        'ROOM_DRAFT_CHANGED',
-        'Nháp vừa được sửa trong lúc gộp, vui lòng thử lại',
-        { draftIds: [...changed.map((d) => d.id), ...missing] },
-      );
-    }
+    this.rooms.assertDraftsUnchanged(prepared.stamps, drafts);
   }
 
   /**
@@ -528,6 +589,8 @@ export class DesignRoomUploadsService {
    * So file Member với file gốc theo handle, chỉ INSERT ở layer đồ (FURNITURE, LIGHTING, WALL-ITEM).
    * Phòng cũ của món lấy từ `design_elements.room_id` của version; điểm mới tìm theo `boundary` (đồ treo tường:
    * phòng gần nhất trong bề dày tường, tường chung mơ hồ → `UNKNOWN_ROOM`). Tường / cửa đổi → `STRUCTURE_LEAD_ONLY`.
+   * `skipOutsideDeletes` (Member): món ngoài phòng được giao (hoặc chưa thuộc phòng nào) bị xóa → bỏ qua im lặng (file
+   * `room-file` đã bỏ sẵn các món đó), không vào `ignored`; thêm / dời ngoài phòng vẫn vào `ignored`.
    */
   private classify(input: {
     floorId: string;
@@ -537,6 +600,7 @@ export class DesignRoomUploadsService {
     uploaded: CadDrawing;
     elements: readonly DesignElement[];
     assigned: ReadonlySet<string>;
+    skipOutsideDeletes: boolean;
   }): {
     accepted: {
       roomId: string;
@@ -600,6 +664,13 @@ export class DesignRoomUploadsService {
       uploaded,
       elements: input.elements,
     })) {
+      if (
+        op === 'DELETE' &&
+        input.skipOutsideDeletes &&
+        (!old || !assigned.has(old))
+      ) {
+        continue;
+      }
       if (op !== 'DELETE' && !blockNames.has(b.blockName)) {
         ignore(b, 'BLOCK_NOT_IN_BASE', null);
       } else if (op === 'ADD') {

@@ -432,6 +432,31 @@ export class DesignRoomsService {
     };
   }
 
+  /**
+   * Gọi trong transaction gộp, sau `mergeDrafts`: nháp có thay đổi vị trí đã đổi (`updated_at` khác `stamps`, chụp lúc
+   * dựng file tổng) hoặc đã mất → 409.
+   * @throws ConflictError `ROOM_DRAFT_CHANGED`
+   */
+  assertDraftsUnchanged(
+    stamps: ReadonlyMap<string, number>,
+    drafts: readonly RoomEditDraft[],
+  ): void {
+    const changed = drafts.filter(
+      (d) =>
+        d.layoutChanges.length && stamps.get(d.id) !== d.updatedAt.getTime(),
+    );
+    const missing = [...stamps.keys()].filter(
+      (id) => !drafts.some((d) => d.id === id),
+    );
+    if (changed.length || missing.length) {
+      throw new ConflictError(
+        'ROOM_DRAFT_CHANGED',
+        'Nháp vừa được sửa trong lúc gộp, vui lòng thử lại',
+        { draftIds: [...changed.map((d) => d.id), ...missing] },
+      );
+    }
+  }
+
   removeDrafts(ids: readonly string[]): Promise<void> {
     return this.drafts.remove(ids);
   }

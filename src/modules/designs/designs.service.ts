@@ -46,6 +46,9 @@ import { RevisionRequestsRepository } from './revision-requests.repository.js';
 
 const DXF_CONTENT_TYPE = 'application/dxf';
 const LAYOUT: DesignVersionType = 'LAYOUT_2D';
+/** Chung cho upload Major và khách mở lại mặt bằng khi hết lượt Major. */
+const REVISION_LIMIT_REACHED_MESSAGE =
+  'Đã dùng hết lượt sửa Major của giai đoạn; chỉ còn sửa Minor hoặc khách duyệt';
 
 export interface RevisionLimit {
   limit: number;
@@ -222,13 +225,25 @@ export class DesignsService {
         { designVersionId: id, floorId: floorId ?? null },
       );
     }
-    const level = floors.find((f) => f.floor.id === asset.floorId)?.floor.level;
-    const suffix = floors.length > 1 && level !== undefined ? `-t${level}` : '';
     return {
       data,
       contentType: DXF_CONTENT_TYPE,
-      fileName: `layout-${label || `n${version.versionNo}`}${suffix}.dxf`,
+      fileName: layoutFileName({ version, label, floors }, asset.floorId),
     };
+  }
+
+  /**
+   * Tên file DXF của tầng `floorId` trong version (`layout-{nhãn}[-t{tầng}]{tag}.dxf`), cùng cách đặt với
+   * `downloadFile`. Kiểm quyền xem như `getVersion`.
+   * @throws NotFoundError `DESIGN_VERSION_NOT_FOUND` | `PROJECT_NOT_FOUND`
+   */
+  async drawingFileName(
+    id: string,
+    actor: AuthUser,
+    floorId: string | null,
+    tag = '',
+  ): Promise<string> {
+    return layoutFileName(await this.getVersion(id, actor), floorId, tag);
   }
 
   /**
@@ -358,7 +373,8 @@ export class DesignsService {
    * Khách ở bước chọn sản phẩm mở lại một bản LAYOUT_2D (bản cũ SUPERSEDED hoặc chính bản đã APPROVED) để quay về bước
    * mặt bằng. Chạy trong transaction của bên gọi (`DesignLayoutReopenService`, kiểm quyền / trạng thái dự án ở đó):
    * - khóa các version LAYOUT_2D rồi RENDER_3D của dự án;
-   * - tạo bản LAYOUT_2D mới chép từ bản được chọn (`EDIT`, `MINOR`: hệ thống tạo, không tính lượt Major; scene, món,
+   * - kiểm lượt Major của giai đoạn LAYOUT_2D (mở lại tính 1 lượt): hết lượt → `REVISION_LIMIT_REACHED`, không tạo gì;
+   * - tạo bản LAYOUT_2D mới chép từ bản được chọn (`EDIT`, `MAJOR`: tính 1 lượt Major, nhãn v{N+1}; scene, món,
    *   file DXF), cha = bản được chọn, ở SUBMITTED: khách duyệt được ngay (không chờ Lead upload; comment lý do do bên
    *   gọi tạo nên duyệt bị `COMMENTS_OPEN` tới khi Lead ADDRESSED và khách ACCEPT), Lead vẫn upload bản sửa như thường;
    * - bản LAYOUT_2D đang APPROVED → SUPERSEDED; mọi bản RENDER_3D chưa SUPERSEDED → SUPERSEDED (nháp phòng ở các bản
@@ -366,7 +382,7 @@ export class DesignsService {
    * Đợt thanh toán LAYOUT_2D giữ nguyên (đã phát hành / đã trả: khách duyệt lại không phát hành lại).
    * @throws NotFoundError `DESIGN_VERSION_NOT_FOUND`
    * @throws BusinessRuleError `INVALID_DESIGN_VERSION_STATUS_TRANSITION` (bản 2D đang chờ duyệt, không phải
-   *   APPROVED / SUPERSEDED)
+   *   APPROVED / SUPERSEDED) | `REVISION_LIMIT_REACHED` (hết lượt Major của giai đoạn, `details.reason` = `LAYOUT_REOPEN`)
    * @throws ConflictError `DESIGN_VERSION_CONFLICT`
    */
   async reopenLayout(versionId: string): Promise<DesignVersion> {
@@ -387,12 +403,21 @@ export class DesignsService {
         { designVersionId: versionId, status: target.status },
       );
     }
+    const limit = await this.revisionLimitOf(version.projectId, layouts);
+    if (limit.remaining === 0) {
+      throw new BusinessRuleError(
+        'REVISION_LIMIT_REACHED',
+        REVISION_LIMIT_REACHED_MESSAGE,
+        { used: limit.used, limit: limit.limit, reason: 'LAYOUT_REOPEN' },
+      );
+    }
     const latest = layouts.at(-1) ?? target;
     const reopened = await this.copyForReopen(
       target,
       latest,
       layouts,
       (label) => `Mở lại ${label} theo yêu cầu của khách`,
+      'MAJOR',
     );
     const replaced = [
       ...layouts.filter((v) => v.status === 'APPROVED'),
@@ -405,14 +430,16 @@ export class DesignsService {
   }
 
   /**
-   * Version mới (SUBMITTED, `EDIT`, `MINOR`; bên gọi chuyển REVISION_REQUESTED nếu cần) chép từ bản cũ `source` (scene, món kèm lựa chọn và giá snapshot,
+   * Version mới (SUBMITTED, `EDIT`, mặc định `MINOR`; bên gọi chuyển REVISION_REQUESTED nếu cần) chép từ bản cũ `source` (scene, món kèm lựa chọn và giá snapshot,
    * file DXF), đứng sau bản mới nhất `latest` của giai đoạn; `title` nhận nhãn của `source` (v1, v1.1…).
+   * `revisionType` = `MAJOR` khi bản chép tính 1 lượt Major (khách mở lại mặt bằng); bên gọi kiểm lượt trước.
    */
   private async copyForReopen(
     source: DesignVersion,
     latest: DesignVersion,
     stage: readonly DesignVersion[],
     title: (label: string) => string,
+    revisionType: 'MINOR' | 'MAJOR' = 'MINOR',
   ): Promise<DesignVersion> {
     const project = await this.projects.getProjectOrThrow(source.projectId);
     const label = DesignVersion.labelsOf(stage).get(source.id) ?? '';
@@ -423,7 +450,7 @@ export class DesignsService {
       parentVersionId: source.id,
       versionType: source.versionType,
       versionNo: latest.versionNo + 1,
-      revisionType: 'MINOR',
+      revisionType,
       sourceType: 'EDIT',
       sceneJson: source.sceneJson,
       title: title(label).replace(/\s+/g, ' '),
@@ -661,7 +688,7 @@ export class DesignsService {
     if (revisionType === 'MAJOR' && limit.remaining === 0) {
       throw new BusinessRuleError(
         'REVISION_LIMIT_REACHED',
-        'Đã dùng hết lượt sửa Major của giai đoạn; chỉ còn sửa Minor hoặc khách duyệt',
+        REVISION_LIMIT_REACHED_MESSAGE,
         { used: limit.used, limit: limit.limit },
       );
     }
@@ -865,6 +892,18 @@ export function selectionData(e: DesignElement): SelectionData | null {
         note: sel.note,
       }
     : null;
+}
+
+/** `layout-{nhãn}[-t{tầng}]{tag}.dxf`: `-t{tầng}` chỉ khi version nhiều tầng; chưa có nhãn → `n{version_no}`. */
+function layoutFileName(
+  detail: Pick<VersionDetail, 'version' | 'label' | 'floors'>,
+  floorId: string | null,
+  tag = '',
+): string {
+  const { version, label, floors } = detail;
+  const level = floors.find((f) => f.floor.id === floorId)?.floor.level;
+  const suffix = floors.length > 1 && level !== undefined ? `-t${level}` : '';
+  return `layout-${label || `n${version.versionNo}`}${suffix}${tag}.dxf`;
 }
 
 /** Chép món sang version mới (giữ tầng, handle, danh mục, vị trí, overrides) kèm lựa chọn hiện có. */

@@ -62,6 +62,18 @@ export class QuotationsRepository {
     return qb.getMany();
   }
 
+  /** Báo giá mới nhất (`revision_no` lớn nhất) của dự án, khóa dòng (`FOR UPDATE`) đến hết transaction; chưa có → `null`. */
+  findLatestByProjectForUpdate(projectId: string): Promise<Quotation | null> {
+    return this.repo
+      .createQueryBuilder('q')
+      .innerJoin('q.designVersion', 'v')
+      .where('v.project_id = :projectId', { projectId })
+      .orderBy('q.revision_no', 'DESC')
+      .limit(1)
+      .setLock('pessimistic_write', undefined, ['q'])
+      .getOne();
+  }
+
   /** `revision_no` lớn nhất của dự án; chưa có báo giá → 0. */
   async maxRevisionNoByProject(projectId: string): Promise<number> {
     const row = await this.repo

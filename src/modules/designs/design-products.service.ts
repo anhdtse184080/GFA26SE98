@@ -404,7 +404,7 @@ export class DesignProductsService {
     }
     // Nộp bản chọn sản phẩm cho khách duyệt: khách phải trả đợt mặt bằng trước.
     if (!layout) await this.contracts.assertStagePaid(project.id, 'LAYOUT_2D');
-    // Nháp có thay đổi vị trí: dựng file DXF tổng trước transaction (lưu storage), luôn tính 1 lượt Major.
+    // Nháp có thay đổi vị trí: dựng file DXF tổng trước transaction (lưu storage); Minor / Major do Lead chọn.
     const prepared = await this.roomUploads.prepareLayoutMerge(
       version,
       input.roomDraftIds,
@@ -422,14 +422,13 @@ export class DesignProductsService {
           stageType,
         );
         // Lần lưu đầu từ bản RENDER_3D do hệ thống tạo: luôn MINOR (bỏ qua giá trị client gửi, không tính Major), kể cả
-        // khi gộp nháp có thay đổi vị trí (nháp chuyển từ Layout); các lần sau gộp thay đổi vị trí luôn tính 1 lượt Major.
+        // khi gộp nháp có thay đổi vị trí (nháp chuyển từ Layout); các lần sau Lead chọn MINOR / MAJOR như khi upload
+        // (kể cả gộp nháp có thay đổi vị trí; thiếu → REVISION_TYPE_REQUIRED, MAJOR hết lượt → REVISION_LIMIT_REACHED).
         const revisionType: RevisionType | null = this.designs.forcesMinor(
           stage,
         )
           ? 'MINOR'
-          : prepared
-            ? 'MAJOR'
-            : input.revisionType;
+          : input.revisionType;
         await this.designs.assertCanAddRevision(
           project.id,
           stage,

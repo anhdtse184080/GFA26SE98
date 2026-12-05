@@ -131,6 +131,11 @@ const UPLOAD_BODY = {
         type: 'string',
         description: 'JSON: ["commentId", …] → ADDRESSED ở version mới',
       },
+      roomDraftIds: {
+        type: 'string',
+        description:
+          'JSON: ["draftId", …] nháp phòng READY của bản hiện tại, gộp luôn vào version mới',
+      },
       title: { type: 'string' },
       description: { type: 'string' },
       revisionType: { type: 'string', enum: ['MINOR', 'MAJOR'] },
@@ -171,6 +176,12 @@ export class DesignsController {
    * trước, nháp Member không đụng) và trả ở `ignoredChanges` (`floorId`, `roomId`, `roomName`, `memberId`, `memberName`,
    * `op`, `handle`, `blockName`, `reason` = ROOM_ASSIGNED_TO_MEMBER); phòng khác vẫn nhận. Hiếm: không trả về được (file
    * thiếu block / handle) → 422 MEMBER_ROOMS_CHANGED.
+   * `roomDraftIds` (JSON): nháp phòng READY của bản hiện tại gộp luôn vào version này, không cần gộp riêng qua edits:
+   * thay đổi vị trí của nháp áp lên file Lead (tầng Lead không upload thì áp lên file bản trước), comment Member đánh
+   * dấu trong nháp → ADDRESSED, nháp bị xóa; `revisionType` Lead chọn như thường. Response thêm `mergedDraftIds` và
+   * `layoutMerge` (`addedHandles`, `skipped`: thay đổi không áp được; không gửi nháp → null). Nháp không có / của bản
+   * khác → 400 INVALID_ROOM_DRAFTS; chưa READY → 422 ROOM_DRAFT_NOT_READY; nháp đổi trong lúc gộp → 409
+   * ROOM_DRAFT_CHANGED; bản hiện tại vừa đổi → 409 DESIGN_VERSION_CONFLICT.
    */
   @Roles('DESIGNER')
   @Post('projects/:projectId/design-versions')
@@ -198,6 +209,7 @@ export class DesignsController {
           wallHeight: dto.wallHeight,
           floors: dto.floors,
           addressedCommentIds: dto.addressedCommentIds ?? [],
+          roomDraftIds: dto.roomDraftIds ?? [],
         },
         { files: uploaded?.files ?? [], file: uploaded?.file?.[0] },
       ),
@@ -285,14 +297,19 @@ export class DesignsController {
   }
 
   /**
-   * Khách (dự án PRODUCT_SELECTION) chọn một bản mặt bằng LAYOUT_2D bất kỳ (bản cũ SUPERSEDED hoặc chính bản APPROVED)
-   * để quay lại bước 2D, kèm lý do (`reason`, 1–1000 ký tự). Trả bản LAYOUT_2D mới (200): chép từ bản được chọn (MINOR,
-   * không tính lượt Major), SUBMITTED, kèm comment gốc OPEN chứa lý do: khách duyệt ngay → 422 COMMENTS_OPEN, duyệt được
-   * sau khi Lead ADDRESS comment và khách ACCEPT (không cần Lead upload); Lead vẫn upload bản sửa MINOR / MAJOR như
-   * thường. Bản 2D đã duyệt và mọi bản RENDER_3D → SUPERSEDED; dự án → IN_DESIGN; đợt thanh toán mặt bằng giữ nguyên.
-   * Email Lead và Staff phụ trách.
+   * Khách (dự án PRODUCT_SELECTION hoặc QUOTING) chọn một bản mặt bằng LAYOUT_2D bất kỳ (bản cũ SUPERSEDED hoặc chính
+   * bản APPROVED) để quay lại bước 2D, kèm lý do (`reason`, 1–1000 ký tự). Mở lại tính 1 lượt sửa Major của giai đoạn
+   * 2D. Trả bản LAYOUT_2D mới (200): chép từ bản được chọn (MAJOR, nhãn v{N+1}), SUBMITTED, kèm comment gốc OPEN chứa
+   * lý do: khách duyệt ngay → 422 COMMENTS_OPEN, duyệt được sau khi Lead ADDRESS comment và khách ACCEPT (không cần Lead
+   * upload); Lead vẫn upload bản sửa MINOR / MAJOR như thường. Bản 2D đã duyệt và mọi bản RENDER_3D → SUPERSEDED; dự án
+   * → IN_DESIGN; đợt thanh toán mặt bằng giữ nguyên.
+   * Dự án QUOTING (cùng transaction): báo giá mới nhất SENT / DRAFT → CHANGES_REQUESTED (bị hủy), dự án → PRODUCT_SELECTION
+   * rồi → IN_DESIGN như trên; báo giá đã ACCEPTED → 422, không đổi gì.
+   * Email Lead và Staff phụ trách (đi từ QUOTING: thêm "Báo giá hiện tại đã bị hủy").
    * 404 DESIGN_VERSION_NOT_FOUND; 403 NOT_PROJECT_CUSTOMER; 422 INVALID_DESIGN_VERSION (không phải LAYOUT_2D) |
-   * PROJECT_NOT_IN_PRODUCT_SELECTION | INVALID_DESIGN_VERSION_STATUS_TRANSITION (bản 2D đang chờ duyệt).
+   * PROJECT_NOT_REOPENABLE (dự án không ở PRODUCT_SELECTION / QUOTING) | QUOTATION_ALREADY_ACCEPTED |
+   * REVISION_LIMIT_REACHED (hết lượt Major của giai đoạn 2D, `details.reason` = `LAYOUT_REOPEN`; không đổi gì) |
+   * INVALID_DESIGN_VERSION_STATUS_TRANSITION (bản 2D đang chờ duyệt).
    */
   @Roles('CUSTOMER')
   @Post('design-versions/:id/layout-reopening')
@@ -412,7 +429,8 @@ export class DesignsController {
    * id sai → 400 INVALID_ADDRESSED_COMMENTS. Comment Member đánh dấu trong các nháp được gộp cũng → ADDRESSED (id không
    * còn hợp lệ thì bỏ qua). `revisionType`: lần lưu đầu từ bản do hệ thống tạo (`awaitingDesigner`) bỏ qua giá trị
    * gửi lên, luôn MINOR (không tính Major, kể cả gộp nháp có thay đổi vị trí); các lần sau bắt buộc (422
-   * REVISION_TYPE_REQUIRED), gộp nháp có thay đổi vị trí luôn MAJOR.
+   * REVISION_TYPE_REQUIRED), kể cả gộp nháp có thay đổi vị trí: Lead chọn MINOR / MAJOR như khi upload (MAJOR hết lượt
+   * → 422 REVISION_LIMIT_REACHED).
    * Lead không sửa trực tiếp món trong phòng đang giao cho Member → 403 ROOM_ASSIGNED_TO_MEMBER (`details.roomIds`);
    * thay đổi đến từ `roomDraftIds` vẫn gộp. Một món vừa trong nháp đang gộp vừa được Lead sửa → 409 ROOM_DRAFT_CONFLICT.
    * `chooseAllRemaining` bỏ qua món trong phòng đang giao cho Member, trả các phòng đó ở `skippedRoomIds`.
@@ -516,6 +534,35 @@ export class DesignsController {
     return RoomDraftUploadResponseDto.from(
       await this.designRoomUploads.uploadToDrafts(id, actor, file, dto.floorId),
     );
+  }
+
+  /**
+   * File DXF của một tầng để Member sửa phòng được giao (`floorId`, bắt buộc khi version nhiều tầng): giữ nguyên tường,
+   * cửa, cửa sổ, chữ của cả tầng; bỏ đồ (INSERT ở layer FURNITURE / LIGHTING / WALL-ITEM) thuộc phòng không được giao
+   * và đồ chưa thuộc phòng nào. Handle các món còn lại giữ nguyên: sửa xong upload lại qua
+   * `POST /design-versions/:id/room-drafts/uploads`, các món bị bỏ không tính là xóa (không vào `ignored`).
+   * Lead nhận cả tầng, không lọc. Tên file `layout-{nhãn}[-t{tầng}]-phong-cua-toi.dxf`.
+   * 400 `floorId` (thiếu khi nhiều tầng / tầng không có bản vẽ); 403 ROOM_NOT_ASSIGNED (Member chưa được giao phòng);
+   * 404 DESIGN_VERSION_NOT_FOUND | DESIGN_FILE_NOT_FOUND; 422 CONCEPT_NOT_SUPPORTED.
+   */
+  @Roles('DESIGNER')
+  @Get('design-versions/:id/room-file')
+  @ApiProduces('application/dxf')
+  async downloadRoomFile(
+    @Param('id', new ParseUUIDPipe()) id: string,
+    @Query() query: DesignFileQueryDto,
+    @CurrentUser() actor: AuthUser,
+  ): Promise<StreamableFile> {
+    const file = await this.designRoomUploads.downloadRoomFile(
+      id,
+      actor,
+      query.floorId,
+    );
+    return new StreamableFile(file.data, {
+      type: file.contentType,
+      length: file.data.length,
+      disposition: `attachment; filename="${file.fileName}"`,
+    });
   }
 
   /** File DXF gốc Member upload lần gần nhất cho nháp của phòng (Lead, chủ nháp). */

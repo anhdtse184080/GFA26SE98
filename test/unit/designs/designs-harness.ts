@@ -31,9 +31,12 @@ import { RoomEditDraftsRepository } from '../../../src/modules/designs/room-edit
 import type { Product } from '../../../src/modules/products/entities/product.entity.js';
 import { ProductsService } from '../../../src/modules/products/products.service.js';
 import type { ProjectStatus } from '../../../src/modules/projects/entities/project.entity.js';
+import type { Quotation } from '../../../src/modules/quotations/entities/quotation.entity.js';
+import { QuotationsRepository } from '../../../src/modules/quotations/quotations.repository.js';
 import {
   build,
   makeDesignVersion,
+  makeQuotation,
   mockOf,
   uuid,
 } from '../../helpers/index.js';
@@ -429,6 +432,7 @@ export async function createDesignsHarness(
     catalog,
     products,
     c.contracts,
+    drafts,
     c.uow,
     c.clock,
     c.storage,
@@ -462,11 +466,35 @@ export async function createDesignsHarness(
     c.clock,
   );
 
+  // ---------- quotations (chỉ repository: mở lại mặt bằng từ QUOTING) ----------
+  // `quotationStates` = trạng thái đã ghi (saveState), tách khỏi object đang giữ để kiểm "không ghi gì".
+  const quotationStore = new Map<string, Quotation>();
+  const quotationStates = new Map<string, Quotation['status']>();
+  const quotations = mockOf(QuotationsRepository);
+  quotations.findLatestByProjectForUpdate.mockImplementation((projectId) =>
+    Promise.resolve(
+      [...quotationStore.values()]
+        .filter((q) => versionStore.get(q.designVersionId)?.projectId === projectId)
+        .sort((a, b) => b.revisionNo - a.revisionNo)[0] ?? null,
+    ),
+  );
+  quotations.saveState.mockImplementation((q) => {
+    quotationStates.set(q.id, q.status);
+    return Promise.resolve();
+  });
+  const addQuotation = (version: DesignVersion, status: Quotation['status'], revisionNo = 1) => {
+    const q = makeQuotation(status, { designVersionId: version.id, revisionNo });
+    quotationStore.set(q.id, q);
+    quotationStates.set(q.id, status);
+    return q;
+  };
+
   const layoutReopen = new DesignLayoutReopenService(
     designs,
     comments,
     c.projects,
     c.users,
+    quotations,
     c.uow,
     c.mailer,
   );
@@ -603,6 +631,10 @@ export async function createDesignsHarness(
     roomUploads,
     designProducts,
     layoutReopen,
+    quotations,
+    quotationStore,
+    quotationStates,
+    addQuotation,
     stageOf: (type: string) => stageOf(c.project.id, type),
     addVersion,
     addElement,

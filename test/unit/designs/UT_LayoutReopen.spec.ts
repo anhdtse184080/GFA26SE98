@@ -5,6 +5,7 @@ import {
 } from '../../../src/common/errors/index.js';
 import type { UploadLayoutInput } from '../../../src/modules/designs/design-uploads.service.js';
 import type { ProjectStatus } from '../../../src/modules/projects/entities/project.entity.js';
+import type { Quotation } from '../../../src/modules/quotations/entities/quotation.entity.js';
 import { caught, uploaded } from '../../helpers/index.js';
 import { block, createDesignsHarness, drawing } from './designs-harness.js';
 
@@ -61,7 +62,7 @@ describe('UT_LayoutReopen', () => {
       versionType: 'LAYOUT_2D',
       versionNo: 3,
       parentVersionId: l1.id,
-      revisionType: 'MINOR',
+      revisionType: 'MAJOR',
       sourceType: 'EDIT',
       status: 'SUBMITTED',
       title: 'Mở lại v1 theo yêu cầu của khách',
@@ -101,11 +102,11 @@ describe('UT_LayoutReopen', () => {
   });
 
   it.each([
-    ['dự án QUOTING', 'PROJECT_NOT_IN_PRODUCT_SELECTION'],
+    ['dự án IN_DESIGN', 'PROJECT_NOT_REOPENABLE'],
     ['bản RENDER_3D', 'INVALID_DESIGN_VERSION'],
     ['bản 2D đang chờ duyệt', 'INVALID_DESIGN_VERSION_STATUS_TRANSITION'],
   ] as const)('UT_LayoutReopen UTCID03 - %s → BusinessRuleError %s, không đổi gì', async (situation, code) => {
-    const { h, l1, r2 } = await productSelection(situation === 'dự án QUOTING' ? 'QUOTING' : 'PRODUCT_SELECTION');
+    const { h, l1, r2 } = await productSelection(situation === 'dự án IN_DESIGN' ? 'IN_DESIGN' : 'PRODUCT_SELECTION');
     const target =
       situation === 'bản RENDER_3D'
         ? r2
@@ -155,9 +156,9 @@ describe('UT_LayoutReopen', () => {
     expect(h.stageOf('RENDER_3D').at(-1)).toMatchObject({ parentVersionId: version.id, status: 'SUBMITTED' });
   });
 
-  it('UT_LayoutReopen UTCID06 - Lead upload bản sửa: tự chọn MAJOR (tính lượt 2D, đếm cả bản trước lần mở lại); hết lượt → REVISION_LIMIT_REACHED, MINOR vẫn được', async () => {
+  it('UT_LayoutReopen UTCID06 - Lead upload bản sửa: tự chọn MAJOR (tính lượt 2D, đếm cả bản trước lần mở lại và chính lần mở lại); hết lượt → REVISION_LIMIT_REACHED, MINOR vẫn được', async () => {
     const { h, l1 } = await productSelection();
-    h.contract.maxRevisionsPerStage = 2;
+    h.contract.maxRevisionsPerStage = 3;
     const { version } = await h.layoutReopen.reopen(l1.id, h.asCustomer, REASON);
     const file = () => h.cad.register(`UP-${Math.random()}`, drawing([block({ handle: 'A1', x: 3 })]));
 
@@ -167,7 +168,7 @@ describe('UT_LayoutReopen', () => {
     // Bản mở lại (SUBMITTED) bị thay như một bản chờ duyệt thường.
     expect(h.versionStore.get(version.id)!.status).toBe('SUPERSEDED');
 
-    // v2 (trước lần mở lại) + v4 = 2 lượt Major = hết giới hạn.
+    // v2 (trước lần mở lại) + v3 (bản mở lại) + v4 = 3 lượt Major = hết giới hạn.
     const limit = await caught(
       h.uploads.uploadLayout(h.project.id, h.asLead, reupload({ title: 'v5' }), { files: [uploaded(file(), 'b.dxf')] }),
     );
@@ -229,11 +230,13 @@ describe('UT_LayoutReopen', () => {
 
   it('UT_LayoutReopen UTCID09 - sau khi duyệt lại 2D, Lead lưu bản 3D: lần đầu MINOR, sau đó MAJOR tính từ 0 của vòng mới', async () => {
     const { h, l1 } = await productSelection();
-    h.contract.maxRevisionsPerStage = 1;
+    // Mở lại tính 1 lượt Major: cần còn lượt lúc mở lại (v2 đã dùng 1).
+    h.contract.maxRevisionsPerStage = 2;
     await h.layoutReopen.reopen(l1.id, h.asCustomer, REASON);
+    h.contract.maxRevisionsPerStage = 1;
     const comment = [...h.commentStore.values()][0];
     const file = h.cad.register('UP-1', drawing([block({ handle: 'A1', x: 3 })]));
-    // Mặt bằng: v2 MAJOR đã dùng 1 lượt (= giới hạn) → Lead upload MINOR.
+    // Mặt bằng: v2 + v3 (bản mở lại) MAJOR đã vượt giới hạn → Lead upload MINOR.
     const v4 = await h.uploads.uploadLayout(
       h.project.id,
       h.asLead,
@@ -268,5 +271,114 @@ describe('UT_LayoutReopen', () => {
     expect(major.version.revisionType).toBe('MAJOR');
     list = await h.designs.listVersions(h.project.id, h.asLead, 'RENDER_3D');
     expect(list.revisionLimit).toMatchObject({ limit: 1, used: 1, remaining: 0 });
+  });
+
+  it('UT_LayoutReopen UTCID10 - còn lượt Major → bản mở lại là MAJOR (nhãn v3), lượt còn lại của 2D giảm 1', async () => {
+    const { h, l1 } = await productSelection();
+    h.contract.maxRevisionsPerStage = 3;
+    const before = (await h.designs.listVersions(h.project.id, h.asLead, 'LAYOUT_2D')).revisionLimit;
+    expect(before).toMatchObject({ limit: 3, used: 1, remaining: 2 });
+
+    const detail = await h.layoutReopen.reopen(l1.id, h.asCustomer, REASON);
+
+    expect(detail.version.revisionType).toBe('MAJOR');
+    expect(detail.label).toBe('v3');
+    const after = (await h.designs.listVersions(h.project.id, h.asLead, 'LAYOUT_2D')).revisionLimit;
+    expect(after).toMatchObject({ limit: 3, used: 2, remaining: 1 });
+  });
+
+  it('UT_LayoutReopen UTCID11 - hết lượt Major → 422 REVISION_LIMIT_REACHED (reason LAYOUT_REOPEN), không tạo bản, dự án vẫn PRODUCT_SELECTION', async () => {
+    const { h, l1, l2, r2 } = await productSelection();
+    h.contract.maxRevisionsPerStage = 1;
+    const before = h.stageOf('LAYOUT_2D').length;
+
+    const error = await caught(h.layoutReopen.reopen(l1.id, h.asCustomer, REASON));
+
+    expect(error).toBeInstanceOf(BusinessRuleError);
+    expect(error.code).toBe('REVISION_LIMIT_REACHED');
+    expect(error.details).toEqual({ used: 1, limit: 1, reason: 'LAYOUT_REOPEN' });
+    expect(h.stageOf('LAYOUT_2D')).toHaveLength(before);
+    expect([l2.status, r2.status]).toEqual(['APPROVED', 'SUBMITTED']);
+    expect(h.commentStore.size).toBe(0);
+    expect((await h.projects.getProjectOrThrow(h.project.id)).status).toBe('PRODUCT_SELECTION');
+    expect(h.mailer.sentTo(h.lead.email)).toHaveLength(0);
+  });
+
+  /** Dự án QUOTING: bản 3D cuối đã APPROVED, báo giá mới nhất (revision 2) ở `status`, kèm một báo giá cũ. */
+  async function quoting(status: Quotation['status']) {
+    const s = await productSelection('QUOTING');
+    s.r2.status = 'APPROVED';
+    s.h.addQuotation(s.r2, 'CHANGES_REQUESTED', 1);
+    const quotation = s.h.addQuotation(s.r2, status, 2);
+    return { ...s, quotation };
+  }
+
+  it.each(['SENT', 'DRAFT'] as const)(
+    'UT_LayoutReopen UTCID12 - dự án QUOTING + báo giá %s → báo giá CHANGES_REQUESTED, mọi bản 3D SUPERSEDED, dự án IN_DESIGN, bản 2D mới SUBMITTED; email "Báo giá hiện tại đã bị hủy"',
+    async (status) => {
+      const { h, l1, l2, r1, r2, quotation } = await quoting(status);
+
+      const detail = await h.layoutReopen.reopen(l1.id, h.asCustomer, REASON);
+
+      expect(quotation.status).toBe('CHANGES_REQUESTED');
+      expect(h.quotationStates.get(quotation.id)).toBe('CHANGES_REQUESTED');
+      expect([l2.status, r1.status, r2.status]).toEqual(['SUPERSEDED', 'SUPERSEDED', 'SUPERSEDED']);
+      expect(detail.version).toMatchObject({
+        versionType: 'LAYOUT_2D',
+        status: 'SUBMITTED',
+        revisionType: 'MAJOR',
+        parentVersionId: l1.id,
+      });
+      expect((await h.projects.getProjectOrThrow(h.project.id)).status).toBe('IN_DESIGN');
+      // Không tạo yêu cầu sửa 3D (bản 3D bị SUPERSEDED, không đi qua reopenApprovedRender).
+      expect(h.revisionStore.size).toBe(0);
+      for (const email of [h.lead.email, h.staff.email]) {
+        const [mail] = h.mailer.sentTo(email);
+        expect(mail.text).toContain('Báo giá hiện tại đã bị hủy');
+        expect(mail.html).toContain('Báo giá hiện tại đã bị hủy');
+      }
+    },
+  );
+
+  it('UT_LayoutReopen UTCID13 - dự án PRODUCT_SELECTION → email không nhắc hủy báo giá, không đụng báo giá', async () => {
+    const { h, l1 } = await productSelection();
+    await h.layoutReopen.reopen(l1.id, h.asCustomer, REASON);
+    expect(h.mailer.sentTo(h.lead.email)[0].text).not.toContain('Báo giá hiện tại đã bị hủy');
+    expect(h.quotations.findLatestByProjectForUpdate).not.toHaveBeenCalled();
+  });
+
+  it('UT_LayoutReopen UTCID14 - dự án QUOTING + báo giá ACCEPTED → 422 QUOTATION_ALREADY_ACCEPTED, không đổi gì', async () => {
+    const { h, l1, l2, r2, quotation } = await quoting('ACCEPTED');
+    const before = h.stageOf('LAYOUT_2D').length;
+
+    const error = await caught(h.layoutReopen.reopen(l1.id, h.asCustomer, REASON));
+
+    expect(error).toBeInstanceOf(BusinessRuleError);
+    expect(error.code).toBe('QUOTATION_ALREADY_ACCEPTED');
+    expect(error.details).toEqual({ quotationId: quotation.id });
+    expect(quotation.status).toBe('ACCEPTED');
+    expect(h.quotations.saveState).not.toHaveBeenCalled();
+    expect(h.stageOf('LAYOUT_2D')).toHaveLength(before);
+    expect([l2.status, r2.status]).toEqual(['APPROVED', 'APPROVED']);
+    expect(h.commentStore.size).toBe(0);
+    expect((await h.projects.getProjectOrThrow(h.project.id)).status).toBe('QUOTING');
+    expect(h.mailer.sentTo(h.lead.email)).toHaveLength(0);
+  });
+
+  it('UT_LayoutReopen UTCID15 - dự án QUOTING + hết lượt Major → 422 REVISION_LIMIT_REACHED, báo giá và dự án không đổi', async () => {
+    const { h, l1, l2, r2, quotation } = await quoting('SENT');
+    h.contract.maxRevisionsPerStage = 1;
+    const before = h.stageOf('LAYOUT_2D').length;
+
+    const error = await caught(h.layoutReopen.reopen(l1.id, h.asCustomer, REASON));
+
+    expect(error).toBeInstanceOf(BusinessRuleError);
+    expect(error.code).toBe('REVISION_LIMIT_REACHED');
+    expect(quotation.status).toBe('SENT');
+    expect(h.quotations.saveState).not.toHaveBeenCalled();
+    expect(h.stageOf('LAYOUT_2D')).toHaveLength(before);
+    expect([l2.status, r2.status]).toEqual(['APPROVED', 'APPROVED']);
+    expect((await h.projects.getProjectOrThrow(h.project.id)).status).toBe('QUOTING');
+    expect(h.mailer.sentTo(h.lead.email)).toHaveLength(0);
   });
 });

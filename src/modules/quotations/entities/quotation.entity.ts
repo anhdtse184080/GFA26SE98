@@ -29,11 +29,12 @@ export type QuotationStatus = (typeof QUOTATION_STATUSES)[number];
 /**
  * Chuyển trạng thái hợp lệ. `EXPIRED` chưa có job (chỉ khai báo). `ACCEPTED`, `CHANGES_REQUESTED`, `EXPIRED` là
  * trạng thái cuối: khách yêu cầu đổi thì lần duyệt Products sau tạo quotation mới (`revision_no + 1`).
+ * `DRAFT → CHANGES_REQUESTED`: khách mở lại mặt bằng khi dự án QUOTING mà Staff chưa gửi báo giá (báo giá nháp bị hủy).
  */
 const QUOTATION_STATUS_TRANSITIONS: Readonly<
   Record<QuotationStatus, readonly QuotationStatus[]>
 > = {
-  DRAFT: ['SENT'],
+  DRAFT: ['SENT', 'CHANGES_REQUESTED'],
   SENT: ['ACCEPTED', 'CHANGES_REQUESTED', 'EXPIRED'],
   CHANGES_REQUESTED: [],
   ACCEPTED: [],
@@ -192,7 +193,10 @@ export class Quotation {
     this.acceptedAt = at;
   }
 
-  /** SENT → CHANGES_REQUESTED (lý do ghi ở `revision_requests` của bản RENDER_3D). */
+  /**
+   * SENT → CHANGES_REQUESTED (khách yêu cầu đổi báo giá, lý do ghi ở `revision_requests` của bản RENDER_3D; hoặc khách
+   * mở lại mặt bằng từ QUOTING). DRAFT → CHANGES_REQUESTED chỉ khi khách mở lại mặt bằng (báo giá nháp bị hủy).
+   */
   requestChanges(): void {
     this.transitionTo('CHANGES_REQUESTED');
   }

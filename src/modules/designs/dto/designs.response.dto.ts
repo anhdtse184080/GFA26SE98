@@ -391,12 +391,20 @@ export class MemberRoomIgnoredChangeDto implements MemberRoomIgnoredChange {
 export class LayoutUploadResponseDto extends DesignVersionDetailResponseDto {
   /** Thay đổi ở phòng đang giao cho Member, không áp vào version mới; rỗng khi không có */
   ignoredChanges: MemberRoomIgnoredChangeDto[];
+  /** Nháp phòng (`roomDraftIds`) đã gộp vào version mới và bị xóa; rỗng khi không gửi */
+  mergedDraftIds: string[];
+  /** Kết quả áp nháp lên file (handle mới của món thêm, thay đổi không áp được); không gửi `roomDraftIds` → null */
+  layoutMerge: LayoutMergeResponseDto | null;
 
   static fromUpload(result: LayoutUploadResult): LayoutUploadResponseDto {
     return Object.assign(
       new LayoutUploadResponseDto(),
       DesignVersionDetailResponseDto.fromDetail(result),
-      { ignoredChanges: result.ignoredChanges },
+      {
+        ignoredChanges: result.ignoredChanges,
+        mergedDraftIds: result.mergedDraftIds,
+        layoutMerge: result.layoutMerge,
+      },
     );
   }
 }
@@ -426,7 +434,7 @@ export class LayoutMergeResponseDto {
 export class SavedEditResponseDto extends DesignVersionDetailResponseDto {
   /** Phòng "Choose all remaining" đã bỏ qua vì đang giao cho Member; rỗng nếu không bỏ qua phòng nào */
   skippedRoomIds: string[];
-  /** Gộp nháp có thay đổi vị trí (version UPLOAD, tính 1 lượt Major); không có → null */
+  /** Gộp nháp có thay đổi vị trí (version UPLOAD; Minor / Major do Lead chọn); không có → null */
   layoutMerge: LayoutMergeResponseDto | null;
 
   static fromSaved(saved: SavedEdit): SavedEditResponseDto {

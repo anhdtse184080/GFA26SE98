@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { Inject, Injectable, Logger } from '@nestjs/common';
 import type { AuthUser } from '../../common/auth/auth-user.js';
 import {
+  BadRequestError,
   BusinessRuleError,
   ConflictError,
   NotFoundError,
@@ -59,7 +60,9 @@ import {
   type FloorScene,
   type RevisionType,
 } from './entities/design-version.entity.js';
+import type { PreparedLayoutMerge } from './design-room-uploads.service.js';
 import { detectLayoutChanges } from './layout-changes.js';
+import { RoomEditDraftsRepository } from './room-edit-drafts.repository.js';
 
 export const MAX_DXF_BYTES = 20 * 1024 * 1024;
 /** Số file DXF tối đa trong một lần upload (mỗi tầng một file). */
@@ -119,6 +122,11 @@ export interface UploadLayoutInput {
   floors?: FloorTarget[];
   /** Comment gốc Designer đánh dấu "đã xử lý ở" version mới (trong cùng transaction). */
   addressedCommentIds: string[];
+  /**
+   * Nháp phòng READY của bản hiện tại (Member upload DXF) gộp luôn vào version mới: thay đổi vị trí áp lên file Lead
+   * (phòng Member đã giữ như bản trước), nháp bị xóa. Không gửi / rỗng = upload như cũ.
+   */
+  roomDraftIds?: string[];
 }
 
 /** File nhận được: field `files` (nhiều tầng) và/hoặc field `file` (kiểu cũ, một tầng). */
@@ -143,10 +151,27 @@ export interface MemberRoomIgnoredChange {
   reason: 'ROOM_ASSIGNED_TO_MEMBER';
 }
 
-/** Kết quả upload: chi tiết version mới + thay đổi bị bỏ qua ở phòng của Member. */
+/** Kết quả áp nháp Member lên file: handle mới của món ADD, thay đổi không áp được (như gộp qua edits). */
+export type DraftLayoutMerge = Pick<
+  PreparedLayoutMerge,
+  'addedHandles' | 'skipped'
+>;
+
+/** Kết quả upload: chi tiết version mới + thay đổi bị bỏ qua ở phòng của Member + nháp đã gộp. */
 export type LayoutUploadResult = VersionDetail & {
   ignoredChanges: MemberRoomIgnoredChange[];
+  /** Nháp Member đã gộp vào version mới (đã xóa); rỗng khi không gửi `roomDraftIds`. */
+  mergedDraftIds: string[];
+  /** Không gửi `roomDraftIds` → null. */
+  layoutMerge: DraftLayoutMerge | null;
 };
+
+/** Nháp đã áp lên file (ngoài transaction), kiểm lại trong transaction. */
+interface AppliedDrafts extends DraftLayoutMerge {
+  draftIds: string[];
+  /** `updated_at` của nháp lúc áp: đổi trong lúc chờ → 409 `ROOM_DRAFT_CHANGED`. */
+  stamps: Map<string, number>;
+}
 
 /** File đã đọc của một tầng (chưa tra danh mục). `data` là nội dung sẽ lưu: file gốc, hoặc file tổng đã giữ phòng Member. */
 interface ReadFloorDrawing {
@@ -185,6 +210,7 @@ export class DesignUploadsService {
     private readonly catalog: CatalogService,
     private readonly products: ProductsService,
     private readonly contracts: ContractsService,
+    private readonly drafts: RoomEditDraftsRepository,
     private readonly uow: UnitOfWork,
     @Inject(CLOCK) private readonly clock: Clock,
     @Inject(FILE_STORAGE) private readonly storage: FileStorage,
@@ -202,15 +228,22 @@ export class DesignUploadsService {
    * Mỗi phòng một người sửa: trên tầng đã có bản vẽ mà có phòng đang giao cho Member, thay đổi đồ của file Lead trong
    * phòng đó bị bỏ qua (món giữ như bản trước, nháp của Member không đụng) và trả ở `ignoredChanges`; thay đổi ở phòng
    * của Lead, phòng chưa giao, ngoài phòng vẫn nhận. File lưu cho tầng đó là file Lead đã trả phòng Member về như cũ.
+   * `roomDraftIds`: nháp READY của bản hiện tại gộp luôn vào version này (thay vì gộp riêng qua edits): thay đổi vị trí
+   * của nháp áp lên file Lead (tầng Lead không upload thì áp lên file bản trước), comment Member đánh dấu trong nháp →
+   * ADDRESSED, nháp bị xóa; trả `mergedDraftIds` + `layoutMerge` (handle mới, thay đổi không áp được). Minor / Major do
+   * Lead chọn như upload thường.
    * @throws ForbiddenError `NOT_PROJECT_DESIGNER`
    * @throws RequestValidationError thiếu file, file không phải DXF, `floors` không khớp số file
    * @throws BadRequestError `INVALID_ADDRESSED_COMMENTS` (id sai, hoặc gửi kèm bản đầu của giai đoạn)
-   * @throws NotFoundError `DESIGN_FILE_NOT_FOUND` (không đọc được file bản trước của tầng có phòng giao cho Member)
+   *   | `INVALID_ROOM_DRAFTS` (nháp không có / không phải của bản hiện tại)
+   * @throws NotFoundError `DESIGN_FILE_NOT_FOUND` (không đọc được file bản trước của tầng có phòng giao cho Member,
+   *   hoặc của tầng có nháp đang gộp)
    * @throws BusinessRuleError `LAYOUT_LOCKED_IN_PRODUCTS` (dự án PRODUCT_SELECTION) | `PROJECT_NOT_IN_DESIGN`
    *   | `STAGE_ALREADY_APPROVED` | `REVISION_TYPE_REQUIRED` | `REVISION_TYPE_NOT_ALLOWED` | `REVISION_LIMIT_REACHED`
    *   | `FLOOR_NOT_IN_APARTMENT` | `DUPLICATE_FLOOR` | `CONCEPT_NOT_APPROVED` | `STRUCTURE_CHANGED`
    *   | `MEMBER_ROOMS_CHANGED` (hiếm: file Lead thiếu block / handle nên không trả được phòng Member về như cũ)
-   * @throws ConflictError `DESIGN_VERSION_CONFLICT` | `FLOOR_LEVEL_EXISTS`
+   *   | `ROOM_DRAFT_NOT_READY`
+   * @throws ConflictError `DESIGN_VERSION_CONFLICT` | `FLOOR_LEVEL_EXISTS` | `ROOM_DRAFT_CHANGED` (nháp đổi trong lúc gộp)
    */
   async uploadLayout(
     projectId: string,
@@ -253,6 +286,9 @@ export class DesignUploadsService {
     const bases = await this.baseDrawingsOf(parent, read);
     this.assertStructureUnchanged(parent, read, bases);
     const kept = await this.keepMemberRooms(project, parent, read, bases);
+    const applied = input.roomDraftIds?.length
+      ? await this.applyMemberDrafts(parent, read, floors, input.roomDraftIds)
+      : null;
     const drawings: FloorDrawing[] = [];
     for (const r of read) {
       const categories = await this.resolveCategories(r.drawing.blocks);
@@ -265,7 +301,11 @@ export class DesignUploadsService {
     }
 
     const saved: string[] = [];
-    let created: { id: string; review: StageReview | null };
+    let created: {
+      id: string;
+      review: StageReview | null;
+      sourceKeys: string[];
+    };
     try {
       for (const d of drawings) {
         await this.storage.save(d.key, d.data, DXF_CONTENT_TYPE);
@@ -275,12 +315,14 @@ export class DesignUploadsService {
         this.createUploadVersion(project, actor, input, drawings, floors, {
           parentId: parent?.id ?? null,
           memberRoomsKept: kept.checked,
+          drafts: applied,
         }),
       );
     } catch (error) {
       for (const key of saved) await this.deleteFileQuietly(key);
       throw error;
     }
+    await this.cleanupSourceFiles(created.sourceKeys);
     await this.contracts.notifyStageReview(
       project,
       created.review,
@@ -289,7 +331,20 @@ export class DesignUploadsService {
     return {
       ...(await this.designs.getVersion(created.id, actor)),
       ignoredChanges: kept.ignored,
+      mergedDraftIds: applied?.draftIds ?? [],
+      layoutMerge: applied
+        ? { addedHandles: applied.addedHandles, skipped: applied.skipped }
+        : null,
     };
+  }
+
+  /** Sau khi gộp nháp (nháp đã xóa): xóa file DXF Member upload không còn nháp nào giữ. Gọi sau commit. */
+  async cleanupSourceFiles(keys: readonly string[]): Promise<void> {
+    for (const key of new Set(keys)) {
+      if (!(await this.drafts.existsBySourceFileKey(key))) {
+        await this.deleteFileQuietly(key);
+      }
+    }
   }
 
   // ---------- Private ----------
@@ -499,6 +554,123 @@ export class DesignUploadsService {
   }
 
   /**
+   * Gộp nháp READY của Member vào lần upload (ngoài transaction, sau `keepMemberRooms`, chưa lưu file). Kiểm nháp như
+   * gộp qua edits (`mergeDrafts`: thuộc bản hiện tại, READY). `layoutChanges` của từng tầng áp lên file Lead của tầng
+   * đó (phòng Member đã giữ như bản trước nên handle trong nháp vẫn khớp); tầng Lead không upload mà nháp có thay
+   * đổi → áp lên file tầng đó của bản trước và thêm vào `drawings` như một tầng được upload. Thay đổi không áp được
+   * (handle / block không còn) trả ở `skipped`, như edits.
+   * @throws BadRequestError `INVALID_ROOM_DRAFTS` (nháp không có, hoặc không phải của bản hiện tại)
+   * @throws BusinessRuleError `ROOM_DRAFT_NOT_READY`
+   * @throws NotFoundError `DESIGN_FILE_NOT_FOUND` (không đọc được file tầng ở bản trước)
+   */
+  private async applyMemberDrafts(
+    parent: DesignVersion | null,
+    drawings: ReadFloorDrawing[],
+    floors: readonly Floor[],
+    draftIds: readonly string[],
+  ): Promise<AppliedDrafts> {
+    if (!parent) {
+      throw new BadRequestError(
+        'INVALID_ROOM_DRAFTS',
+        'Chỉ gộp được nháp của chính version đang sửa',
+        { invalidDraftIds: [...new Set(draftIds)] },
+      );
+    }
+    const { drafts, draftIds: ids } = await this.rooms.mergeDrafts(
+      parent,
+      draftIds,
+      { selections: [], overrides: [] },
+    );
+    const result: AppliedDrafts = {
+      draftIds: ids,
+      addedHandles: [],
+      skipped: [],
+      stamps: new Map(drafts.map((d) => [d.id, d.updatedAt.getTime()])),
+    };
+    const changes = drafts.flatMap((d) =>
+      d.layoutChanges.map((c) => ({ draftId: d.id, c })),
+    );
+    let parentAssets: Awaited<
+      ReturnType<DesignVersionsRepository['findDrawings']>
+    > | null = null;
+    for (const floorId of new Set(changes.map((x) => x.c.floorId))) {
+      const onFloor = changes.filter((x) => x.c.floorId === floorId);
+      let target = drawings.find(
+        (d) => 'floor' in d.target && d.target.floor.id === floorId,
+      );
+      if (!target) {
+        parentAssets ??= await this.versions.findDrawings(parent.id);
+        const asset = parentAssets.find((a) => a.floorId === floorId);
+        const data = asset ? await this.storage.read(asset.fileKey) : null;
+        const floor = floors.find((f) => f.id === floorId);
+        const scene = DesignVersion.sceneOf(parent.sceneJson, floorId);
+        const drawing = data
+          ? this.cad.readDxf(data, {
+              wallHeight: scene?.wallHeight ?? DEFAULT_WALL_HEIGHT,
+            })
+          : null;
+        if (!asset || !data || !floor || !drawing) {
+          throw this.parentFileNotFound(parent.id, floorId);
+        }
+        target = {
+          target: { floor },
+          file: {
+            buffer: data,
+            size: data.length,
+            originalname: asset.fileName,
+            mimetype: DXF_CONTENT_TYPE,
+          },
+          data,
+          drawing,
+        };
+        drawings.push(target);
+      }
+      const applied = this.cad.applyLayoutChanges(
+        target.data,
+        onFloor.map((x) => x.c),
+      );
+      const merged = applied
+        ? this.cad.readDxf(applied.data, {
+            wallHeight: target.drawing.scene.wallHeight,
+          })
+        : null;
+      if (!applied || !merged)
+        throw this.parentFileNotFound(parent.id, floorId);
+      for (const a of applied.addedHandles) {
+        result.addedHandles.push({
+          draftId: onFloor[a.index].draftId,
+          fromHandle: onFloor[a.index].c.handle,
+          handle: a.handle,
+        });
+      }
+      for (const s of applied.skipped) {
+        const { draftId, c } = onFloor[s.index];
+        result.skipped.push({
+          draftId,
+          op: c.op,
+          handle: c.handle,
+          blockName: c.blockName,
+          reason: s.reason,
+        });
+      }
+      target.data = applied.data;
+      target.drawing = merged;
+    }
+    return result;
+  }
+
+  private parentFileNotFound(
+    versionId: string,
+    floorId: string,
+  ): NotFoundError {
+    return new NotFoundError(
+      'DESIGN_FILE_NOT_FOUND',
+      'Không đọc được file bản vẽ của tầng nên không gộp được nháp',
+      { designVersionId: versionId, floorId },
+    );
+  }
+
+  /**
    * Quy tắc 5: bản LAYOUT_2D đầu tiên chỉ tạo khi khách đã chọn concept; concept đó làm `parent_version_id`.
    * @throws BusinessRuleError `CONCEPT_NOT_APPROVED`
    */
@@ -646,7 +818,10 @@ export class DesignUploadsService {
   /**
    * Phần chạy trong transaction của `uploadLayout`: trả id version mới và hạn duyệt vừa ghi cho đợt của giai đoạn
    * (quy tắc 8; không có đợt / đợt đã phát hành → không ghi). `basedOn`: bản trước lúc kiểm (trước khi lưu file); bản
-   * trước đã đổi → kiểm lại tường / cửa, hoặc 409 nếu file đã được trả phòng Member về theo bản cũ.
+   * trước đã đổi → kiểm lại tường / cửa, hoặc 409 nếu file đã được trả phòng Member về theo bản cũ / đã gộp nháp.
+   * `basedOn.drafts` (nháp đã áp lên file): kiểm lại như edits (`mergeDrafts` + nháp không đổi từ lúc áp), comment
+   * Member đánh dấu trong nháp → ADDRESSED, nháp bị xóa trước khi chuyển nháp còn lại sang version mới. `sourceKeys`:
+   * file DXF Member của nháp đã gộp, dọn sau commit.
    */
   private async createUploadVersion(
     project: Project,
@@ -654,8 +829,16 @@ export class DesignUploadsService {
     input: UploadLayoutInput,
     drawings: readonly FloorDrawing[],
     floors: readonly Floor[],
-    basedOn: { parentId: string | null; memberRoomsKept: boolean },
-  ): Promise<{ id: string; review: StageReview | null }> {
+    basedOn: {
+      parentId: string | null;
+      memberRoomsKept: boolean;
+      drafts: AppliedDrafts | null;
+    },
+  ): Promise<{
+    id: string;
+    review: StageReview | null;
+    sourceKeys: string[];
+  }> {
     const versionType = LAYOUT;
     const stage = await this.versions.findByStageForUpdate(
       project.id,
@@ -668,7 +851,9 @@ export class DesignUploadsService {
     await this.designs.assertCanAddRevision(project.id, stage, revisionType);
     const parent = stage.at(-1) ?? null;
     if ((parent?.id ?? null) !== basedOn.parentId) {
-      if (basedOn.memberRoomsKept) throw this.versionConflict();
+      if (basedOn.memberRoomsKept || basedOn.drafts) {
+        throw this.versionConflict();
+      }
       // Kiểm lại tường / cửa với bản trước đã khóa (khác bản đã kiểm trước khi lưu file).
       this.assertStructureUnchanged(
         parent,
@@ -702,6 +887,16 @@ export class DesignUploadsService {
       input.addressedCommentIds,
       parent,
     );
+    // Nháp đã áp lên file: kiểm lại trên bản đã khóa (parent khác lúc áp đã 409 ở trên).
+    let merged: Awaited<ReturnType<DesignRoomsService['mergeDrafts']>> | null =
+      null;
+    if (basedOn.drafts && parent) {
+      merged = await this.rooms.mergeDrafts(parent, basedOn.drafts.draftIds, {
+        selections: [],
+        overrides: [],
+      });
+      this.rooms.assertDraftsUnchanged(basedOn.drafts.stamps, merged.drafts);
+    }
     // Bản LAYOUT_2D đầu tiên: cha là concept khách đã chọn (chỉ ghi `parent_version_id`, không chép gì từ concept).
     const concept = !parent ? await this.approvedConceptOf(project.id) : null;
     const uploaded = new Set(drawings.map((d) => floorOf(d).id));
@@ -811,9 +1006,26 @@ export class DesignUploadsService {
     if (parent) {
       await this.designs.resolvePendingRevisions(parent.id, saved.id, now);
     }
-    await this.comments.markAddressedIn(input.addressedCommentIds, saved);
+    // Comment Member đánh dấu đã xử lý trong nháp được gộp: chỉ comment gốc còn OPEN hiện ở bản trước (như edits).
+    const addressedFromDrafts =
+      merged && parent
+        ? await this.comments.openRootIdsVisibleAt(
+            merged.addressedCommentIds,
+            parent,
+          )
+        : [];
+    await this.comments.markAddressedIn(
+      [...new Set([...input.addressedCommentIds, ...addressedFromDrafts])],
+      saved,
+    );
+    // Nháp đã gộp xóa trước, để không bị chuyển sang version mới.
+    if (merged) await this.rooms.removeDrafts(merged.draftIds);
     if (parent) await this.rooms.carryForward(parent.id, saved);
-    return { id: saved.id, review };
+    return {
+      id: saved.id,
+      review,
+      sourceKeys: merged?.drafts.flatMap((d) => d.sourceFileKey ?? []) ?? [],
+    };
   }
 
   /**

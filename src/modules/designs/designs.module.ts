@@ -5,6 +5,7 @@ import { CatalogModule } from '../catalog/catalog.module.js';
 import { ContractsModule } from '../contracts/contracts.module.js';
 import { ProductsModule } from '../products/products.module.js';
 import { ProjectsModule } from '../projects/projects.module.js';
+import { QuotationsRepository } from '../quotations/quotations.repository.js';
 import { UsersModule } from '../users/users.module.js';
 import { CommentsRepository } from './comments.repository.js';
 import { DesignCommentsService } from './design-comments.service.js';
@@ -32,6 +33,8 @@ import { RoomEditDraftsRepository } from './room-edit-drafts.repository.js';
  * Phụ thuộc `projects` (quyền xem dự án), `apartments` (tầng của căn nhà), `catalog` + `products`
  * (gán danh mục cho món theo tên block), `contracts` (giới hạn sửa Major theo hợp đồng), `users` (email khi khách mở
  * lại bản mặt bằng 2D).
+ * `QuotationsRepository` (chỉ repository, không import `QuotationsModule` vì module đó đã import module này): khách mở
+ * lại mặt bằng khi dự án QUOTING thì hủy báo giá mới nhất trong cùng transaction.
  * Duyệt bản RENDER_3D phát event `design.render-approved` (module quotations nghe, cùng transaction).
  */
 @Module({
@@ -66,6 +69,7 @@ import { RoomEditDraftsRepository } from './room-edit-drafts.repository.js';
     CommentsRepository,
     RevisionRequestsRepository,
     RoomEditDraftsRepository,
+    QuotationsRepository,
   ],
   exports: [DesignsService, DesignConceptsService, DesignProductsService],
 })

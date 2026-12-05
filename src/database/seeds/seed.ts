@@ -369,7 +369,7 @@ const DESIGN_STYLES = [
   },
 ] as const;
 
-/** 24 danh mục dùng chung (DB_CONTEXT §4.6), khớp 23 model minh họa `ph-*.glb`; `OTHER` không có model. */
+/** 24 danh mục dùng chung (DB_CONTEXT §4.6). Seed không gắn model mẫu: Admin upload lên storage. */
 const PRODUCT_CATEGORIES: ReadonlyArray<{
   code: string;
   name: string;
@@ -401,11 +401,8 @@ const PRODUCT_CATEGORIES: ReadonlyArray<{
   { code: 'OTHER', name: 'Khác', costCategory: 'OTHER' },
 ];
 
-/** Đường dẫn tạm của model minh họa (đổi khi chốt kho file), vd `KITCHEN_BASE` → `ph-kitchen-base.glb`. */
-function placeholderModelUrl(code: string): string | null {
-  if (code === 'OTHER') return null;
-  return `/models/placeholders/ph-${code.toLowerCase().replaceAll('_', '-')}.glb`;
-}
+/** Tiền tố đường dẫn tĩnh tạm seed cũ ghi vào `default_model_url` (file đã xóa khỏi frontend): seed đặt lại null. */
+const LEGACY_SEED_MODEL_PREFIX = '/models/placeholders/';
 
 /** Thêm style chưa có (theo `code`), không ghi đè style đã sửa. Trả số style mới tạo. */
 async function insertDesignStyles(manager: EntityManager): Promise<number> {
@@ -643,26 +640,30 @@ async function syncFilePromptTemplates(
 }
 
 /**
- * Thêm danh mục chuẩn chưa có (theo `code`). Đã có thì chỉ điền `cost_category` / `default_model_url` đang trống,
- * không ghi đè tên hay giá trị Admin đã sửa. Trả số danh mục mới tạo.
+ * Thêm danh mục chuẩn chưa có (theo `code`, `default_model_url` = null: model mẫu do Admin upload). Đã có thì chỉ
+ * điền `cost_category` đang trống, không ghi đè tên hay giá trị Admin đã sửa; `default_model_url` giữ nguyên (model
+ * Admin đã upload), riêng đường dẫn tĩnh tạm của seed cũ (`/models/placeholders/...`) → null. Trả số danh mục mới tạo.
  */
 async function insertProductCategories(
   manager: EntityManager,
 ): Promise<number> {
   const rows: { inserted: boolean }[] = await manager.query(
     `INSERT INTO product_categories (code, name, cost_category, default_model_url, is_active)
-     SELECT code, name, cost_category, default_model_url, true
-     FROM unnest($1::varchar[], $2::varchar[], $3::varchar[], $4::varchar[])
-       AS t(code, name, cost_category, default_model_url)
+     SELECT code, name, cost_category, NULL, true
+     FROM unnest($1::varchar[], $2::varchar[], $3::varchar[])
+       AS t(code, name, cost_category)
      ON CONFLICT (code) DO UPDATE SET
        cost_category = COALESCE(product_categories.cost_category, EXCLUDED.cost_category),
-       default_model_url = COALESCE(product_categories.default_model_url, EXCLUDED.default_model_url)
+       default_model_url = CASE
+         WHEN starts_with(product_categories.default_model_url, $4) THEN NULL
+         ELSE product_categories.default_model_url
+       END
      RETURNING (xmax = 0) AS inserted`,
     [
       PRODUCT_CATEGORIES.map((c) => c.code),
       PRODUCT_CATEGORIES.map((c) => c.name),
       PRODUCT_CATEGORIES.map((c) => c.costCategory),
-      PRODUCT_CATEGORIES.map((c) => placeholderModelUrl(c.code)),
+      LEGACY_SEED_MODEL_PREFIX,
     ],
   );
   return rows.filter((row) => row.inserted).length;

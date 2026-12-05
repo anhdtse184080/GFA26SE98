@@ -147,6 +147,19 @@ export class UploadDesignVersionDto {
   @ArrayMaxSize(200)
   @IsUUID('all', { each: true })
   addressedCommentIds?: string[];
+
+  /**
+   * JSON: id các nháp phòng READY của bản hiện tại (Member upload DXF) gộp luôn vào version mới (nháp bị xóa, comment
+   * Member đánh dấu trong nháp → ADDRESSED). Không gửi = upload như cũ. Id sai / nháp của bản khác → 400
+   * INVALID_ROOM_DRAFTS.
+   * @example ["5d2a…"]
+   */
+  @IsOptional()
+  @Transform(parseJson)
+  @IsArray()
+  @ArrayMaxSize(200)
+  @IsUUID('all', { each: true })
+  roomDraftIds?: string[];
 }
 
 /** Điểm ghim trên mặt bằng (mét). */

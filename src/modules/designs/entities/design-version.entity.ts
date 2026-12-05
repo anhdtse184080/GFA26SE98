@@ -12,6 +12,7 @@ import {
 import { BusinessRuleError } from '../../../common/errors/index.js';
 import type {
   CadOpening,
+  CadRailing,
   CadScene,
   CadWall,
   PlanPoint,
@@ -425,7 +426,8 @@ export class DesignVersion {
    * Tường / cửa của một tầng có khác giữa `base` (file gốc) và `uploaded` không, với sai số `STRUCTURE_TOLERANCE_M`
    * (khác `compareScenes` chỉ làm tròn mm: hai giá trị nằm hai bên ngưỡng làm tròn sẽ bị coi là khác).
    * Tường: cùng số lượng, mỗi tường (viền ngoài + lỗ, vòng kín có thể bắt đầu ở điểm khác / đi ngược chiều) và mỗi đường
-   * tim (hai đầu có thể đảo) khớp một tường của bên kia. Cửa: ghép theo handle (không có handle thì theo vị trí).
+   * tim (hai đầu có thể đảo) khớp một tường của bên kia; lan can (`railings`, bản cũ không có = rỗng) tính vào tường.
+   * Cửa: ghép theo handle (không có handle thì theo vị trí).
    */
   static structureChanges(
     base: CadScene,
@@ -458,9 +460,19 @@ export class DesignVersion {
     ) =>
       (samePoint(p1, q1) && samePoint(p2, q2)) ||
       (samePoint(p1, q2) && samePoint(p2, q1));
+    // Lan can tính như tường (đổi lan can = đổi cấu trúc); kín so như vòng, hở so xuôi / ngược. Sàn, cầu thang không so.
+    const sameRailing = (a: CadRailing, b: CadRailing) =>
+      a.closed === b.closed &&
+      (a.closed
+        ? sameLoop(a.points, b.points)
+        : a.points.length === b.points.length &&
+          [a.points, [...a.points].reverse()].some((pts) =>
+            pts.every((p, i) => samePoint(p, b.points[i])),
+          ));
     const wallsChanged =
       !matchAll(base.walls, uploaded.walls, sameWall) ||
-      !matchAll(base.wallSegments, uploaded.wallSegments, sameSegment);
+      !matchAll(base.wallSegments, uploaded.wallSegments, sameSegment) ||
+      !matchAll(base.railings ?? [], uploaded.railings ?? [], sameRailing);
 
     const angleNear = (a: number, b: number) => {
       const d = Math.abs(a - b) % (2 * Math.PI);
