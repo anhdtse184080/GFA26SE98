@@ -1,0 +1,11 @@
+# Caddy (docker-compose.prod.yml): HTTPS tự động cho API, chuyển tiếp vào backend-api:3000.
+# API_DOMAIN lấy từ .env.production (vd api.arcnsync.online). DNS của tên miền phải trỏ về IP VM
+# và để "DNS only" trên Cloudflare thì Let's Encrypt mới cấp được chứng chỉ.
+{$API_DOMAIN} {
+	# Không bật `encode gzip`: trợ lý AI trả lời dạng SSE, nén có thể giữ dữ liệu lại thay vì đẩy ngay.
+	# Upload file (DXF, ảnh, model 3D, hợp đồng) có thể lớn.
+	request_body {
+		max_size 100MB
+	}
+	reverse_proxy backend-api:3000
+}

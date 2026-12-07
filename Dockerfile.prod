@@ -1,0 +1,24 @@
+# Image PRODUCTION (dùng với docker-compose.prod.yml). Bản dev hot-reload vẫn là `Dockerfile`.
+# Stage 1 build TypeScript → dist/, stage 2 chỉ giữ dependency runtime + dist + ai-knowledge.
+
+FROM node:24-alpine AS build
+WORKDIR /app
+COPY package.json package-lock.json ./
+RUN npm ci
+COPY . .
+RUN npm run build
+
+FROM node:24-alpine AS runtime
+ENV NODE_ENV=production
+WORKDIR /app
+COPY package.json package-lock.json ./
+RUN npm ci --omit=dev && npm cache clean --force
+COPY --from=build /app/dist ./dist
+# Seed đọc prompt trợ lý AI từ ai-knowledge/prompts; `ai:index` đọc tri thức RAG từ ai-knowledge/.
+COPY ai-knowledge ./ai-knowledge
+
+USER node
+EXPOSE 3000
+
+# Mỗi lần container khởi động: chạy migration còn thiếu + seed (idempotent, không tạo trùng) rồi bật API.
+CMD ["sh", "-c", "npm run typeorm -- migration:run && node dist/database/seeds/run-seed.js && node dist/main"]

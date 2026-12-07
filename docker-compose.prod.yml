@@ -1,0 +1,74 @@
+name: arcnsync-prod
+
+# Chạy trên VM production:
+#   docker compose -f docker-compose.prod.yml --env-file .env.production up -d --build
+# Bản dev (hot-reload, Adminer) vẫn là docker-compose.yml.
+
+x-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: '10m'
+    max-file: '3'
+
+services:
+  database:
+    # ParadeDB = PostgreSQL 17 + pgvector + pg_search: cùng image với docker-compose.yml.
+    image: paradedb/paradedb:0.27.1-pg17
+    command: postgres -c shared_preload_libraries=pg_search,pg_cron,pg_stat_statements
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:?Thiếu POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Thiếu POSTGRES_PASSWORD}
+      POSTGRES_DB: ${POSTGRES_DB:?Thiếu POSTGRES_DB}
+    # Không publish cổng 5432 ra Internet: chỉ backend-api trong mạng compose kết nối được.
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}']
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    logging: *default-logging
+
+  backend-api:
+    build:
+      context: .
+      dockerfile: Dockerfile.prod
+    restart: unless-stopped
+    depends_on:
+      database:
+        condition: service_healthy
+    env_file: .env.production
+    environment:
+      NODE_ENV: production
+      PORT: 3000
+      # Trong mạng compose, API gọi DB qua tên service, cổng nội bộ 5432.
+      POSTGRES_HOST: database
+      POSTGRES_PORT: 5432
+    # Chỉ mở trong mạng compose; Caddy là cửa duy nhất ra Internet.
+    expose:
+      - '3000'
+    logging: *default-logging
+
+  caddy:
+    # Reverse proxy + HTTPS tự động (Let's Encrypt), tự chuyển tiếp WebSocket cho socket.io.
+    image: caddy:2-alpine
+    restart: unless-stopped
+    depends_on:
+      - backend-api
+    ports:
+      - '80:80'
+      - '443:443'
+      - '443:443/udp'
+    environment:
+      API_DOMAIN: ${API_DOMAIN:?Thiếu API_DOMAIN}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    logging: *default-logging
+
+volumes:
+  postgres_data:
+  caddy_data:
+  caddy_config:

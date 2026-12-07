@@ -76,7 +76,19 @@ export class EnvironmentVariables {
   @MinLength(8)
   SEED_ADMIN_PASSWORD: string;
 
-  /** Tài khoản demo mỗi role do `npm run seed` tạo (ACTIVE, đăng nhập được ngay; bỏ qua khi production). */
+  /**
+   * Cho phép `npm run seed` tạo 4 tài khoản demo (Staff/Designer/Supplier/Customer) cả khi
+   * NODE_ENV=production (bản public dùng để demo). Mặc định tắt. Chuyển tay như `MAIL_SECURE`.
+   */
+  @Transform(({ obj }: { obj: Record<string, unknown> }) =>
+    obj.SEED_DEMO_ACCOUNTS === undefined
+      ? false
+      : parseBoolean(obj.SEED_DEMO_ACCOUNTS),
+  )
+  @IsBoolean()
+  SEED_DEMO_ACCOUNTS: boolean = false;
+
+  /** Tài khoản demo mỗi role do `npm run seed` tạo (ACTIVE, đăng nhập được ngay; production chỉ tạo khi `SEED_DEMO_ACCOUNTS=true`). */
   @IsEmail()
   SEED_STAFF_EMAIL: string = 'trang.nguyen@arcnsync.vn';
 

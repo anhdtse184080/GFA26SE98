@@ -31,6 +31,8 @@ try {
 const env = validateEnv(process.env);
 const isProduction = env.NODE_ENV === 'production';
 const withDevData = process.argv.includes('--dev');
+/** Production mặc định chỉ tạo Admin; `SEED_DEMO_ACCOUNTS=true` bật 4 tài khoản demo cho bản public. */
+const skipDemoAccounts = isProduction && !env.SEED_DEMO_ACCOUNTS;
 if (withDevData && isProduction) {
   console.error('[seed] NODE_ENV=production: không chạy seed:dev');
   process.exit(1);
@@ -53,7 +55,7 @@ try {
             email: env.SEED_DESIGNER2_EMAIL,
             password: env.SEED_DESIGNER2_PASSWORD,
           },
-      demoAccounts: isProduction
+      demoAccounts: skipDemoAccounts
         ? null
         : {
             STAFF: {
@@ -88,8 +90,10 @@ try {
       ? `[seed] Đã tạo Admin ${env.SEED_ADMIN_EMAIL}`
       : `[seed] Admin ${env.SEED_ADMIN_EMAIL} đã tồn tại, bỏ qua`,
   );
-  if (isProduction) {
-    console.log('[seed] NODE_ENV=production: bỏ qua tài khoản demo');
+  if (skipDemoAccounts) {
+    console.log(
+      '[seed] NODE_ENV=production: bỏ qua tài khoản demo (đặt SEED_DEMO_ACCOUNTS=true để tạo)',
+    );
   }
   for (const demo of result.demoUsers) {
     console.log(
