@@ -103,11 +103,22 @@ export class QuotationResponseDto extends QuotationSummaryResponseDto {
   costBreakdown: CostBreakdown;
   budget: QuotationBudgetDto;
   items: QuotationItemResponseDto[];
+  /**
+   * Số lần khách đã yêu cầu đổi báo giá trong vòng 3D hiện tại (mở lại bản 2D rồi duyệt lại → vòng mới, tính lại từ 0;
+   * báo giá bị hủy do mở lại bản 2D không tính).
+   */
+  changeRequestsUsed: number;
+  /**
+   * Giới hạn yêu cầu đổi báo giá mỗi vòng 3D (= `contracts.max_revisions_per_stage`). `changeRequestsUsed ≥
+   * changeRequestLimit` → yêu cầu đổi bị 422 QUOTATION_CHANGE_LIMIT_REACHED (vẫn chấp nhận được).
+   */
+  changeRequestLimit: number;
 
   static fromDetail(
     q: Quotation,
     items: readonly QuotationItem[],
     budgetLimit: string,
+    changeRequests: { used: number; limit: number },
   ): QuotationResponseDto {
     return Object.assign(
       QuotationSummaryResponseDto.fill(new QuotationResponseDto(), q),
@@ -121,6 +132,8 @@ export class QuotationResponseDto extends QuotationSummaryResponseDto {
           limit: budgetLimit,
         }),
         items: items.map((i) => QuotationItemResponseDto.from(i)),
+        changeRequestsUsed: changeRequests.used,
+        changeRequestLimit: changeRequests.limit,
       },
     );
   }

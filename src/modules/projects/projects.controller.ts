@@ -35,6 +35,7 @@ import {
   ProjectTeamResponseDto,
   ProjectTeamUpdateResponseDto,
   RoomAssignmentListResponseDto,
+  RoomAssignmentUpdateResponseDto,
 } from './dto/projects.response.dto.js';
 import { ProjectTeamService } from './project-team.service.js';
 import { ProjectsService } from './projects.service.js';
@@ -223,8 +224,8 @@ export class ProjectsController {
 
   /**
    * Lead giao phòng cho Lead hoặc Member (`designerId` null = bỏ giao); phòng không liệt kê giữ nguyên.
-   * Giao về chính Lead hoặc bỏ giao: nháp của phòng chuyển sang Lead và về DRAFT (không xóa); giao sang Member khác thì
-   * nháp cũ của phòng bị xóa.
+   * Không xóa nháp: giao về chính Lead hoặc bỏ giao → nháp của phòng chuyển sang Lead; giao cho Member → nháp chuyển
+   * sang Member đó (đều về DRAFT). Response kèm `movedDrafts[]` (`{ roomId, fromDesignerId, toDesignerId, count }`).
    * 422 ROOM_NOT_IN_APARTMENT | DESIGNER_NOT_IN_PROJECT.
    */
   @Roles('DESIGNER')
@@ -233,8 +234,8 @@ export class ProjectsController {
     @Param('id', new ParseUUIDPipe()) id: string,
     @Body() dto: UpdateRoomAssignmentsDto,
     @CurrentUser() actor: AuthUser,
-  ): Promise<RoomAssignmentListResponseDto> {
-    return RoomAssignmentListResponseDto.from(
+  ): Promise<RoomAssignmentUpdateResponseDto> {
+    return RoomAssignmentUpdateResponseDto.fromResult(
       await this.team.updateRoomAssignments(id, actor, dto.assignments),
     );
   }

@@ -242,7 +242,8 @@ export class DesignsController {
   }
 
   /**
-   * Tải file DXF của một tầng (`floorId`, bắt buộc khi version nhiều tầng). Chỉ Designer được giao và Admin;
+   * Tải file DXF của một tầng (`floorId`, bắt buộc khi version nhiều tầng). Chỉ Lead và Admin; Member → 403
+   * `DOWNLOAD_FORBIDDEN` (`details.reason = USE_ROOM_FILE`, dùng `GET /design-versions/:id/room-file`);
    * Customer / Staff: chỉ sau khi khách duyệt bản cuối (hồ sơ bàn giao) và trả đợt bàn giao, không thì 403
    * `DOWNLOAD_FORBIDDEN` (`details.reason`: `NOT_APPROVED` | `PAYMENT_REQUIRED`).
    */
@@ -282,7 +283,9 @@ export class DesignsController {
    * Concept: khách chọn 1 concept đã nộp (các concept khác giữ nguyên); đã chọn rồi → 422 STAGE_ALREADY_APPROVED.
    * Khách duyệt bản hiện tại hoặc một bản cũ; các bản mới hơn → SUPERSEDED. Còn comment gốc OPEN → 422 COMMENTS_OPEN.
    * Mặt bằng: còn món "Chưa xác định" → 422 UNKNOWN_BLOCKS; tạo bản RENDER_3D đầu tiên, dự án → PRODUCT_SELECTION.
-   * Sản phẩm: mọi món phải đã chọn (422 PRODUCTS_NOT_CHOSEN), dự án → QUOTING.
+   * Sản phẩm: không món nào chọn sản phẩm ngừng bán / supplier ngừng hợp tác (422 PRODUCTS_UNAVAILABLE,
+   * `details.elements[]` = `{ elementId, productId, productName }`), mọi món phải đã chọn (422 PRODUCTS_NOT_CHOSEN),
+   * dự án → QUOTING.
    */
   @Roles('CUSTOMER')
   @Post('design-versions/:id/approval')
@@ -632,7 +635,10 @@ export class DesignsController {
     );
   }
 
-  /** Sản phẩm đang bán cùng danh mục với món (mọi supplier), rẻ trước, kèm kết quả so kích thước. */
+  /**
+   * Sản phẩm đang bán cùng danh mục với món (mọi supplier), rẻ trước, kèm kết quả so kích thước.
+   * Customer: đợt LAYOUT_2D chưa PAID → 422 PREVIOUS_MILESTONE_UNPAID (đợt không có / CANCELLED → không chặn).
+   */
   @Roles('CUSTOMER', 'DESIGNER', 'STAFF', 'ADMIN')
   @Get('design-elements/:id/product-options')
   async productOptions(

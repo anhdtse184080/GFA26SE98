@@ -28,10 +28,11 @@ import { RevisionRequest } from '../../../src/modules/designs/entities/revision-
 import { RoomEditDraft } from '../../../src/modules/designs/entities/room-edit-draft.entity.js';
 import { RevisionRequestsRepository } from '../../../src/modules/designs/revision-requests.repository.js';
 import { RoomEditDraftsRepository } from '../../../src/modules/designs/room-edit-drafts.repository.js';
-import type { Product } from '../../../src/modules/products/entities/product.entity.js';
+import { Product } from '../../../src/modules/products/entities/product.entity.js';
 import { ProductsService } from '../../../src/modules/products/products.service.js';
 import type { ProjectStatus } from '../../../src/modules/projects/entities/project.entity.js';
 import type { Quotation } from '../../../src/modules/quotations/entities/quotation.entity.js';
+import { SupplierProfile } from '../../../src/modules/users/entities/supplier-profile.entity.js';
 import { QuotationsRepository } from '../../../src/modules/quotations/quotations.repository.js';
 import {
   build,
@@ -565,10 +566,12 @@ export async function createDesignsHarness(
     assetStore.set(a.id, a);
     return a;
   };
+  /** Sản phẩm đang bán, supplier đang hợp tác (đổi qua `status`, `supplier.partnershipStatus`). */
   const addProduct = (overrides: Partial<Product> = {}) => {
-    const p = {
+    const supplierId = overrides.supplierId ?? uuid();
+    const p = build(Product, {
       id: uuid(),
-      supplierId: uuid(),
+      supplierId,
       categoryId: uuid(),
       name: 'Sofa da',
       unit: 'cái',
@@ -577,8 +580,13 @@ export async function createDesignsHarness(
       widthMm: 2000,
       depthMm: 900,
       heightMm: 800,
+      supplier: build(SupplierProfile, {
+        userId: supplierId,
+        companyName: 'NCC Demo',
+        partnershipStatus: 'ACTIVE',
+      }),
       ...overrides,
-    } as unknown as Product;
+    } as unknown as Partial<Product>);
     productStore.set(p.id, p);
     return p;
   };

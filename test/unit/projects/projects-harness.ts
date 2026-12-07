@@ -57,6 +57,7 @@ export function createProjectsHarness(
   members.isMember.mockResolvedValue(false);
   members.findAssignedRoomIds.mockResolvedValue([]);
   members.reassignRoomsOfDesigner.mockResolvedValue([]);
+  members.transferDraftsOfRoom.mockResolvedValue([]);
   members.findMemberProjectIds.mockResolvedValue(new Set());
   members.findAssignmentsOfDesigner.mockResolvedValue([]);
 

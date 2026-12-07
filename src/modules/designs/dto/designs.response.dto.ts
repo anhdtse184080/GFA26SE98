@@ -234,6 +234,11 @@ export class ElementSelectionResponseDto {
   heightMm: number | null;
   /** Thông số sản phẩm (gồm hướng model, cao độ treo mặc định) */
   specifications: Record<string, unknown> | null;
+  /**
+   * Sản phẩm còn bán được (ACTIVE, supplier đang hợp tác). `false` = "Ngừng bán": duyệt bản chọn sản phẩm bị chặn
+   * (422 PRODUCTS_UNAVAILABLE) tới khi Designer đổi mẫu khác.
+   */
+  available: boolean;
 
   /** `selection` phải được tải kèm `product.supplier`. */
   static from(
@@ -260,6 +265,7 @@ export class ElementSelectionResponseDto {
       depthMm: product.depthMm,
       heightMm: product.heightMm,
       specifications: product.specifications,
+      available: product.isVisibleToBuyers(),
     });
   }
 }

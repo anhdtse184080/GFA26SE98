@@ -52,6 +52,21 @@ export interface ReassignedRoom {
   toDesignerId: string;
 }
 
+/** Nháp của một phòng đổi chủ khi Lead giao lại phòng. */
+export interface MovedRoomDrafts {
+  roomId: string;
+  /** Chủ cũ của nháp. */
+  fromDesignerId: string;
+  /** Người nhận phòng (Member mới), hoặc Lead khi bỏ giao / Lead nhận lại phòng. */
+  toDesignerId: string;
+  count: number;
+}
+
+export interface RoomAssignmentsUpdateResult {
+  assignments: RoomAssignment[];
+  movedDrafts: MovedRoomDrafts[];
+}
+
 export interface TeamUpdateResult {
   team: ProjectTeam;
   /** Phòng của người rời đội, trả về Lead. */
@@ -251,9 +266,10 @@ export class ProjectTeamService {
   // ---------- Lead giao phòng ----------
 
   /**
-   * Lead giao phòng: `designerId` null = bỏ giao (phòng về Lead phụ trách); phòng không liệt kê giữ nguyên. Phòng giao về
-   * chính Lead hoặc bỏ giao: nháp của phòng chuyển sang Lead và về DRAFT (như `applyTeam` khi một người rời đội), không
-   * xóa. Chỉ khi phòng giao sang một Member khác thì nháp cũ của phòng bị xóa.
+   * Lead giao phòng: `designerId` null = bỏ giao (phòng về Lead phụ trách); phòng không liệt kê giữ nguyên. Không xóa
+   * nháp nào: phòng giao về chính Lead hoặc bỏ giao → nháp của phòng chuyển sang Lead (về DRAFT, như `applyTeam` khi một
+   * người rời đội); phòng giao cho một Member → nháp chuyển sang Member đó (về DRAFT), người nhận sửa tiếp từ thay đổi
+   * của người trước. Trả kèm `movedDrafts` (số nháp đổi chủ theo phòng, chủ cũ, người nhận).
    * @throws NotFoundError `PROJECT_NOT_FOUND`
    * @throws ForbiddenError `NOT_PROJECT_DESIGNER`
    * @throws RequestValidationError một phòng xuất hiện hai lần
@@ -263,7 +279,7 @@ export class ProjectTeamService {
     id: string,
     actor: AuthUser,
     items: readonly RoomAssignmentInput[],
-  ): Promise<RoomAssignment[]> {
+  ): Promise<RoomAssignmentsUpdateResult> {
     const project = await this.projects.getAccessibleProject(id, actor);
     this.projects.assertProjectLead(project, actor);
     project.assertNotClosed();
@@ -295,18 +311,29 @@ export class ProjectTeamService {
         );
       }
     }
+    const movedDrafts: MovedRoomDrafts[] = [];
     await this.uow.run(async () => {
       const current = await this.members.findAssignments(id);
       for (const { roomId, designerId } of items) {
         const assigned = current.find((a) => a.roomId === roomId);
         if ((assigned?.designerId ?? null) === designerId) continue;
-        // Giao về Lead ("Take over") hoặc bỏ giao ("Unassigned": phòng do Lead phụ trách): nháp chuyển sang Lead (về
-        // DRAFT), như khi một người rời đội; chỉ giao sang Member khác mới bỏ nháp cũ.
-        const lead = project.designerId;
-        if (lead && (designerId === null || designerId === lead)) {
-          await this.members.transferDraftsOfRoomToLead(id, roomId, lead);
-        } else {
-          await this.members.removeDraftsOfRoom(id, roomId);
+        // Giao về Lead ("Take over") hoặc bỏ giao ("Unassigned": phòng do Lead phụ trách): nháp chuyển sang Lead; giao
+        // cho Member: nháp chuyển sang Member đó. Đều về DRAFT, không xóa.
+        const target = designerId ?? project.designerId;
+        if (target) {
+          const moved = await this.members.transferDraftsOfRoom(
+            id,
+            roomId,
+            target,
+          );
+          for (const { fromDesignerId, count } of moved) {
+            movedDrafts.push({
+              roomId,
+              fromDesignerId,
+              toDesignerId: target,
+              count,
+            });
+          }
         }
         if (designerId === null) {
           await this.members.removeAssignment(id, roomId);
@@ -324,7 +351,10 @@ export class ProjectTeamService {
         }
       }
     });
-    return this.members.findAssignments(id);
+    return {
+      assignments: await this.members.findAssignments(id),
+      movedDrafts,
+    };
   }
 
   // ---------- Private ----------

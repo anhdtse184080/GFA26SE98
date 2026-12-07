@@ -63,42 +63,67 @@ describe('UT_RoomAssignments', () => {
     expect(h.uow.runs).toBe(1);
   });
 
-  it('UT_RoomAssignments UTCID02 - giao lại phòng cho Member khác → nháp cũ của phòng bị xóa', async () => {
+  it('UT_RoomAssignments UTCID02 - giao lại phòng từ Member A sang Member B → nháp của A chuyển sang B (về DRAFT), không xóa', async () => {
     const { h, lead, memberA, memberB, project, rooms, assignment } = setup();
-    const current = assignment(rooms[0].id, memberA.id);
-    h.members.findAssignments.mockResolvedValue([current]);
-
-    await h.team.updateRoomAssignments(project.id, authOf(lead), [
-      { roomId: rooms[0].id, designerId: memberB.id },
+    const kitchen = rooms[0];
+    h.members.findAssignments.mockResolvedValue([
+      assignment(kitchen.id, memberA.id),
+    ]);
+    // A có 1 nháp ở phòng: repository đổi chủ sang B, đặt lại DRAFT và trả số nháp theo chủ cũ.
+    h.members.transferDraftsOfRoom.mockResolvedValue([
+      { fromDesignerId: memberA.id, count: 1 },
     ]);
 
-    expect(h.members.removeDraftsOfRoom).toHaveBeenCalledWith(
+    const result = await h.team.updateRoomAssignments(project.id, authOf(lead), [
+      { roomId: kitchen.id, designerId: memberB.id },
+    ]);
+
+    expect(h.members.transferDraftsOfRoom).toHaveBeenCalledWith(
       project.id,
-      rooms[0].id,
+      kitchen.id,
+      memberB.id,
     );
-    expect(h.members.transferDraftsOfRoomToLead).not.toHaveBeenCalled();
     expect(h.members.saveAssignment).toHaveBeenCalledWith(
-      expect.objectContaining({ roomId: rooms[0].id, designerId: memberB.id }),
+      expect.objectContaining({ roomId: kitchen.id, designerId: memberB.id }),
     );
+    expect(result.movedDrafts).toEqual([
+      {
+        roomId: kitchen.id,
+        fromDesignerId: memberA.id,
+        toDesignerId: memberB.id,
+        count: 1,
+      },
+    ]);
+    expect(h.uow.runs).toBe(1);
   });
 
-  it('UT_RoomAssignments UTCID03 - giao lại phòng cho Lead → nháp chuyển sang Lead (về DRAFT)', async () => {
+  it('UT_RoomAssignments UTCID03 - giao lại phòng cho Lead (Take over) → nháp chuyển sang Lead (về DRAFT)', async () => {
     const { h, lead, memberA, project, rooms, assignment } = setup();
     h.members.findAssignments.mockResolvedValue([
       assignment(rooms[1].id, memberA.id),
     ]);
+    h.members.transferDraftsOfRoom.mockResolvedValue([
+      { fromDesignerId: memberA.id, count: 2 },
+    ]);
 
-    await h.team.updateRoomAssignments(project.id, authOf(lead), [
+    const result = await h.team.updateRoomAssignments(project.id, authOf(lead), [
       { roomId: rooms[1].id, designerId: lead.id },
     ]);
 
-    // transferDraftsOfRoomToLead chuyển chủ nháp sang Lead và đặt lại DRAFT (ở repository).
-    expect(h.members.transferDraftsOfRoomToLead).toHaveBeenCalledWith(
+    // transferDraftsOfRoom chuyển chủ nháp sang Lead và đặt lại DRAFT (ở repository).
+    expect(h.members.transferDraftsOfRoom).toHaveBeenCalledWith(
       project.id,
       rooms[1].id,
       lead.id,
     );
-    expect(h.members.removeDraftsOfRoom).not.toHaveBeenCalled();
+    expect(result.movedDrafts).toEqual([
+      {
+        roomId: rooms[1].id,
+        fromDesignerId: memberA.id,
+        toDesignerId: lead.id,
+        count: 2,
+      },
+    ]);
   });
 
   it('UT_RoomAssignments UTCID06 - bỏ giao phòng (designerId null) → nháp chuyển sang Lead (về DRAFT), không xóa', async () => {
@@ -111,16 +136,36 @@ describe('UT_RoomAssignments', () => {
       { roomId: rooms[0].id, designerId: null },
     ]);
 
-    expect(h.members.transferDraftsOfRoomToLead).toHaveBeenCalledWith(
+    expect(h.members.transferDraftsOfRoom).toHaveBeenCalledWith(
       project.id,
       rooms[0].id,
       lead.id,
     );
-    expect(h.members.removeDraftsOfRoom).not.toHaveBeenCalled();
     expect(h.members.removeAssignment).toHaveBeenCalledWith(
       project.id,
       rooms[0].id,
     );
+  });
+
+  it('UT_RoomAssignments UTCID07 - phòng không có nháp / giao lại đúng người cũ → movedDrafts rỗng, không đổi gì', async () => {
+    const { h, lead, memberA, memberB, project, rooms, assignment } = setup();
+    h.members.findAssignments.mockResolvedValue([
+      assignment(rooms[0].id, memberA.id),
+    ]);
+
+    const result = await h.team.updateRoomAssignments(project.id, authOf(lead), [
+      { roomId: rooms[0].id, designerId: memberA.id }, // giữ nguyên
+      { roomId: rooms[1].id, designerId: memberB.id }, // chưa có nháp
+    ]);
+
+    expect(h.members.transferDraftsOfRoom).toHaveBeenCalledTimes(1);
+    expect(h.members.transferDraftsOfRoom).toHaveBeenCalledWith(
+      project.id,
+      rooms[1].id,
+      memberB.id,
+    );
+    expect(result.movedDrafts).toEqual([]);
+    expect(result.assignments).toHaveLength(1);
   });
 
   it('UT_RoomAssignments UTCID04 - người gọi là Member → ForbiddenError NOT_PROJECT_DESIGNER', async () => {

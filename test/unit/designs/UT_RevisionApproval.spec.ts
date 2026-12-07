@@ -2,8 +2,38 @@ import { describe, expect, it } from 'vitest';
 import { BusinessRuleError } from '../../../src/common/errors/index.js';
 import { ProductSelection } from '../../../src/modules/designs/entities/product-selection.entity.js';
 import { RENDER_APPROVED_EVENT } from '../../../src/modules/designs/entities/design-version.entity.js';
+import { ElementSelectionResponseDto } from '../../../src/modules/designs/dto/designs.response.dto.js';
+import type { Product } from '../../../src/modules/products/entities/product.entity.js';
 import { build, caught, uuid } from '../../helpers/index.js';
 import { createDesignsHarness } from './designs-harness.js';
+
+type Harness = Awaited<ReturnType<typeof createDesignsHarness>>;
+
+/** Bản RENDER_3D chờ duyệt (dự án PRODUCT_SELECTION, đợt LAYOUT_2D đã trả) với các món đã chọn `products`. */
+async function renderWithProducts(configure: (h: Harness) => Product[]) {
+  const h = await createDesignsHarness({ projectStatus: 'PRODUCT_SELECTION' });
+  h.milestone('LAYOUT_2D').status = 'PAID';
+  const v = h.addVersion({ versionType: 'RENDER_3D' });
+  const elements = configure(h).map((p) => {
+    const elementId = uuid();
+    h.addElement(v, {
+      id: elementId,
+      categoryId: p.categoryId,
+      selection: build(ProductSelection, {
+        id: uuid(),
+        designElementId: elementId,
+        productId: p.id,
+        quantity: '1',
+        unitPriceSnapshot: p.price,
+        recommendationId: null,
+        selectedById: h.lead.id,
+        note: null,
+      }),
+    });
+    return { elementId, product: p };
+  });
+  return { h, v, elements };
+}
 
 describe('UT_RevisionApproval', () => {
   it('UT_RevisionApproval UTCID01 - version SUBMITTED, còn lượt sửa → REVISION_REQUESTED và lưu yêu cầu sửa', async () => {
@@ -124,5 +154,95 @@ describe('UT_RevisionApproval', () => {
     expect(h.project.status).toBe('QUOTING');
     // Báo giá nháp do listener của module quotations tạo khi nhận event này (cùng transaction).
     expect(emitted).toEqual([{ versionId: v.id, projectId: h.project.id, actorId: h.customer.id }]);
+  });
+
+  it('UT_RevisionApproval UTCID08 - một món chọn sản phẩm INACTIVE → BusinessRuleError PRODUCTS_UNAVAILABLE kèm danh sách; không duyệt', async () => {
+    const { h, v, elements } = await renderWithProducts((h) => [
+      h.addProduct({ name: 'Sofa còn bán' }),
+      h.addProduct({ name: 'Đèn ngừng bán', status: 'INACTIVE' }),
+    ]);
+
+    const error = await caught(h.designProducts.approve(v.id, h.asCustomer));
+
+    expect(error).toBeInstanceOf(BusinessRuleError);
+    expect(error.code).toBe('PRODUCTS_UNAVAILABLE');
+    expect(error.details).toEqual({
+      elements: [
+        { elementId: elements[1].elementId, productId: elements[1].product.id, productName: 'Đèn ngừng bán' },
+      ],
+    });
+    expect(v.status).toBe('SUBMITTED');
+    expect(h.project.status).toBe('PRODUCT_SELECTION');
+    expect(h.milestone('RENDER_3D').status).toBe('PENDING');
+  });
+
+  it('UT_RevisionApproval UTCID09 - supplier ngừng hợp tác (SUSPENDED) → BusinessRuleError PRODUCTS_UNAVAILABLE', async () => {
+    const { h, v, elements } = await renderWithProducts((h) => {
+      const p = h.addProduct({ name: 'Tủ áo' });
+      p.supplier!.partnershipStatus = 'SUSPENDED';
+      return [p];
+    });
+
+    const error = await caught(h.designProducts.approve(v.id, h.asCustomer));
+
+    expect(error).toBeInstanceOf(BusinessRuleError);
+    expect(error.code).toBe('PRODUCTS_UNAVAILABLE');
+    expect(error.details).toEqual({
+      elements: [{ elementId: elements[0].elementId, productId: elements[0].product.id, productName: 'Tủ áo' }],
+    });
+    expect(v.status).toBe('SUBMITTED');
+  });
+
+  it('UT_RevisionApproval UTCID10 - sản phẩm ngừng bán được kiểm trước PRODUCTS_NOT_CHOSEN', async () => {
+    const { h, v } = await renderWithProducts((h) => [h.addProduct({ status: 'INACTIVE' })]);
+    h.addElement(v, { categoryId: uuid(), selection: null });
+
+    const error = await caught(h.designProducts.approve(v.id, h.asCustomer));
+
+    expect(error.code).toBe('PRODUCTS_UNAVAILABLE');
+  });
+
+  it('UT_RevisionApproval UTCID11 - mọi sản phẩm còn bán, supplier đang hợp tác → APPROVED', async () => {
+    const { h, v } = await renderWithProducts((h) => [h.addProduct(), h.addProduct()]);
+
+    await h.designProducts.approve(v.id, h.asCustomer);
+
+    expect(v.status).toBe('APPROVED');
+    expect(h.project.status).toBe('QUOTING');
+  });
+
+  it('UT_RevisionApproval UTCID12 - findQuotableSelections (listener tạo báo giá, kể cả job tự duyệt) với sản phẩm INACTIVE → PRODUCTS_UNAVAILABLE', async () => {
+    const { h, v, elements } = await renderWithProducts((h) => [h.addProduct({ name: 'Ghế', status: 'INACTIVE' })]);
+
+    const error = await caught(h.designs.findQuotableSelections(v.id));
+
+    expect(error).toBeInstanceOf(BusinessRuleError);
+    expect(error.code).toBe('PRODUCTS_UNAVAILABLE');
+    expect(error.details).toEqual({
+      elements: [{ elementId: elements[0].elementId, productId: elements[0].product.id, productName: 'Ghế' }],
+    });
+  });
+
+  it('UT_RevisionApproval UTCID13 - job tự duyệt bản có sản phẩm ngừng bán → PRODUCTS_UNAVAILABLE, không duyệt', async () => {
+    const { h, v } = await renderWithProducts((h) => [h.addProduct({ status: 'INACTIVE' })]);
+
+    const error = await caught(h.designProducts.autoApproveStage(h.project.id, 'RENDER_3D'));
+
+    expect(error.code).toBe('PRODUCTS_UNAVAILABLE');
+    expect(v.status).toBe('SUBMITTED');
+  });
+
+  it('UT_RevisionApproval UTCID14 - ElementSelectionResponseDto.available = false khi sản phẩm INACTIVE / supplier ngừng hợp tác, true khi còn bán', async () => {
+    const { h, elements } = await renderWithProducts((h) => {
+      const suspended = h.addProduct();
+      suspended.supplier!.partnershipStatus = 'ENDED';
+      return [h.addProduct(), h.addProduct({ status: 'INACTIVE' }), suspended];
+    });
+    const available = elements.map(({ elementId }) => {
+      const element = h.elementStore.get(elementId)!;
+      element.selection!.product = h.productStore.get(element.selection!.productId);
+      return ElementSelectionResponseDto.from(elementId, element.selection!).available;
+    });
+    expect(available).toEqual([true, false, false]);
   });
 });

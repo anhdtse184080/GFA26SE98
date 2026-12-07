@@ -6,6 +6,7 @@ import type { Project, ProjectStatus } from '../entities/project.entity.js';
 import type { RoomAssignment } from '../entities/room-assignment.entity.js';
 import type {
   ProjectTeam,
+  RoomAssignmentsUpdateResult,
   TeamPerson,
   TeamUpdateResult,
 } from '../project-team.service.js';
@@ -180,6 +181,32 @@ export class RoomAssignmentListResponseDto {
   static from(items: RoomAssignment[]): RoomAssignmentListResponseDto {
     return Object.assign(new RoomAssignmentListResponseDto(), {
       items: items.map((a) => RoomAssignmentResponseDto.from(a)),
+    });
+  }
+}
+
+export class MovedRoomDraftsResponseDto {
+  roomId: string;
+  /** Chủ cũ của nháp */
+  fromDesignerId: string;
+  /** Người nhận: Member mới được giao phòng, hoặc Lead (bỏ giao / Lead nhận lại phòng) */
+  toDesignerId: string;
+  /** Số nháp đổi chủ (về DRAFT) */
+  count: number;
+}
+
+/** Kết quả Lead giao phòng: phân công hiện tại + nháp đã đổi chủ (không nháp nào bị xóa). */
+export class RoomAssignmentUpdateResponseDto extends RoomAssignmentListResponseDto {
+  movedDrafts: MovedRoomDraftsResponseDto[];
+
+  static fromResult(
+    result: RoomAssignmentsUpdateResult,
+  ): RoomAssignmentUpdateResponseDto {
+    return Object.assign(new RoomAssignmentUpdateResponseDto(), {
+      items: result.assignments.map((a) => RoomAssignmentResponseDto.from(a)),
+      movedDrafts: result.movedDrafts.map((m) =>
+        Object.assign(new MovedRoomDraftsResponseDto(), m),
+      ),
     });
   }
 }

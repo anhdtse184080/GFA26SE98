@@ -164,28 +164,36 @@ export class ProjectMembersRepository {
     );
   }
 
-  /** Chuyển nháp của phòng sang Lead và về DRAFT, để Lead xem lại trước khi gộp (ghi theo tên bảng, xem `transferDraftsOfDesigner`). */
-  async transferDraftsOfRoomToLead(
+  /**
+   * Chuyển mọi nháp của phòng (mọi version của dự án) sang `toDesignerId` và về DRAFT (ghi theo tên bảng, xem
+   * `transferDraftsOfDesigner`). Trả số nháp đã đổi chủ theo chủ cũ; nháp vốn của `toDesignerId` vẫn về DRAFT nhưng
+   * không tính.
+   */
+  async transferDraftsOfRoom(
     projectId: string,
     roomId: string,
-    leadId: string,
-  ): Promise<void> {
-    await this.tx.manager.query(
-      `UPDATE room_edit_drafts
-       SET designer_id = $3, status = 'DRAFT', updated_at = now()
-       WHERE room_id = $2
-         AND design_version_id IN (SELECT id FROM design_versions WHERE project_id = $1)`,
-      [projectId, roomId, leadId],
-    );
-  }
-
-  /** Xóa nháp của một phòng khi phòng đổi người phụ trách (ghi theo tên bảng, xem `transferDraftsOfDesigner`). */
-  async removeDraftsOfRoom(projectId: string, roomId: string): Promise<void> {
-    await this.tx.manager.query(
-      `DELETE FROM room_edit_drafts
-       WHERE room_id = $2
-         AND design_version_id IN (SELECT id FROM design_versions WHERE project_id = $1)`,
-      [projectId, roomId],
-    );
+    toDesignerId: string,
+  ): Promise<{ fromDesignerId: string; count: number }[]> {
+    const rows: { from_designer_id: string; count: number }[] =
+      await this.tx.manager.query(
+        `WITH moved AS (
+           UPDATE room_edit_drafts d
+           SET designer_id = $3, status = 'DRAFT', updated_at = now()
+           FROM room_edit_drafts o
+           WHERE o.id = d.id
+             AND d.room_id = $2
+             AND d.design_version_id IN (SELECT id FROM design_versions WHERE project_id = $1)
+           RETURNING o.designer_id AS from_designer_id
+         )
+         SELECT from_designer_id, count(*)::int AS count
+         FROM moved
+         WHERE from_designer_id <> $3
+         GROUP BY from_designer_id`,
+        [projectId, roomId, toDesignerId],
+      );
+    return rows.map((r) => ({
+      fromDesignerId: r.from_designer_id,
+      count: Number(r.count),
+    }));
   }
 }

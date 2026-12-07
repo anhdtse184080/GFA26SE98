@@ -46,7 +46,10 @@ import {
 } from './quotations.service.js';
 
 const toResponse = (d: QuotationDetail): QuotationResponseDto =>
-  QuotationResponseDto.fromDetail(d.quotation, d.items, d.budgetLimit);
+  QuotationResponseDto.fromDetail(d.quotation, d.items, d.budgetLimit, {
+    used: d.changeRequestsUsed,
+    limit: d.changeRequestLimit,
+  });
 
 const HANDOVER_UPLOAD_BODY = {
   schema: {
@@ -134,6 +137,8 @@ export class QuotationsController {
   /**
    * Khách yêu cầu đổi kèm lý do: SENT → CHANGES_REQUESTED, bản RENDER_3D đã duyệt → REVISION_REQUESTED
    * (lý do ghi `revision_requests`), dự án → PRODUCT_SELECTION. Lần duyệt sau tạo báo giá mới.
+   * Hết lượt (mỗi vòng 3D tối đa `contracts.max_revisions_per_stage` lần) → 422 QUOTATION_CHANGE_LIMIT_REACHED
+   * (`details`: `{ limit, used }`); khách vẫn chấp nhận được.
    */
   @Roles('CUSTOMER')
   @Post('quotations/:id/revision-requests')

@@ -55,6 +55,11 @@ export async function createQuotationsHarness(
     return Promise.resolve(q);
   });
   repo.saveState.mockResolvedValue();
+  repo.countByVersionIdsAndStatus.mockImplementation((versionIds, status) =>
+    Promise.resolve(
+      [...store.values()].filter((q) => versionIds.includes(q.designVersionId) && q.status === status).length,
+    ),
+  );
   repo.findAcceptedByVersion.mockImplementation((versionId: string) =>
     Promise.resolve(
       [...store.values()].find((q) => q.designVersionId === versionId && q.status === 'ACCEPTED') ?? null,

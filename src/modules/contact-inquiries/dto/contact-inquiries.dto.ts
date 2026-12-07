@@ -14,6 +14,7 @@ import {
 } from 'class-validator';
 import {
   normalizeEmail,
+  PHONE_MESSAGE,
   PHONE_PATTERN,
   toBoolean,
   trim,
@@ -48,9 +49,7 @@ export class CreateContactInquiryDto {
   /** @example 0901234567 */
   @IsOptional()
   @Transform(trim)
-  @Matches(PHONE_PATTERN, {
-    message: 'phone gồm 9–15 chữ số, có thể bắt đầu bằng +',
-  })
+  @Matches(PHONE_PATTERN, { message: PHONE_MESSAGE })
   phone?: string;
 
   @IsIn(CONTACT_INQUIRY_TOPICS)

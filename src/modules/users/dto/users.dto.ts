@@ -19,6 +19,7 @@ import { PaginationQueryDto } from '../../../common/pagination/pagination-query.
 import { IsOptionalNotNull } from '../../../common/validation/optional.js';
 import {
   normalizeEmail,
+  PHONE_MESSAGE,
   PHONE_PATTERN,
   toBoolean,
   trim,
@@ -30,8 +31,6 @@ import {
   type UserStatus,
   type UserStatusAction,
 } from '../entities/user.entity.js';
-
-const PHONE_MESSAGE = 'phải gồm 9–15 chữ số, có thể bắt đầu bằng +';
 
 // ---------- Tạo tài khoản (Admin) ----------
 
@@ -110,7 +109,7 @@ export class CreateSupplierProfileDto {
   /** @example 0281234567 */
   @IsOptional()
   @Transform(trim)
-  @Matches(PHONE_PATTERN, { message: `contactPhone ${PHONE_MESSAGE}` })
+  @Matches(PHONE_PATTERN, { message: PHONE_MESSAGE })
   contactPhone?: string;
 
   /** @example https://abc-noithat.vn */
@@ -149,7 +148,7 @@ export class CreateAccountDto {
   /** @example 0901234567 */
   @IsOptional()
   @Transform(trim)
-  @Matches(PHONE_PATTERN, { message: `phone ${PHONE_MESSAGE}` })
+  @Matches(PHONE_PATTERN, { message: PHONE_MESSAGE })
   phone?: string;
 
   /**
@@ -243,7 +242,7 @@ export class UpdateMeSupplierProfileDto {
   /** @example 0281234567 */
   @IsOptional()
   @Transform(trim)
-  @Matches(PHONE_PATTERN, { message: `contactPhone ${PHONE_MESSAGE}` })
+  @Matches(PHONE_PATTERN, { message: PHONE_MESSAGE })
   contactPhone?: string | null;
 
   /** @example https://abc-noithat.vn */
@@ -284,7 +283,7 @@ class UpdateContactDto {
   /** @example 0901234567 */
   @IsOptional()
   @Transform(trim)
-  @Matches(PHONE_PATTERN, { message: `phone ${PHONE_MESSAGE}` })
+  @Matches(PHONE_PATTERN, { message: PHONE_MESSAGE })
   phone?: string | null;
 }
 

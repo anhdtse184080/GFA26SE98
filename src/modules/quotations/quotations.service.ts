@@ -74,6 +74,16 @@ export interface QuotationDetail {
   items: QuotationItem[];
   /** `budget_max × (1 + tolerance/100)`, string 2 chữ số thập phân. */
   budgetLimit: string;
+  /** Số lần khách đã yêu cầu đổi báo giá trong vòng 3D hiện tại (`changeRequestUsage`). */
+  changeRequestsUsed: number;
+  /** Giới hạn yêu cầu đổi báo giá mỗi vòng 3D (= `contracts.max_revisions_per_stage`). */
+  changeRequestLimit: number;
+}
+
+/** Lượt khách yêu cầu đổi báo giá trong vòng 3D hiện tại so với giới hạn. */
+interface ChangeRequestUsage {
+  used: number;
+  limit: number;
 }
 
 export interface QuotationFile {
@@ -346,8 +356,11 @@ export class QuotationsService {
   /**
    * Khách yêu cầu đổi: SENT → CHANGES_REQUESTED; bản RENDER_3D đã duyệt → REVISION_REQUESTED (ghi `revision_requests`
    * với lý do); dự án QUOTING → PRODUCT_SELECTION. Cùng một transaction; commit xong email Staff phụ trách.
+   * Giới hạn: số báo giá CHANGES_REQUESTED của vòng 3D hiện tại < `contracts.max_revisions_per_stage` (cùng giá trị
+   * giới hạn sửa Major). Báo giá bị hủy khi khách mở lại bản 2D nằm ở vòng 3D cũ nên không tính.
    * @throws ForbiddenError `NOT_PROJECT_CUSTOMER`
-   * @throws BusinessRuleError `INVALID_QUOTATION_STATUS_TRANSITION` | `INVALID_PROJECT_STATUS_TRANSITION`
+   * @throws BusinessRuleError `QUOTATION_CHANGE_LIMIT_REACHED` (`details`: `{ limit, used }`)
+   *   | `INVALID_QUOTATION_STATUS_TRANSITION` | `INVALID_PROJECT_STATUS_TRANSITION`
    */
   async requestChanges(
     id: string,
@@ -357,6 +370,14 @@ export class QuotationsService {
     const { project } = await this.getForCustomer(id, actor);
     await this.uow.run(async () => {
       const locked = await this.lockOrThrow(id);
+      const { used, limit } = await this.changeRequestUsage(project.id);
+      if (used >= limit) {
+        throw new BusinessRuleError(
+          'QUOTATION_CHANGE_LIMIT_REACHED',
+          'Đã dùng hết lượt yêu cầu đổi báo giá; khách chấp nhận báo giá hoặc trao đổi với Staff phụ trách',
+          { limit, used },
+        );
+      }
       locked.requestChanges();
       await this.quotations.saveState(locked);
       await this.designs.reopenApprovedRender(
@@ -443,6 +464,9 @@ export class QuotationsService {
   }
 
   private async detailOf(quotation: Quotation): Promise<QuotationDetail> {
+    const { used, limit } = await this.changeRequestUsage(
+      quotation.designVersion!.projectId,
+    );
     return {
       quotation,
       items: await this.quotations.findItems(quotation.id),
@@ -450,7 +474,28 @@ export class QuotationsService {
         quotation.budgetMaxSnapshot,
         quotation.tolerancePercentSnapshot,
       ).toFixed(2),
+      changeRequestsUsed: used,
+      changeRequestLimit: limit,
     };
+  }
+
+  /**
+   * Lượt yêu cầu đổi báo giá đã dùng = báo giá CHANGES_REQUESTED trỏ tới một version RENDER_3D của vòng 3D hiện tại
+   * (`DesignsService.currentRenderRoundVersionIds`); mở lại bản 2D rồi duyệt lại bắt đầu vòng mới (lượt tính lại từ 0).
+   * Giới hạn = `DesignsService.maxRevisionsPerStage` (như giới hạn sửa Major).
+   */
+  private async changeRequestUsage(
+    projectId: string,
+  ): Promise<ChangeRequestUsage> {
+    const [roundIds, limit] = await Promise.all([
+      this.designs.currentRenderRoundVersionIds(projectId),
+      this.designs.maxRevisionsPerStage(projectId),
+    ]);
+    const used = await this.quotations.countByVersionIdsAndStatus(
+      roundIds,
+      'CHANGES_REQUESTED',
+    );
+    return { used, limit };
   }
 
   /** Quy tắc 10: `budget_max × (1 + tolerance/100)`. */

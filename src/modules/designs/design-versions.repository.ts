@@ -109,7 +109,7 @@ export class DesignVersionsRepository {
   ): Promise<ProductSelection[]> {
     return this.selections.find({
       where: { designElement: { designVersionId } },
-      relations: { product: { category: true } },
+      relations: { product: { category: true, supplier: true } },
       order: { createdAt: 'ASC', id: 'ASC' },
     });
   }

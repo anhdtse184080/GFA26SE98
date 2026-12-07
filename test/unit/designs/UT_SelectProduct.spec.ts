@@ -80,4 +80,35 @@ describe('UT_SelectProduct', () => {
     expect(options.items.every((o) => o.current === false)).toBe(true);
     expect(options.elementId).toBe(sofa.id);
   });
+
+  it('UT_SelectProduct UTCID05 - khách xem sản phẩm cho món khi đợt LAYOUT_2D còn INVOICED → BusinessRuleError PREVIOUS_MILESTONE_UNPAID', async () => {
+    const { h, sofa, categoryId } = await setup();
+    h.milestone('LAYOUT_2D').status = 'INVOICED';
+    h.addProduct({ categoryId } as never);
+
+    const error = await caught(h.designProducts.productOptions(sofa.id, h.asCustomer, { page: 1, limit: 20 }));
+
+    expect(error).toBeInstanceOf(BusinessRuleError);
+    expect(error.code).toBe('PREVIOUS_MILESTONE_UNPAID');
+    expect(h.products.searchChoosableByCategory).not.toHaveBeenCalled();
+  });
+
+  it('UT_SelectProduct UTCID06 - khách xem sản phẩm khi đợt LAYOUT_2D đã PAID → trả danh sách', async () => {
+    const { h, sofa, categoryId } = await setup();
+    const a = h.addProduct({ categoryId } as never);
+    h.products.searchChoosableByCategory.mockResolvedValue({ items: [a], page: 1, limit: 20, total: 1 });
+
+    const options = await h.designProducts.productOptions(sofa.id, h.asCustomer, { page: 1, limit: 20 });
+
+    expect(options.items.map((o) => o.product.id)).toEqual([a.id]);
+  });
+
+  it('UT_SelectProduct UTCID07 - Designer / Staff xem sản phẩm khi đợt LAYOUT_2D chưa PAID → không bị chặn', async () => {
+    const { h, sofa } = await setup();
+    h.milestone('LAYOUT_2D').status = 'INVOICED';
+    h.products.searchChoosableByCategory.mockResolvedValue({ items: [], page: 1, limit: 20, total: 0 });
+
+    await expect(h.designProducts.productOptions(sofa.id, h.asLead, { page: 1, limit: 20 })).resolves.toBeDefined();
+    await expect(h.designProducts.productOptions(sofa.id, h.asStaff, { page: 1, limit: 20 })).resolves.toBeDefined();
+  });
 });

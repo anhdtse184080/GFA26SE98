@@ -11,6 +11,7 @@ import {
 } from 'class-validator';
 import {
   normalizeEmail,
+  PHONE_MESSAGE,
   PHONE_PATTERN,
   trim,
 } from '../../../common/validation/transforms.js';
@@ -50,9 +51,7 @@ export class RegisterDto extends EmailDto {
   /** @example 0901234567 */
   @IsOptional()
   @Transform(trim)
-  @Matches(PHONE_PATTERN, {
-    message: 'phone phải gồm 9–15 chữ số, có thể bắt đầu bằng +',
-  })
+  @Matches(PHONE_PATTERN, { message: PHONE_MESSAGE })
   phone?: string;
 
   /**

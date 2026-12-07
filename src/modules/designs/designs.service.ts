@@ -18,7 +18,10 @@ import { ApartmentsService } from '../apartments/apartments.service.js';
 import type { Floor } from '../apartments/entities/floor.entity.js';
 import type { CostCategory } from '../catalog/entities/product-category.entity.js';
 import { ContractsService } from '../contracts/contracts.service.js';
-import type { ProductUnit } from '../products/entities/product.entity.js';
+import type {
+  Product,
+  ProductUnit,
+} from '../products/entities/product.entity.js';
 import type { Project } from '../projects/entities/project.entity.js';
 import { ProjectsService } from '../projects/projects.service.js';
 import {
@@ -189,10 +192,10 @@ export class DesignsService {
 
   /**
    * File DXF của một tầng trong version. Version một tầng: `floorId` không bắt buộc; nhiều tầng: bắt buộc.
-   * Chỉ Designer được giao dự án và Admin tải được file bản vẽ; Customer / Staff xem qua scene và model 3D, chỉ tải được
-   * DXF bản bàn giao sau khi khách duyệt bản cuối và trả đợt bàn giao.
+   * Chỉ Lead và Admin tải được file bản vẽ cả tầng; Member dùng `room-file` (chỉ phòng được giao); Customer / Staff xem
+   * qua scene và model 3D, chỉ tải được DXF bản bàn giao sau khi khách duyệt bản cuối và trả đợt bàn giao.
    * @throws NotFoundError `DESIGN_VERSION_NOT_FOUND` | `PROJECT_NOT_FOUND` | `DESIGN_FILE_NOT_FOUND`
-   * @throws ForbiddenError `DOWNLOAD_FORBIDDEN` (Customer, Staff)
+   * @throws ForbiddenError `DOWNLOAD_FORBIDDEN` (Member: `USE_ROOM_FILE`; Customer, Staff: `NOT_APPROVED` | `PAYMENT_REQUIRED`)
    * @throws RequestValidationError `floorId` (version nhiều tầng mà không gửi)
    */
   async downloadFile(
@@ -296,12 +299,47 @@ export class DesignsService {
 
   // ---------- Dùng cho module quotations (không kiểm tra quyền, chạy trong transaction của bên gọi) ----------
 
-  /** Món đã chọn sản phẩm của version: dữ liệu để chụp thành dòng báo giá. */
+  /**
+   * Id các version RENDER_3D của vòng 3D hiện tại (`DesignVersion.currentRound`: từ bản 3D đầu mới nhất do hệ thống
+   * tạo khi duyệt mặt bằng). Khách mở lại bản 2D rồi duyệt lại → vòng mới. Chưa có bản 3D → rỗng.
+   */
+  async currentRenderRoundVersionIds(projectId: string): Promise<string[]> {
+    const stage = await this.versions.findByStage(projectId, 'RENDER_3D');
+    return DesignVersion.currentRound(stage).map((v) => v.id);
+  }
+
+  /**
+   * Quy tắc 7: `contracts.max_revisions_per_stage`; dự án chưa có hợp đồng (dữ liệu dev) → 3 + log cảnh báo (mỗi dự
+   * án một lần). Dùng chung cho giới hạn sửa Major và giới hạn khách yêu cầu đổi báo giá.
+   */
+  async maxRevisionsPerStage(projectId: string): Promise<number> {
+    const terms = await this.contracts.findTermsByProject(projectId);
+    if (!terms && !this.warnedNoContract.has(projectId)) {
+      this.warnedNoContract.add(projectId);
+      this.logger.warn(
+        `Dự án ${projectId} chưa có hợp đồng: giới hạn sửa Major tạm dùng ${DEFAULT_MAX_MAJOR_REVISIONS_PER_STAGE}`,
+      );
+    }
+    return terms?.maxRevisionsPerStage ?? DEFAULT_MAX_MAJOR_REVISIONS_PER_STAGE;
+  }
+
+  /**
+   * Món đã chọn sản phẩm của version: dữ liệu để chụp thành dòng báo giá. Cùng điều kiện với duyệt Products: sản phẩm
+   * ngừng bán / supplier ngừng hợp tác → lỗi (listener chạy trong transaction duyệt, kể cả job tự duyệt → rollback).
+   * @throws BusinessRuleError `PRODUCTS_UNAVAILABLE`
+   */
   async findQuotableSelections(
     versionId: string,
   ): Promise<QuotableSelection[]> {
     const selections =
       await this.versions.findSelectionsWithProducts(versionId);
+    const unavailable = unavailableSelections(
+      selections.map((s) => ({
+        elementId: s.designElementId,
+        product: s.product ?? null,
+      })),
+    );
+    if (unavailable) throw unavailable;
     return selections.map((s) => {
       const product = s.product!;
       return {
@@ -780,17 +818,27 @@ export class DesignsService {
   // ---------- Private ----------
 
   /**
-   * File bản vẽ gốc (DXF): Designer (đã qua `getAccessibleProject` = Lead hoặc Member) và Admin luôn tải được.
+   * File bản vẽ gốc (DXF) cả tầng: Lead và Admin luôn tải được. Member (Designer khác Lead, đã qua
+   * `getAccessibleProject`) không tải file tổng, chỉ tải file các phòng được giao (`GET /design-versions/:id/room-file`).
    * Customer và Staff phụ trách (cũng đã qua `getAccessibleProject`) chỉ tải được DXF của bản bàn giao, sau khi khách
    * duyệt bản cuối (đợt FINAL_PACKAGE ghi `approved_version_id` = version này) và đã trả đợt đó; dự án COMPLETED vẫn
    * tải được.
-   * @throws ForbiddenError `DOWNLOAD_FORBIDDEN` (`details.reason`: `NOT_APPROVED` | `PAYMENT_REQUIRED`)
+   * @throws ForbiddenError `DOWNLOAD_FORBIDDEN` (`details.reason`: `USE_ROOM_FILE` | `NOT_APPROVED` | `PAYMENT_REQUIRED`)
    */
   private async assertCanDownloadDrawing(
     version: DesignVersion,
     actor: AuthUser,
   ): Promise<void> {
-    if (actor.role === 'DESIGNER' || actor.role === 'ADMIN') return;
+    if (actor.role === 'ADMIN') return;
+    if (actor.role === 'DESIGNER') {
+      const project = await this.projects.getProjectOrThrow(version.projectId);
+      if (this.projects.isProjectLead(project, actor)) return;
+      throw new ForbiddenError(
+        'DOWNLOAD_FORBIDDEN',
+        'Member chỉ tải được file DXF các phòng được giao (room-file)',
+        { projectId: version.projectId, reason: 'USE_ROOM_FILE' },
+      );
+    }
     const final = await this.contracts.findStageMilestone(
       version.projectId,
       'FINAL_PACKAGE',
@@ -844,22 +892,14 @@ export class DesignsService {
   }
 
   /**
-   * Quy tắc 7: `contracts.max_revisions_per_stage`; dự án chưa có hợp đồng (dữ liệu dev) → 3 + log cảnh báo. Lượt đã
-   * dùng đếm trên `DesignVersion.currentRound(stage)` (RENDER_3D: từ bản 3D đầu mới nhất do hệ thống tạo).
+   * Quy tắc 7: giới hạn từ `maxRevisionsPerStage`. Lượt đã dùng đếm trên `DesignVersion.currentRound(stage)`
+   * (RENDER_3D: từ bản 3D đầu mới nhất do hệ thống tạo).
    */
   private async revisionLimitOf(
     projectId: string,
     stage: readonly DesignVersion[],
   ): Promise<RevisionLimit> {
-    const terms = await this.contracts.findTermsByProject(projectId);
-    if (!terms && !this.warnedNoContract.has(projectId)) {
-      this.warnedNoContract.add(projectId);
-      this.logger.warn(
-        `Dự án ${projectId} chưa có hợp đồng: giới hạn sửa Major tạm dùng ${DEFAULT_MAX_MAJOR_REVISIONS_PER_STAGE}`,
-      );
-    }
-    const limit =
-      terms?.maxRevisionsPerStage ?? DEFAULT_MAX_MAJOR_REVISIONS_PER_STAGE;
+    const limit = await this.maxRevisionsPerStage(projectId);
     const used = DesignVersion.countMajor(DesignVersion.currentRound(stage));
     return { limit, used, remaining: Math.max(0, limit - used) };
   }
@@ -877,6 +917,27 @@ export function notSubmittedByDesigner(
     `Designer đang chọn sản phẩm: bản này do hệ thống tạo khi duyệt mặt bằng, chờ Designer lưu lần đầu rồi mới ${action} được`,
     { designVersionId: version.id },
   );
+}
+
+/**
+ * Món chọn sản phẩm không còn bán được (`Product.isVisibleToBuyers`: sản phẩm ACTIVE và supplier đang hợp tác, cùng
+ * quy tắc `findChoosable`); `product` phải tải kèm `supplier`. Món chưa chọn (`product` null) bỏ qua. Không có → `null`.
+ */
+export function unavailableSelections(
+  selections: readonly { elementId: string; product: Product | null }[],
+): BusinessRuleError | null {
+  const elements = selections.flatMap(({ elementId, product }) =>
+    product && !product.isVisibleToBuyers()
+      ? [{ elementId, productId: product.id, productName: product.name }]
+      : [],
+  );
+  return elements.length
+    ? new BusinessRuleError(
+        'PRODUCTS_UNAVAILABLE',
+        'Có sản phẩm đã ngừng bán hoặc nhà cung cấp ngừng hợp tác: Designer đổi mẫu khác trước khi duyệt',
+        { elements },
+      )
+    : null;
 }
 
 /** Lựa chọn hiện có của món (để chép sang version mới; giữ giá snapshot cũ). */

@@ -152,4 +152,26 @@ describe('UT_MemberRoomFile', () => {
     expect(error).toBeInstanceOf(ForbiddenError);
     expect(error.code).toBe('ROOM_NOT_ASSIGNED');
   });
+
+  it('UT_MemberRoomFile UTCID07 - Member tải DXF cả tầng (GET /design-versions/:id/file) → ForbiddenError DOWNLOAD_FORBIDDEN, reason USE_ROOM_FILE', async () => {
+    const { h, v1, asMember, asIdle } = await setup();
+
+    for (const actor of [asMember, asIdle]) {
+      const error = await caught(h.designs.downloadFile(v1.version.id, actor));
+      expect(error).toBeInstanceOf(ForbiddenError);
+      expect(error.code).toBe('DOWNLOAD_FORBIDDEN');
+      expect(error.details).toMatchObject({ projectId: h.project.id, reason: 'USE_ROOM_FILE' });
+    }
+  });
+
+  it('UT_MemberRoomFile UTCID08 - Lead tải DXF cả tầng → trả file gốc; Member vẫn tải được room-file', async () => {
+    const { h, v1, original, asMember } = await setup();
+
+    const full = await h.designs.downloadFile(v1.version.id, h.asLead);
+    expect(full.data.equals(original)).toBe(true);
+
+    const mine = await h.roomUploads.downloadRoomFile(v1.version.id, asMember);
+    expect(mine.fileName).toBe('layout-v1-phong-cua-toi.dxf');
+    expect(mine.data.length).toBeGreaterThan(0);
+  });
 });

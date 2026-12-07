@@ -52,6 +52,68 @@ describe('UT_QuotationDecision', () => {
     expect(h.mailer.sentTo(h.staff.email)).toHaveLength(1);
   });
 
+  it('UT_QuotationDecision UTCID06 - còn lượt yêu cầu đổi (đã dùng limit − 1) → CHANGES_REQUESTED; detail trả changeRequestsUsed / changeRequestLimit', async () => {
+    const { h, v, q } = await setup();
+    const limit = h.contract.maxRevisionsPerStage;
+    for (let i = 0; i < limit - 1; i++) h.addQuotation(v, 'CHANGES_REQUESTED');
+
+    const before = await h.quotations.getDetail(q.id, h.asCustomer);
+    expect(before).toMatchObject({ changeRequestsUsed: limit - 1, changeRequestLimit: limit });
+
+    const detail = await h.quotations.requestChanges(q.id, 'Đổi rèm', h.asCustomer);
+
+    expect(detail.quotation.status).toBe('CHANGES_REQUESTED');
+    expect(detail).toMatchObject({ changeRequestsUsed: limit, changeRequestLimit: limit });
+    expect(h.quotationsRepo.countByVersionIdsAndStatus).toHaveBeenCalledWith([v.id], 'CHANGES_REQUESTED');
+  });
+
+  it('UT_QuotationDecision UTCID07 - đã dùng hết lượt (used = limit) → BusinessRuleError QUOTATION_CHANGE_LIMIT_REACHED { limit, used }; không đổi gì', async () => {
+    const { h, v, q } = await setup();
+    const limit = h.contract.maxRevisionsPerStage;
+    for (let i = 0; i < limit; i++) h.addQuotation(v, 'CHANGES_REQUESTED');
+
+    const error = await caught(h.quotations.requestChanges(q.id, 'Đổi lần nữa', h.asCustomer));
+
+    expect(error).toBeInstanceOf(BusinessRuleError);
+    expect(error.code).toBe('QUOTATION_CHANGE_LIMIT_REACHED');
+    expect(error.details).toEqual({ limit, used: limit });
+    expect(q.status).toBe('SENT');
+    expect(v.status).toBe('APPROVED');
+    expect(h.project.status).toBe('QUOTING');
+    expect(h.revisionStore.size).toBe(0);
+  });
+
+  it('UT_QuotationDecision UTCID08 - hết lượt yêu cầu đổi → khách vẫn chấp nhận được (ACCEPTED)', async () => {
+    const { h, v, q } = await setup();
+    for (let i = 0; i < h.contract.maxRevisionsPerStage; i++) h.addQuotation(v, 'CHANGES_REQUESTED');
+
+    const detail = await h.quotations.accept(q.id, h.asCustomer);
+
+    expect(detail.quotation.status).toBe('ACCEPTED');
+  });
+
+  it('UT_QuotationDecision UTCID09 - mở lại bản 2D ở giữa (vòng 3D mới) → báo giá CHANGES_REQUESTED của vòng cũ không tính, yêu cầu đổi được', async () => {
+    const h = await createQuotationsHarness({ projectStatus: 'QUOTING' });
+    const limit = h.contract.maxRevisionsPerStage;
+    const layoutA = h.addVersion({ versionType: 'LAYOUT_2D', status: 'SUPERSEDED' });
+    const layoutB = h.addVersion({ versionType: 'LAYOUT_2D', status: 'APPROVED', parentVersionId: layoutA.id });
+    // Vòng 3D cũ (bản 3D đầu từ layoutA): đã dùng hết lượt, kể cả báo giá bị hủy khi khách mở lại bản 2D.
+    const oldRender = h.addVersion({ versionType: 'RENDER_3D', status: 'SUPERSEDED', sourceType: 'EDIT', parentVersionId: layoutA.id });
+    for (let i = 0; i < limit; i++) h.addQuotation(oldRender, 'CHANGES_REQUESTED');
+    // Vòng 3D mới: bản 3D đầu tạo khi duyệt lại layoutB.
+    const v = h.addVersion({ versionType: 'RENDER_3D', status: 'APPROVED', sourceType: 'EDIT', parentVersionId: layoutB.id });
+    const q = h.addQuotation(v, 'SENT', { validUntil: '2026-12-15' });
+
+    const before = await h.quotations.getDetail(q.id, h.asCustomer);
+    expect(before).toMatchObject({ changeRequestsUsed: 0, changeRequestLimit: limit });
+
+    const detail = await h.quotations.requestChanges(q.id, 'Đổi đèn', h.asCustomer);
+
+    expect(detail.quotation.status).toBe('CHANGES_REQUESTED');
+    expect(detail.changeRequestsUsed).toBe(1);
+    expect(h.quotationsRepo.countByVersionIdsAndStatus).toHaveBeenLastCalledWith([v.id], 'CHANGES_REQUESTED');
+  });
+
   it('UT_QuotationDecision UTCID04 - người gọi không phải customer của dự án → ForbiddenError NOT_PROJECT_CUSTOMER (người ngoài dự án: NotFoundError QUOTATION_NOT_FOUND)', async () => {
     const { h, q } = await setup();
     const staff = await caught(h.quotations.accept(q.id, h.asStaff));

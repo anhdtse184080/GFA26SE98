@@ -1,4 +1,5 @@
 import { Injectable } from '@nestjs/common';
+import { In } from 'typeorm';
 import { TransactionContext } from '../../database/transaction-context.js';
 import { QuotationItem } from './entities/quotation-item.entity.js';
 import {
@@ -83,6 +84,17 @@ export class QuotationsRepository {
       .select('MAX(q.revision_no)', 'max')
       .getRawOne<{ max: number | null }>();
     return Number(row?.max ?? 0);
+  }
+
+  /** Số báo giá ở trạng thái `status` trỏ tới một trong các version `designVersionIds`; danh sách rỗng → 0. */
+  countByVersionIdsAndStatus(
+    designVersionIds: readonly string[],
+    status: QuotationStatus,
+  ): Promise<number> {
+    if (!designVersionIds.length) return Promise.resolve(0);
+    return this.repo.count({
+      where: { designVersionId: In([...designVersionIds]), status },
+    });
   }
 
   async existsAcceptedByProject(projectId: string): Promise<boolean> {

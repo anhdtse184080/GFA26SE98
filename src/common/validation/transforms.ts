@@ -9,8 +9,10 @@ export const normalizeEmail = ({ value }: { value: unknown }) =>
 export const trimUpperCase = ({ value }: { value: unknown }) =>
   typeof value === 'string' ? value.trim().toUpperCase() : value;
 
-/** Số điện thoại: 9–15 chữ số, có thể bắt đầu bằng `+`. */
-export const PHONE_PATTERN = /^\+?\d{9,15}$/;
+/** Số di động Việt Nam: `0` hoặc `+84`, đầu số 3/5/7/8/9, thêm 8 chữ số (vd `0912345678`, `+84912345678`). */
+export const PHONE_PATTERN = /^(0|\+84)(3|5|7|8|9)\d{8}$/;
+export const PHONE_MESSAGE =
+  'Số điện thoại phải là số di động Việt Nam (10 số, bắt đầu bằng 03/05/07/08/09)';
 
 /** Query string 'true'/'false' → boolean; giá trị khác giữ nguyên để @IsBoolean báo 400. */
 export const toBoolean = ({ value }: { value: unknown }) =>

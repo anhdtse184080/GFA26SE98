@@ -45,6 +45,7 @@ import {
   notSubmittedByDesigner,
   selectionData,
   stageMilestoneOf,
+  unavailableSelections,
   type VersionDetail,
 } from './designs.service.js';
 import {
@@ -165,9 +166,11 @@ export class DesignProductsService {
    * - RENDER_3D: mọi món FURNITURE/DECOR/LIGHTING phải đã chọn mẫu, dự án → QUOTING
    * - cả hai: không còn comment gốc OPEN hiện ở version được duyệt
    * Bản RENDER_3D do hệ thống tạo mà Lead chưa lưu lần nào → `VERSION_NOT_SUBMITTED_BY_DESIGNER`.
-   * Thứ tự kiểm tra: `VERSION_NOT_SUBMITTED_BY_DESIGNER` → `UNKNOWN_BLOCKS` → `COMMENTS_OPEN` → `PRODUCTS_NOT_CHOSEN`.
+   * Thứ tự kiểm tra: `VERSION_NOT_SUBMITTED_BY_DESIGNER` → `UNKNOWN_BLOCKS` → `COMMENTS_OPEN` → `PRODUCTS_UNAVAILABLE`
+   * → `PRODUCTS_NOT_CHOSEN`.
    * @throws ForbiddenError `NOT_PROJECT_CUSTOMER`
-   * @throws BusinessRuleError `STAGE_ALREADY_APPROVED` | `VERSION_NOT_SUBMITTED_BY_DESIGNER` | `UNKNOWN_BLOCKS` | `COMMENTS_OPEN` | `PRODUCTS_NOT_CHOSEN`
+   * @throws BusinessRuleError `STAGE_ALREADY_APPROVED` | `VERSION_NOT_SUBMITTED_BY_DESIGNER` | `UNKNOWN_BLOCKS` | `COMMENTS_OPEN`
+   *   | `PRODUCTS_UNAVAILABLE` (món chọn sản phẩm ngừng bán / supplier ngừng hợp tác) | `PRODUCTS_NOT_CHOSEN`
    *   | `INVALID_PROJECT_STATUS_TRANSITION` | `PROJECT_NOT_IN_DESIGN` | `INVALID_DESIGN_VERSION_STATUS_TRANSITION`
    */
   async approve(versionId: string, actor: AuthUser): Promise<VersionDetail> {
@@ -193,7 +196,7 @@ export class DesignProductsService {
    * giai đoạn thay khách (`auto_approved = true`), cùng điều kiện và hệ quả như khách duyệt. Commit xong email yêu cầu
    * thanh toán. Lỗi nghiệp vụ (bên gọi bỏ hạn duyệt và báo Staff):
    * @throws BusinessRuleError `VERSION_NOT_SUBMITTED` (bản hiện tại không chờ duyệt) | `VERSION_NOT_SUBMITTED_BY_DESIGNER`
-   *   | `UNKNOWN_BLOCKS` | `COMMENTS_OPEN`
+   *   | `UNKNOWN_BLOCKS` | `COMMENTS_OPEN` | `PRODUCTS_UNAVAILABLE`
    *   | `PRODUCTS_NOT_CHOSEN` | `STAGE_ALREADY_APPROVED` | `INVALID_PROJECT_STATUS_TRANSITION`
    */
   async autoApproveStage(
@@ -274,14 +277,22 @@ export class DesignProductsService {
   /**
    * Sản phẩm chọn được cho món: ACTIVE, supplier đang hợp tác, cùng danh mục (mọi supplier), rẻ trước,
    * kèm kết quả so kích thước. Món chưa có danh mục → danh sách rỗng.
+   * Khách chỉ xem sản phẩm thật và giá khi đã trả đợt mặt bằng (LAYOUT_2D), như model 3D (`downloadProductFile`).
    * @throws NotFoundError `DESIGN_ELEMENT_NOT_FOUND` | `PROJECT_NOT_FOUND`
+   * @throws BusinessRuleError `PREVIOUS_MILESTONE_UNPAID` (khách, đợt LAYOUT_2D chưa PAID)
    */
   async productOptions(
     elementId: string,
     actor: AuthUser,
     page: PageRequest,
   ): Promise<ProductOptions> {
-    const element = await this.getAccessibleElement(elementId, actor);
+    const { element, project } = await this.getAccessibleElementInProject(
+      elementId,
+      actor,
+    );
+    if (actor.role === 'CUSTOMER') {
+      await this.contracts.assertStagePaid(project.id, 'LAYOUT_2D');
+    }
     if (!element.categoryId) {
       return {
         items: [],
@@ -741,7 +752,7 @@ export class DesignProductsService {
 
   /**
    * Điều kiện duyệt `target` (gọi trong transaction, các version của giai đoạn đã khóa).
-   * @throws BusinessRuleError `UNKNOWN_BLOCKS` | `COMMENTS_OPEN` | `PRODUCTS_NOT_CHOSEN`
+   * @throws BusinessRuleError `UNKNOWN_BLOCKS` | `COMMENTS_OPEN` | `PRODUCTS_UNAVAILABLE` | `PRODUCTS_NOT_CHOSEN`
    */
   private async assertApprovable(target: DesignVersion): Promise<void> {
     const elements = await this.versions.findElements(target.id);
@@ -775,6 +786,14 @@ export class DesignProductsService {
       );
     }
     if (target.versionType === RENDER) {
+      // Sản phẩm đã ngừng bán / supplier ngừng hợp tác (cùng quy tắc `findChoosable`) không được duyệt và báo giá.
+      const unavailable = unavailableSelections(
+        elements.map((e) => ({
+          elementId: e.id,
+          product: e.selection?.product ?? null,
+        })),
+      );
+      if (unavailable) throw unavailable;
       const unchosen = elements.filter((e) => DesignElement.isUnchosen(e));
       if (unchosen.length > 0) {
         throw new BusinessRuleError(
@@ -873,15 +892,7 @@ export class DesignProductsService {
     return saved;
   }
 
-  /** Món (kèm version và lựa chọn) mà actor xem được. @throws NotFoundError `DESIGN_ELEMENT_NOT_FOUND` */
-  private async getAccessibleElement(
-    id: string,
-    actor: AuthUser,
-  ): Promise<DesignElement> {
-    return (await this.getAccessibleElementInProject(id, actor)).element;
-  }
-
-  /** Như `getAccessibleElement`, kèm dự án của món. @throws NotFoundError `DESIGN_ELEMENT_NOT_FOUND` */
+  /** Món (kèm version và lựa chọn) mà actor xem được, kèm dự án của món. @throws NotFoundError `DESIGN_ELEMENT_NOT_FOUND` */
   private async getAccessibleElementInProject(
     id: string,
     actor: AuthUser,
