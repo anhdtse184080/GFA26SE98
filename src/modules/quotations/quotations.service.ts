@@ -198,9 +198,11 @@ export class QuotationsService {
   /** Báo giá của dự án, `revision_no` giảm dần; Customer không thấy bản DRAFT. @throws NotFoundError `PROJECT_NOT_FOUND` */
   async list(projectId: string, actor: AuthUser): Promise<Quotation[]> {
     const project = await this.projects.getAccessibleProject(projectId, actor);
-    return this.quotations.listByProject(
-      project.id,
-      actor.role === 'CUSTOMER' ? ['DRAFT'] : [],
+    return this.quotations.attachCancelReasons(
+      await this.quotations.listByProject(
+        project.id,
+        actor.role === 'CUSTOMER' ? ['DRAFT'] : [],
+      ),
     );
   }
 
@@ -467,6 +469,7 @@ export class QuotationsService {
     const { used, limit } = await this.changeRequestUsage(
       quotation.designVersion!.projectId,
     );
+    await this.quotations.attachCancelReasons([quotation]);
     return {
       quotation,
       items: await this.quotations.findItems(quotation.id),
@@ -480,7 +483,8 @@ export class QuotationsService {
   }
 
   /**
-   * Lượt yêu cầu đổi báo giá đã dùng = báo giá CHANGES_REQUESTED trỏ tới một version RENDER_3D của vòng 3D hiện tại
+   * Lượt yêu cầu đổi báo giá đã dùng = báo giá CHANGES_REQUESTED do khách yêu cầu đổi (không tính báo giá bị hủy do
+   * mở lại bản 2D, `cancelReason = LAYOUT_REOPENED`) trỏ tới một version RENDER_3D của vòng 3D hiện tại
    * (`DesignsService.currentRenderRoundVersionIds`); mở lại bản 2D rồi duyệt lại bắt đầu vòng mới (lượt tính lại từ 0).
    * Giới hạn = `DesignsService.maxRevisionsPerStage` (như giới hạn sửa Major).
    */
@@ -491,10 +495,8 @@ export class QuotationsService {
       this.designs.currentRenderRoundVersionIds(projectId),
       this.designs.maxRevisionsPerStage(projectId),
     ]);
-    const used = await this.quotations.countByVersionIdsAndStatus(
-      roundIds,
-      'CHANGES_REQUESTED',
-    );
+    const used =
+      await this.quotations.countChangeRequestsByVersionIds(roundIds);
     return { used, limit };
   }
 

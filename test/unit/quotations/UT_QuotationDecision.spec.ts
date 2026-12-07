@@ -64,7 +64,7 @@ describe('UT_QuotationDecision', () => {
 
     expect(detail.quotation.status).toBe('CHANGES_REQUESTED');
     expect(detail).toMatchObject({ changeRequestsUsed: limit, changeRequestLimit: limit });
-    expect(h.quotationsRepo.countByVersionIdsAndStatus).toHaveBeenCalledWith([v.id], 'CHANGES_REQUESTED');
+    expect(h.quotationsRepo.countChangeRequestsByVersionIds).toHaveBeenCalledWith([v.id]);
   });
 
   it('UT_QuotationDecision UTCID07 - đã dùng hết lượt (used = limit) → BusinessRuleError QUOTATION_CHANGE_LIMIT_REACHED { limit, used }; không đổi gì', async () => {
@@ -111,7 +111,26 @@ describe('UT_QuotationDecision', () => {
 
     expect(detail.quotation.status).toBe('CHANGES_REQUESTED');
     expect(detail.changeRequestsUsed).toBe(1);
-    expect(h.quotationsRepo.countByVersionIdsAndStatus).toHaveBeenLastCalledWith([v.id], 'CHANGES_REQUESTED');
+    expect(h.quotationsRepo.countChangeRequestsByVersionIds).toHaveBeenLastCalledWith([v.id]);
+  });
+
+  it('UT_QuotationDecision UTCID10 - báo giá bị hủy do mở lại mặt bằng (cancelReason LAYOUT_REOPENED) không tính vào changeRequestsUsed; list / detail trả cancelReason', async () => {
+    const { h, v, q } = await setup();
+    const limit = h.contract.maxRevisionsPerStage;
+    const cancelled = h.addQuotation(v, 'CHANGES_REQUESTED', { cancelReason: 'LAYOUT_REOPENED' });
+    for (let i = 0; i < limit - 1; i++) h.addQuotation(v, 'CHANGES_REQUESTED');
+
+    const before = await h.quotations.getDetail(q.id, h.asCustomer);
+    expect(before).toMatchObject({ changeRequestsUsed: limit - 1, changeRequestLimit: limit });
+    expect(before.quotation.cancelReason).toBeNull();
+
+    // Còn đúng 1 lượt (báo giá bị hủy không tính) → yêu cầu đổi được.
+    const detail = await h.quotations.requestChanges(q.id, 'Đổi rèm', h.asCustomer);
+    expect(detail.changeRequestsUsed).toBe(limit);
+
+    const list = await h.quotations.list(h.project.id, h.asStaff);
+    expect(list.find((x) => x.id === cancelled.id)?.cancelReason).toBe('LAYOUT_REOPENED');
+    expect(h.quotationsRepo.attachCancelReasons).toHaveBeenCalled();
   });
 
   it('UT_QuotationDecision UTCID04 - người gọi không phải customer của dự án → ForbiddenError NOT_PROJECT_CUSTOMER (người ngoài dự án: NotFoundError QUOTATION_NOT_FOUND)', async () => {

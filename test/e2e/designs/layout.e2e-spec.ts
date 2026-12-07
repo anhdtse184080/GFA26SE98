@@ -115,4 +115,33 @@ describe('Layout 2D API (FE-08)', () => {
     expect(blocked.body.code).toBe('DOWNLOAD_FORBIDDEN');
     expect(blocked.body.details.reason).toBe('NOT_APPROVED');
   });
+
+  it('IT-FE08-09 - khách mở lại mặt bằng: comment lý do RESOLVED (systemKind REOPEN_REASON), tiêu đề tiếng Anh; khách duyệt ngay bản mở lại → 200', async () => {
+    const { project } = await projectWithConcept(ctx);
+    const up = await uploadLayout(ctx, project.id, {}, DXF_KNOWN);
+    await approveVersion(ctx, up.body.id);
+    const customer = await as(ctx, 'CUSTOMER');
+    const reopened = await ctx
+      .http()
+      .post(`/design-versions/${up.body.id}/layout-reopening`)
+      .set(customer)
+      .send({ reason: 'Muốn đổi vị trí giường' })
+      .expect(st(200));
+    const version = reopened.body.version ?? reopened.body;
+    expect(version.title).toBe("Reopened from v1 at the homeowner's request");
+
+    const comments = await ctx
+      .http()
+      .get(`/design-versions/${version.id}/comments`)
+      .set(await as(ctx, 'DESIGNER'))
+      .expect(st(200));
+    expect(comments.body.items).toEqual([
+      expect.objectContaining({ content: 'Muốn đổi vị trí giường', status: 'RESOLVED', systemKind: 'REOPEN_REASON' }),
+    ]);
+
+    const approved = await approveVersion(ctx, version.id);
+    expect(approved.status).toBe('APPROVED');
+    const renders = await stageVersions(ctx, project.id, 'RENDER_3D');
+    expect(renders.at(-1)).toMatchObject({ status: 'SUBMITTED', awaitingDesigner: true });
+  });
 });

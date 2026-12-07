@@ -65,7 +65,7 @@ describe('UT_LayoutReopen', () => {
       revisionType: 'MAJOR',
       sourceType: 'EDIT',
       status: 'SUBMITTED',
-      title: 'Mở lại v1 theo yêu cầu của khách',
+      title: "Reopened from v1 at the homeowner's request",
       createdById: h.lead.id,
     });
     expect(detail.awaitingDesigner).toBe(false);
@@ -80,7 +80,8 @@ describe('UT_LayoutReopen', () => {
         designVersionId: detail.version.id,
         authorId: h.customer.id,
         content: REASON,
-        status: 'OPEN',
+        status: 'RESOLVED',
+        systemKind: 'REOPEN_REASON',
         parentCommentId: null,
         designElementId: null,
       }),
@@ -95,7 +96,7 @@ describe('UT_LayoutReopen', () => {
   it('UT_LayoutReopen UTCID02 - mở lại từ chính bản APPROVED → bản mới có cha là bản đó; bản đó → SUPERSEDED', async () => {
     const { h, l2 } = await productSelection();
     const detail = await h.layoutReopen.reopen(l2.id, h.asCustomer, REASON);
-    expect(detail.version).toMatchObject({ versionNo: 3, parentVersionId: l2.id, title: 'Mở lại v2 theo yêu cầu của khách' });
+    expect(detail.version).toMatchObject({ versionNo: 3, parentVersionId: l2.id, title: "Reopened from v2 at the homeowner's request" });
     expect(detail.elements.map((e) => e.dxfHandle)).toEqual(['B1']);
     expect(l2.status).toBe('SUPERSEDED');
     expect(l2.approvedAt).not.toBeNull();
@@ -132,21 +133,15 @@ describe('UT_LayoutReopen', () => {
     expect(error.code).toBe('NOT_PROJECT_CUSTOMER');
   });
 
-  it('UT_LayoutReopen UTCID05 - bản vừa mở lại: duyệt ngay → COMMENTS_OPEN; Lead ADDRESS + khách ACCEPT comment lý do → duyệt được, không cần Lead upload', async () => {
+  it('UT_LayoutReopen UTCID05 - bản vừa mở lại: comment lý do RESOLVED (REOPEN_REASON, Lead vẫn thấy) → khách duyệt được ngay, không cần Lead xử lý / upload', async () => {
     const { h, l1 } = await productSelection();
     const { version } = await h.layoutReopen.reopen(l1.id, h.asCustomer, REASON);
-    const reason = [...h.commentStore.values()][0];
     const reopened = h.versionStore.get(version.id)!;
 
-    const blocked = await caught(h.designProducts.approve(version.id, h.asCustomer));
-    expect(blocked).toBeInstanceOf(BusinessRuleError);
-    expect(blocked.code).toBe('COMMENTS_OPEN');
-    expect(reopened.status).toBe('SUBMITTED');
-
-    // 2D mở khóa comment (dự án về IN_DESIGN): Lead đánh dấu đã xử lý ngay trên bản này, khách chấp nhận.
-    await h.designComments.changeCommentStatus(reason.id, h.asLead, { action: 'ADDRESS' });
-    await h.designComments.changeCommentStatus(reason.id, h.asCustomer, { action: 'ACCEPT' });
-    expect(h.commentStore.get(reason.id)!.status).toBe('RESOLVED');
+    const seen = await h.designComments.listComments(version.id, h.asLead);
+    expect(seen.threads.map((t) => t.comment)).toEqual([
+      expect.objectContaining({ content: REASON, status: 'RESOLVED', systemKind: 'REOPEN_REASON' }),
+    ]);
 
     await h.designProducts.approve(version.id, h.asCustomer);
 
@@ -179,25 +174,28 @@ describe('UT_LayoutReopen', () => {
     expect(minor.version.revisionType).toBe('MINOR');
   });
 
-  it('UT_LayoutReopen UTCID07 - comment lý do còn OPEN → khách duyệt lại bị COMMENTS_OPEN', async () => {
+  it('UT_LayoutReopen UTCID07 - comment lý do không chặn; khách muốn sửa thêm thì thêm comment thường (OPEN) → duyệt bị COMMENTS_OPEN', async () => {
     const { h, l1 } = await productSelection();
-    await h.layoutReopen.reopen(l1.id, h.asCustomer, REASON);
-    const file = h.cad.register('UP-1', drawing([block({ handle: 'A1', x: 3 })]));
-    const v4 = await h.uploads.uploadLayout(h.project.id, h.asLead, reupload(), { files: [uploaded(file, 'a.dxf')] });
+    const { version } = await h.layoutReopen.reopen(l1.id, h.asCustomer, REASON);
+    await h.designComments.createComment(version.id, h.asCustomer, { content: 'Dời thêm tủ áo' });
+    const extra = [...h.commentStore.values()].find((c) => c.content === 'Dời thêm tủ áo');
+    expect(extra).toMatchObject({ status: 'OPEN', systemKind: null });
 
-    const error = await caught(h.designProducts.approve(v4.version.id, h.asCustomer));
+    const error = await caught(h.designProducts.approve(version.id, h.asCustomer));
+    expect(error).toBeInstanceOf(BusinessRuleError);
     expect(error.code).toBe('COMMENTS_OPEN');
+    expect(error.details).toEqual({ openComments: 1 });
   });
 
   it('UT_LayoutReopen UTCID08 - duyệt lại 2D → bản RENDER_3D đầu mới (version_no nối tiếp, chờ Lead), lượt Major 3D tính lại từ đầu, đợt LAYOUT_2D không phát hành lại', async () => {
     const { h, l1, l2, layoutMilestone } = await productSelection();
     await h.layoutReopen.reopen(l1.id, h.asCustomer, REASON);
-    const comment = [...h.commentStore.values()][0];
     const file = h.cad.register('UP-1', drawing([block({ handle: 'A1', x: 3 })]));
+    // Comment lý do đã RESOLVED (chỉ là bản ghi): Lead không cần đánh dấu đã xử lý.
     const v4 = await h.uploads.uploadLayout(
       h.project.id,
       h.asLead,
-      reupload({ addressedCommentIds: [comment.id] }),
+      reupload(),
       { files: [uploaded(file, 'a.dxf')] },
     );
     const milestoneBefore = { ...layoutMilestone };
@@ -234,13 +232,12 @@ describe('UT_LayoutReopen', () => {
     h.contract.maxRevisionsPerStage = 2;
     await h.layoutReopen.reopen(l1.id, h.asCustomer, REASON);
     h.contract.maxRevisionsPerStage = 1;
-    const comment = [...h.commentStore.values()][0];
     const file = h.cad.register('UP-1', drawing([block({ handle: 'A1', x: 3 })]));
     // Mặt bằng: v2 + v3 (bản mở lại) MAJOR đã vượt giới hạn → Lead upload MINOR.
     const v4 = await h.uploads.uploadLayout(
       h.project.id,
       h.asLead,
-      reupload({ revisionType: 'MINOR', addressedCommentIds: [comment.id] }),
+      reupload({ revisionType: 'MINOR' }),
       { files: [uploaded(file, 'a.dxf')] },
     );
     await h.designProducts.approve(v4.version.id, h.asCustomer);

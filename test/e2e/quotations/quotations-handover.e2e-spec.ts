@@ -93,6 +93,51 @@ describe('Quotations & Handover API (FE-14, FE-15)', () => {
     expect(p.body.status).toBe('PRODUCT_SELECTION');
   });
 
+  type QuotationBody = { id: string; status: string; cancelReason: string | null; changeRequestsUsed?: number };
+
+  /** Báo giá `id` trong danh sách (Staff) và chi tiết (Customer). */
+  async function quotationViews(projectId: string, id: string) {
+    const list = await ctx.http().get(`/projects/${projectId}/quotations`).set(await as(ctx, 'STAFF')).expect(st(200));
+    const detail = await ctx.http().get(`/quotations/${id}`).set(await as(ctx, 'CUSTOMER')).expect(st(200));
+    return {
+      listed: listOf<QuotationBody>(list.body).find((q) => q.id === id)!,
+      detail: detail.body as QuotationBody,
+    };
+  }
+
+  it('IT-FE14-07 - khách mở lại mặt bằng khi đang QUOTING → báo giá cũ CHANGES_REQUESTED, cancelReason LAYOUT_REOPENED (list + detail), không tính vào changeRequestsUsed', async () => {
+    const { project, quotation, layout } = await projectInQuoting(ctx);
+    await sendQuotation(ctx, quotation.id);
+    await ctx
+      .http()
+      .post(`/design-versions/${layout.id}/layout-reopening`)
+      .set(await as(ctx, 'CUSTOMER'))
+      .send({ reason: 'Đổi bố trí phòng ngủ' })
+      .expect(st(200));
+
+    const { listed, detail } = await quotationViews(project.id, quotation.id);
+    expect(listed).toMatchObject({ status: 'CHANGES_REQUESTED', cancelReason: 'LAYOUT_REOPENED' });
+    expect(detail).toMatchObject({ status: 'CHANGES_REQUESTED', cancelReason: 'LAYOUT_REOPENED', changeRequestsUsed: 0 });
+  });
+
+  it('IT-FE14-08 - khách yêu cầu đổi báo giá → cancelReason null, changeRequestsUsed 1; báo giá đang SENT → cancelReason null', async () => {
+    const { project, quotation } = await projectInQuoting(ctx);
+    await sendQuotation(ctx, quotation.id);
+    const sent = await quotationViews(project.id, quotation.id);
+    expect(sent.detail).toMatchObject({ status: 'SENT', cancelReason: null });
+
+    await ctx
+      .http()
+      .post(`/quotations/${quotation.id}/revision-requests`)
+      .set(await as(ctx, 'CUSTOMER'))
+      .send({ reason: 'Đổi sofa rẻ hơn' })
+      .expect(st(201));
+
+    const { listed, detail } = await quotationViews(project.id, quotation.id);
+    expect(listed).toMatchObject({ status: 'CHANGES_REQUESTED', cancelReason: null });
+    expect(detail).toMatchObject({ status: 'CHANGES_REQUESTED', cancelReason: null, changeRequestsUsed: 1 });
+  });
+
   // ---------------- FE-15 ----------------
 
   const uploadAsset = async (versionId: string, file: Buffer = PNG, name = 'render.png', type = 'image/png') =>

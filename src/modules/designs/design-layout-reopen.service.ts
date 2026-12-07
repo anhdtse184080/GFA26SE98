@@ -43,8 +43,9 @@ export class DesignLayoutReopenService {
    * - `DesignsService.reopenLayout`: tính 1 lượt Major của giai đoạn LAYOUT_2D (hết lượt → `REVISION_LIMIT_REACHED`,
    *   rollback cả báo giá lẫn dự án), bản 2D mới (MAJOR) chép từ bản được chọn, SUBMITTED; bản 2D đã duyệt và mọi
    *   bản 3D → SUPERSEDED;
-   * - comment gốc OPEN với lý do trên bản mới (Lead thấy ngay trong workspace; khách duyệt bị `COMMENTS_OPEN` tới khi
-   *   Lead ADDRESSED và khách ACCEPT, không cần Lead upload; Lead vẫn upload bản sửa Minor / Major như thường);
+   * - comment gốc ghi lý do trên bản mới: RESOLVED, `system_kind = REOPEN_REASON` (bản ghi, không phải yêu cầu sửa;
+   *   Lead thấy trong comment của bản đó và nhận email). Khách duyệt được ngay bản mở lại; muốn sửa thêm thì thêm
+   *   comment thường. Lead vẫn upload bản sửa Minor / Major như thường;
    * - dự án PRODUCT_SELECTION → IN_DESIGN.
    * Đợt thanh toán LAYOUT_2D giữ nguyên. Commit xong email Lead và Staff phụ trách (thêm "Báo giá hiện tại đã bị hủy"
    * khi đi từ QUOTING).
@@ -101,9 +102,11 @@ export class DesignLayoutReopenService {
           authorId: actor.id,
           content: reason,
           pinPosition: null,
-          status: 'OPEN',
+          // Bản ghi lý do, không phải yêu cầu sửa: RESOLVED nên không chặn khách duyệt (COMMENTS_OPEN).
+          status: 'RESOLVED',
           addressedInVersionId: null,
           proposedProductId: null,
+          systemKind: 'REOPEN_REASON',
         } satisfies Partial<Comment>),
       );
       await this.projects.reopenLayoutStage(project.id);

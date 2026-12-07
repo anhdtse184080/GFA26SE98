@@ -388,7 +388,7 @@ export class DesignsService {
         target,
         latest,
         stage,
-        (label) => `Mở lại ${label} theo yêu cầu đổi báo giá`,
+        (label) => `Reopened from ${label} for quotation changes`,
       );
       reopened.requestRevision();
     }
@@ -414,7 +414,7 @@ export class DesignsService {
    * - kiểm lượt Major của giai đoạn LAYOUT_2D (mở lại tính 1 lượt): hết lượt → `REVISION_LIMIT_REACHED`, không tạo gì;
    * - tạo bản LAYOUT_2D mới chép từ bản được chọn (`EDIT`, `MAJOR`: tính 1 lượt Major, nhãn v{N+1}; scene, món,
    *   file DXF), cha = bản được chọn, ở SUBMITTED: khách duyệt được ngay (không chờ Lead upload; comment lý do do bên
-   *   gọi tạo nên duyệt bị `COMMENTS_OPEN` tới khi Lead ADDRESSED và khách ACCEPT), Lead vẫn upload bản sửa như thường;
+   *   gọi tạo ở RESOLVED nên không chặn duyệt), Lead vẫn upload bản sửa như thường;
    * - bản LAYOUT_2D đang APPROVED → SUPERSEDED; mọi bản RENDER_3D chưa SUPERSEDED → SUPERSEDED (nháp phòng ở các bản
    *   3D bỏ lại), bỏ hạn duyệt của đợt RENDER_3D (job tự duyệt không xét).
    * Đợt thanh toán LAYOUT_2D giữ nguyên (đã phát hành / đã trả: khách duyệt lại không phát hành lại).
@@ -454,7 +454,7 @@ export class DesignsService {
       target,
       latest,
       layouts,
-      (label) => `Mở lại ${label} theo yêu cầu của khách`,
+      (label) => `Reopened from ${label} at the homeowner's request`,
       'MAJOR',
     );
     const replaced = [

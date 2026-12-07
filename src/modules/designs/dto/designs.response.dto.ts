@@ -24,6 +24,7 @@ import type {
   Comment,
   CommentKind,
   CommentStatus,
+  CommentSystemKind,
   PinPosition,
 } from '../entities/comment.entity.js';
 import type {
@@ -692,6 +693,11 @@ export class CommentResponseDto extends CommentReplyDto {
   kind: CommentKind;
   /** Chỉ comment gốc có trạng thái; câu trả lời là null */
   status: CommentStatus | null;
+  /**
+   * Comment gốc do hệ thống ghi: `REOPEN_REASON` = lý do khách mở lại bản mặt bằng (RESOLVED, chỉ để đọc, không chặn
+   * duyệt). Comment người dùng viết và câu trả lời = null.
+   */
+  systemKind: CommentSystemKind | null;
   /** Tầng của comment: theo món = tầng của món, ghim = tầng ghim; comment chung = null */
   floorId: string | null;
   /** Phòng của comment (suy từ món, hoặc phòng chứa điểm ghim); comment chung = null */
@@ -719,6 +725,7 @@ export class CommentResponseDto extends CommentReplyDto {
         versionLabel: labels.get(comment.designVersionId) ?? '',
         kind: comment.kind,
         status: comment.isRoot() ? comment.status : null,
+        systemKind: comment.isRoot() ? (comment.systemKind ?? null) : null,
         floorId: comment.floorId,
         roomId: thread.roomId,
         pinPosition: comment.pinPosition,

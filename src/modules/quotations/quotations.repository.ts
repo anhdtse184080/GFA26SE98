@@ -1,11 +1,21 @@
 import { Injectable } from '@nestjs/common';
-import { In } from 'typeorm';
 import { TransactionContext } from '../../database/transaction-context.js';
 import { QuotationItem } from './entities/quotation-item.entity.js';
 import {
   Quotation,
   type QuotationStatus,
 } from './entities/quotation.entity.js';
+
+/**
+ * Điều kiện SQL (alias báo giá `q`): có `revision_requests` của lần khách yêu cầu đổi báo giá `q`.
+ * `QuotationsService.requestChanges` → `DesignsService.reopenApprovedRender` luôn ghi một dòng cùng transaction, trên
+ * chính bản RENDER_3D của báo giá hoặc bản chép từ nó (`parent_version_id`); sau khi báo giá được tạo. Khách mở lại
+ * mặt bằng (`DesignLayoutReopenService`) hủy báo giá mà không ghi dòng nào.
+ */
+const CUSTOMER_CHANGE_REQUEST = `SELECT 1 FROM "revision_requests" rr
+  INNER JOIN "design_versions" rv ON rv.id = rr.design_version_id
+  WHERE (rv.id = q.design_version_id OR rv.parent_version_id = q.design_version_id)
+    AND rr.created_at >= q.created_at`;
 
 /** `quotations` + `quotation_items` (dòng luôn ghi cùng báo giá). */
 @Injectable()
@@ -86,15 +96,45 @@ export class QuotationsRepository {
     return Number(row?.max ?? 0);
   }
 
-  /** Số báo giá ở trạng thái `status` trỏ tới một trong các version `designVersionIds`; danh sách rỗng → 0. */
-  countByVersionIdsAndStatus(
+  /**
+   * Số lần khách yêu cầu đổi báo giá: báo giá CHANGES_REQUESTED trỏ tới một trong các version `designVersionIds` và có
+   * `revision_requests` của lần yêu cầu đổi (`CUSTOMER_CHANGE_REQUEST`). Báo giá bị hủy do mở lại mặt bằng
+   * (`cancelReason = LAYOUT_REOPENED`) không tính. Danh sách rỗng → 0.
+   */
+  countChangeRequestsByVersionIds(
     designVersionIds: readonly string[],
-    status: QuotationStatus,
   ): Promise<number> {
     if (!designVersionIds.length) return Promise.resolve(0);
-    return this.repo.count({
-      where: { designVersionId: In([...designVersionIds]), status },
-    });
+    return this.repo
+      .createQueryBuilder('q')
+      .where('q.design_version_id IN (:...designVersionIds)', {
+        designVersionIds: [...designVersionIds],
+      })
+      .andWhere("q.status = 'CHANGES_REQUESTED'")
+      .andWhere(`EXISTS (${CUSTOMER_CHANGE_REQUEST})`)
+      .getCount();
+  }
+
+  /**
+   * Gắn `cancelReason` (suy ra, không lưu cột) cho các báo giá: CHANGES_REQUESTED mà không có `revision_requests` của
+   * lần yêu cầu đổi → `LAYOUT_REOPENED` (bị hủy khi khách mở lại bản mặt bằng); còn lại null. Một query. Trả lại `list`.
+   */
+  async attachCancelReasons<T extends Quotation>(list: T[]): Promise<T[]> {
+    const changed = list.filter((q) => q.status === 'CHANGES_REQUESTED');
+    const cancelled = new Set<string>();
+    if (changed.length) {
+      const rows = await this.repo
+        .createQueryBuilder('q')
+        .select('q.id', 'id')
+        .where('q.id IN (:...ids)', { ids: changed.map((q) => q.id) })
+        .andWhere(`NOT EXISTS (${CUSTOMER_CHANGE_REQUEST})`)
+        .getRawMany<{ id: string }>();
+      for (const r of rows) cancelled.add(r.id);
+    }
+    for (const q of list) {
+      q.cancelReason = cancelled.has(q.id) ? 'LAYOUT_REOPENED' : null;
+    }
+    return list;
   }
 
   async existsAcceptedByProject(projectId: string): Promise<boolean> {

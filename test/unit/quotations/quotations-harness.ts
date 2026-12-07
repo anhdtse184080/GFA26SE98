@@ -32,6 +32,13 @@ export async function createQuotationsHarness(
     const q = store.get(id);
     return Promise.resolve(q ? withVersion(q) : null);
   });
+  repo.listByProject.mockImplementation((projectId: string, excluded: readonly Quotation['status'][] = []) =>
+    Promise.resolve(
+      [...store.values()]
+        .filter((q) => h.versionStore.get(q.designVersionId)?.projectId === projectId && !excluded.includes(q.status))
+        .sort((a, b) => b.revisionNo - a.revisionNo),
+    ),
+  );
   repo.findByIdForUpdate.mockImplementation((id: string) => Promise.resolve(store.get(id) ?? null));
   repo.findItems.mockImplementation((id: string) => Promise.resolve(store.get(id)?.items ?? []));
   repo.maxRevisionNoByProject.mockImplementation((projectId: string) =>
@@ -55,11 +62,22 @@ export async function createQuotationsHarness(
     return Promise.resolve(q);
   });
   repo.saveState.mockResolvedValue();
-  repo.countByVersionIdsAndStatus.mockImplementation((versionIds, status) =>
+  // Repository thật suy `cancelReason` từ `revision_requests` (SQL, kiểm ở e2e); ở đây báo giá bị hủy do mở lại mặt bằng
+  // được đánh dấu sẵn `cancelReason: 'LAYOUT_REOPENED'` khi tạo (`addQuotation`).
+  repo.countChangeRequestsByVersionIds.mockImplementation((versionIds: readonly string[]) =>
     Promise.resolve(
-      [...store.values()].filter((q) => versionIds.includes(q.designVersionId) && q.status === status).length,
+      [...store.values()].filter(
+        (q) =>
+          versionIds.includes(q.designVersionId) &&
+          q.status === 'CHANGES_REQUESTED' &&
+          q.cancelReason !== 'LAYOUT_REOPENED',
+      ).length,
     ),
   );
+  repo.attachCancelReasons.mockImplementation(<T extends Quotation>(list: T[]) => {
+    for (const q of list) q.cancelReason ??= null;
+    return Promise.resolve(list);
+  });
   repo.findAcceptedByVersion.mockImplementation((versionId: string) =>
     Promise.resolve(
       [...store.values()].find((q) => q.designVersionId === versionId && q.status === 'ACCEPTED') ?? null,

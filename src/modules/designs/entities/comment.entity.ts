@@ -33,6 +33,14 @@ const COMMENT_STATUS_TRANSITIONS: Readonly<
   RESOLVED: [],
 };
 
+/**
+ * Comment do hệ thống ghi thay người dùng (cột `system_kind`; comment người dùng viết = null).
+ * `REOPEN_REASON`: lý do khách mở lại bản mặt bằng, ghi trên bản 2D mới ở trạng thái RESOLVED (bản ghi, không phải yêu
+ * cầu sửa: không chặn duyệt).
+ */
+export const COMMENT_SYSTEM_KINDS = ['REOPEN_REASON'] as const;
+export type CommentSystemKind = (typeof COMMENT_SYSTEM_KINDS)[number];
+
 /** Loại comment suy ra từ dữ liệu, không lưu cột. */
 export type CommentKind = 'ELEMENT' | 'POINT' | 'GENERAL';
 
@@ -51,6 +59,7 @@ export interface PinPosition {
 @Index('idx_comments_parent_comment_id', ['parentCommentId'])
 @Index('idx_comments_design_element_id', ['designElementId'])
 @Check('chk_comments_status', sqlIn('status', COMMENT_STATUSES))
+@Check('chk_comments_system_kind', sqlIn('system_kind', COMMENT_SYSTEM_KINDS))
 @Check('chk_comments_parent_comment_id', '"parent_comment_id" <> "id"')
 export class Comment {
   @PrimaryGeneratedColumn('uuid', { primaryKeyConstraintName: 'pk_comments' })
@@ -140,6 +149,10 @@ export class Comment {
     foreignKeyConstraintName: 'fk_comments_proposed_product_id',
   })
   proposedProduct?: Relation<Product> | null;
+
+  /** Comment hệ thống ghi (vd lý do mở lại mặt bằng); comment người dùng viết = null. */
+  @Column({ name: 'system_kind', type: 'varchar', length: 30, nullable: true })
+  systemKind: CommentSystemKind | null;
 
   @CreateDateColumn({ name: 'created_at', type: 'timestamptz' })
   createdAt: Date;

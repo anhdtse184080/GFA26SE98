@@ -27,6 +27,12 @@ export const QUOTATION_STATUSES = [
 export type QuotationStatus = (typeof QUOTATION_STATUSES)[number];
 
 /**
+ * Lý do báo giá CHANGES_REQUESTED bị hủy, suy ra (không lưu cột): `LAYOUT_REOPENED` = khách mở lại bản mặt bằng
+ * (không ghi `revision_requests`); khách yêu cầu đổi báo giá luôn ghi một `revision_requests` cùng transaction → null.
+ */
+export type QuotationCancelReason = 'LAYOUT_REOPENED';
+
+/**
  * Chuyển trạng thái hợp lệ. `EXPIRED` chưa có job (chỉ khai báo). `ACCEPTED`, `CHANGES_REQUESTED`, `EXPIRED` là
  * trạng thái cuối: khách yêu cầu đổi thì lần duyệt Products sau tạo quotation mới (`revision_no + 1`).
  * `DRAFT → CHANGES_REQUESTED`: khách mở lại mặt bằng khi dự án QUOTING mà Staff chưa gửi báo giá (báo giá nháp bị hủy).
@@ -160,6 +166,9 @@ export class Quotation {
 
   @Column({ name: 'accepted_at', type: 'timestamptz', nullable: true })
   acceptedAt: Date | null;
+
+  /** Không phải cột: repository suy ra (`QuotationsRepository.attachCancelReasons`); chưa nạp = undefined. */
+  cancelReason?: QuotationCancelReason | null;
 
   @OneToMany(() => QuotationItem, (item) => item.quotation, { cascade: true })
   items?: Relation<QuotationItem>[];

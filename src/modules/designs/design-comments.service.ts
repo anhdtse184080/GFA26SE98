@@ -135,6 +135,7 @@ export class DesignCommentsService {
       parentCommentId: null,
       addressedInVersionId: null,
       proposedProductId: null,
+      systemKind: null,
     } satisfies Partial<Comment>);
 
     if (input.parentCommentId !== undefined) {
@@ -256,6 +257,7 @@ export class DesignCommentsService {
               pinPosition: null,
               addressedInVersionId: null,
               proposedProductId: null,
+              systemKind: null,
             } satisfies Partial<Comment>),
           );
         });

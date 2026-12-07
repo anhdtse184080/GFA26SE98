@@ -10,6 +10,7 @@ import type { HandoverDetail, HandoverStatus } from '../handover.service.js';
 import type {
   CostBreakdown,
   Quotation,
+  QuotationCancelReason,
   QuotationStatus,
 } from '../entities/quotation.entity.js';
 
@@ -68,6 +69,11 @@ export class QuotationSummaryResponseDto {
   validUntil: string | null;
   createdAt: Date;
   acceptedAt: Date | null;
+  /**
+   * Báo giá CHANGES_REQUESTED bị hủy vì khách mở lại bản mặt bằng → `LAYOUT_REOPENED` (không phải khách yêu cầu đổi
+   * báo giá, không tính vào `changeRequestsUsed`); còn lại null.
+   */
+  cancelReason: QuotationCancelReason | null;
 
   static fill<T extends QuotationSummaryResponseDto>(
     target: T,
@@ -86,6 +92,7 @@ export class QuotationSummaryResponseDto {
       validUntil: q.validUntil,
       createdAt: q.createdAt,
       acceptedAt: q.acceptedAt,
+      cancelReason: q.cancelReason ?? null,
     });
   }
 

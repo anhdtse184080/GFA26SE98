@@ -158,7 +158,7 @@ describe('Payments & Scheduler API (FE-06)', () => {
     await ctx.app.get(SchedulerService).autoApproveStages();
     const v = await ctx.http().get(`/design-versions/${up.body.id}`).set(await as(ctx, 'CUSTOMER')).expect(st(200));
     expect(v.body.status).toBe('APPROVED');
-    const after = milestoneOf(await getContract(ctx, project.id), 'LAYOUT_2D') as { status: string; autoApproved: boolean };
+    const after = milestoneOf(await getContract(ctx, project.id), 'LAYOUT_2D') as unknown as { status: string; autoApproved: boolean };
     expect(after).toMatchObject({ status: 'INVOICED', autoApproved: true });
     const p = await ctx.http().get(`/projects/${project.id}`).set(await as(ctx, 'STAFF')).expect(st(200));
     expect(p.body.status).toBe('PRODUCT_SELECTION');

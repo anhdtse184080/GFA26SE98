@@ -302,9 +302,9 @@ export class DesignsController {
   /**
    * Khách (dự án PRODUCT_SELECTION hoặc QUOTING) chọn một bản mặt bằng LAYOUT_2D bất kỳ (bản cũ SUPERSEDED hoặc chính
    * bản APPROVED) để quay lại bước 2D, kèm lý do (`reason`, 1–1000 ký tự). Mở lại tính 1 lượt sửa Major của giai đoạn
-   * 2D. Trả bản LAYOUT_2D mới (200): chép từ bản được chọn (MAJOR, nhãn v{N+1}), SUBMITTED, kèm comment gốc OPEN chứa
-   * lý do: khách duyệt ngay → 422 COMMENTS_OPEN, duyệt được sau khi Lead ADDRESS comment và khách ACCEPT (không cần Lead
-   * upload); Lead vẫn upload bản sửa MINOR / MAJOR như thường. Bản 2D đã duyệt và mọi bản RENDER_3D → SUPERSEDED; dự án
+   * 2D. Trả bản LAYOUT_2D mới (200): chép từ bản được chọn (MAJOR, nhãn v{N+1}), SUBMITTED, kèm comment gốc ghi lý do
+   * (RESOLVED, `systemKind = REOPEN_REASON`: bản ghi, không chặn duyệt): khách duyệt được ngay; muốn sửa thêm thì thêm
+   * comment thường. Lead vẫn upload bản sửa MINOR / MAJOR như thường. Bản 2D đã duyệt và mọi bản RENDER_3D → SUPERSEDED; dự án
    * → IN_DESIGN; đợt thanh toán mặt bằng giữ nguyên.
    * Dự án QUOTING (cùng transaction): báo giá mới nhất SENT / DRAFT → CHANGES_REQUESTED (bị hủy), dự án → PRODUCT_SELECTION
    * rồi → IN_DESIGN như trên; báo giá đã ACCEPTED → 422, không đổi gì.

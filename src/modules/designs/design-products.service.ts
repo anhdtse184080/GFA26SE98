@@ -836,7 +836,7 @@ export class DesignProductsService {
         versionNo: (stage.at(-1)?.versionNo ?? 0) + 1,
         revisionType: null,
         sceneJson: layout.sceneJson,
-        title: `Chọn sản phẩm từ mặt bằng ${label ?? ''}`.trim(),
+        title: `Products from layout ${label ?? ''}`.trim(),
         description: null,
         createdById: owner,
         submittedAt: now,
