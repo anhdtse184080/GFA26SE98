@@ -70,6 +70,7 @@ export class ProductsController {
       keyword: query.q,
       categoryId: query.categoryId,
       styleId: query.styleId,
+      preferStyleId: query.preferStyleId,
       supplierId: query.supplierId,
       minPrice: query.minPrice,
       maxPrice: query.maxPrice,

@@ -37,6 +37,8 @@ export interface SearchProductsInput extends PageRequest {
   keyword?: string;
   categoryId?: string;
   styleId?: string;
+  /** Sản phẩm có phong cách này xếp lên đầu, không lọc bớt. */
+  preferStyleId?: string;
   /** Chỉ có tác dụng với Admin/Designer/Staff; Supplier luôn bị giới hạn về sản phẩm của mình. */
   supplierId?: string;
   minPrice?: string;

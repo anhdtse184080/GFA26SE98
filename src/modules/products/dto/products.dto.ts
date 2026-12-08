@@ -56,6 +56,11 @@ export class ListProductsQueryDto extends PaginationQueryDto {
   @IsUUID()
   styleId?: string;
 
+  /** Không lọc: sản phẩm có phong cách này xếp lên đầu (designer chọn đồ theo phong cách dự án). */
+  @IsOptional()
+  @IsUUID()
+  preferStyleId?: string;
+
   /** `user_id` của supplier (Admin/Designer/Staff; Supplier luôn chỉ xem sản phẩm của mình) */
   @IsOptional()
   @IsUUID()

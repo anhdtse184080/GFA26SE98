@@ -23,6 +23,8 @@ export interface ProductSearchFilter {
   keyword?: string;
   categoryId?: string;
   styleId?: string;
+  /** Sản phẩm có phong cách này xếp lên đầu, không lọc bớt. */
+  preferStyleId?: string;
   /** Chuỗi số thập phân, so sánh trong SQL (NUMERIC). */
   minPrice?: string;
   maxPrice?: string;
@@ -225,8 +227,19 @@ export class ProductsRepository {
         "s.partnershipStatus = 'ACTIVE'",
       );
     }
+    if (filter.preferStyleId !== undefined) {
+      // sắp theo alias đã select: TypeORM phân trang có JOIN mới map được sang truy vấn DISTINCT
+      qb.addSelect(
+        'CASE WHEN EXISTS (SELECT 1 FROM product_styles pf WHERE pf.product_id = p.id AND pf.style_id = :preferStyleId) THEN 0 ELSE 1 END',
+        'style_rank',
+      )
+        .setParameter('preferStyleId', filter.preferStyleId)
+        .orderBy('style_rank', 'ASC')
+        .addOrderBy('p.createdAt', 'DESC');
+    } else {
+      qb.orderBy('p.createdAt', 'DESC');
+    }
     const [items, total] = await qb
-      .orderBy('p.createdAt', 'DESC')
       .addOrderBy('p.id', 'ASC')
       .skip((page.page - 1) * page.limit)
       .take(page.limit)
