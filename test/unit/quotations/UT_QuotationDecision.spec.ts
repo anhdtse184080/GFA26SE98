@@ -152,7 +152,7 @@ describe('UT_QuotationDecision', () => {
       makeQuotationItem({ quotationId: q.id, productNameSnapshot: 'Đèn "Nova"', costCategory: 'LIGHTING', unit: 'SET', quantity: '2.00', unitPrice: '1250000.50', lineTotal: '2500001.00' }),
     ];
 
-    const file = await h.quotations.downloadFile(q.id, 'csv', h.asCustomer);
+    const file = await h.quotations.downloadFile(q.id, 'csv', h.asStaff);
 
     expect(file.contentType).toBe('text/csv; charset=utf-8');
     expect(file.fileName).toBe(`${q.quotationNo}.csv`);
@@ -163,5 +163,17 @@ describe('UT_QuotationDecision', () => {
     expect(rows[1]).toBe('Nội thất,"Sofa da, 3 chỗ",,cái,1.00,15000000.00,15000000.00');
     expect(rows[2]).toBe('Chiếu sáng,"Đèn ""Nova""",,bộ,2.00,1250000.50,2500001.00');
     expect(rows).toContain(`,Tổng cộng,,,,,${q.totalAmount}`);
+  });
+
+  it('UT_QuotationDecision UTCID06 - khách chỉ tải file báo giá khi dự án COMPLETED', async () => {
+    const { h, q } = await setup();
+
+    const locked = await caught(h.quotations.downloadFile(q.id, 'csv', h.asCustomer));
+    expect(locked).toBeInstanceOf(ForbiddenError);
+    expect(locked.code).toBe('QUOTATION_DOWNLOAD_LOCKED');
+
+    h.project.status = 'COMPLETED';
+    const file = await h.quotations.downloadFile(q.id, 'csv', h.asCustomer);
+    expect(file.fileName).toBe(`${q.quotationNo}.csv`);
   });
 });

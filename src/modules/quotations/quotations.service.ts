@@ -217,13 +217,24 @@ export class QuotationsService {
     return this.quotations.existsAcceptedByProject(projectId);
   }
 
-  /** BOM dạng CSV (UTF-8 BOM) hoặc PDF, sinh lúc tải (không lưu `pdf_url`). @throws NotFoundError `QUOTATION_NOT_FOUND` */
+  /**
+   * BOM dạng CSV (UTF-8 BOM) hoặc PDF, sinh lúc tải (không lưu `pdf_url`). Khách chỉ tải được khi dự án COMPLETED
+   * (đã trả đợt cuối); trước đó khách xem báo giá trên hệ thống.
+   * @throws NotFoundError `QUOTATION_NOT_FOUND` · ForbiddenError `QUOTATION_DOWNLOAD_LOCKED`
+   */
   async downloadFile(
     id: string,
     format: QuotationFileFormat,
     actor: AuthUser,
   ): Promise<QuotationFile> {
     const { quotation, project } = await this.getViewable(id, actor);
+    if (actor.role === 'CUSTOMER' && project.status !== 'COMPLETED') {
+      throw new ForbiddenError(
+        'QUOTATION_DOWNLOAD_LOCKED',
+        'Khách hàng tải được file báo giá sau khi thanh toán đợt cuối',
+        { projectStatus: project.status },
+      );
+    }
     const items = await this.quotations.findItems(quotation.id);
     if (format === 'csv') {
       return {
