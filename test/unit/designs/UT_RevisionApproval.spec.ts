@@ -245,4 +245,21 @@ describe('UT_RevisionApproval', () => {
     });
     expect(available).toEqual([true, false, false]);
   });
+
+  it('UT_RevisionApproval UTCID15 - khách yêu cầu sửa → ghi lý do thành comment hệ thống CHANGE_REQUEST (RESOLVED) để Lead đọc ở tab Comments', async () => {
+    const h = await createDesignsHarness();
+    const v = h.addVersion();
+
+    await h.designs.requestRevision(v.id, h.asCustomer, 'Đổi sofa sang màu xám');
+
+    const notes = [...h.commentStore.values()].filter((cm) => cm.systemKind === 'CHANGE_REQUEST');
+    expect(notes).toHaveLength(1);
+    expect(notes[0]).toMatchObject({
+      designVersionId: v.id,
+      authorId: h.customer.id,
+      content: 'Đổi sofa sang màu xám',
+      status: 'RESOLVED',
+      parentCommentId: null,
+    });
+  });
 });

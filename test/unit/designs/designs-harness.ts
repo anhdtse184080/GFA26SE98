@@ -410,6 +410,7 @@ export async function createDesignsHarness(
     c.uow,
     c.storage,
     c.clock,
+    comments,
   );
   const designComments = new DesignCommentsService(comments, versions, designs, products, c.uow);
   const concepts = new DesignConceptsService(versions, designs, c.projects, c.uow, c.clock, c.storage);

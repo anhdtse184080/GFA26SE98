@@ -46,6 +46,8 @@ import {
 } from './entities/product-selection.entity.js';
 import { RevisionRequest } from './entities/revision-request.entity.js';
 import { RevisionRequestsRepository } from './revision-requests.repository.js';
+import { CommentsRepository } from './comments.repository.js';
+import { Comment } from './entities/comment.entity.js';
 
 const DXF_CONTENT_TYPE = 'application/dxf';
 const LAYOUT: DesignVersionType = 'LAYOUT_2D';
@@ -134,7 +136,34 @@ export class DesignsService {
     private readonly uow: UnitOfWork,
     @Inject(FILE_STORAGE) private readonly storage: FileStorage,
     @Inject(CLOCK) private readonly clock: Clock,
+    private readonly comments: CommentsRepository,
   ) {}
+
+  /**
+   * Ghi lý do yêu cầu sửa / đổi báo giá thành comment chung `CHANGE_REQUEST` (RESOLVED: bản ghi để Lead đọc trong tab
+   * Comments, không chặn duyệt). Ghi thẳng qua repository vì version có thể đang khóa comment. Chạy trong transaction gọi.
+   */
+  private async noteChangeRequest(
+    versionId: string,
+    authorId: string,
+    reason: string,
+  ): Promise<void> {
+    await this.comments.save(
+      Object.assign(new Comment(), {
+        designVersionId: versionId,
+        designElementId: null,
+        floorId: null,
+        parentCommentId: null,
+        authorId,
+        content: reason,
+        pinPosition: null,
+        status: 'RESOLVED',
+        addressedInVersionId: null,
+        proposedProductId: null,
+        systemKind: 'CHANGE_REQUEST',
+      } satisfies Partial<Comment>),
+    );
+  }
 
   // ---------- Version ----------
 
@@ -284,6 +313,7 @@ export class DesignsService {
         version.projectId,
         stageMilestoneOf(version.versionType),
       );
+      await this.noteChangeRequest(current.id, actor.id, content);
       return this.revisions.save(
         Object.assign(new RevisionRequest(), {
           designVersionId: current.id,
@@ -405,6 +435,7 @@ export class DesignsService {
         resolvedAt: null,
       } satisfies Partial<RevisionRequest>),
     );
+    await this.noteChangeRequest(reopened.id, actorId, reason);
   }
 
   /**

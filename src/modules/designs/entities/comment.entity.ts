@@ -37,8 +37,10 @@ const COMMENT_STATUS_TRANSITIONS: Readonly<
  * Comment do hệ thống ghi thay người dùng (cột `system_kind`; comment người dùng viết = null).
  * `REOPEN_REASON`: lý do khách mở lại bản mặt bằng, ghi trên bản 2D mới ở trạng thái RESOLVED (bản ghi, không phải yêu
  * cầu sửa: không chặn duyệt).
+ * `CHANGE_REQUEST`: lý do khách yêu cầu sửa bản thiết kế / đổi báo giá, ghi RESOLVED trên version được trả về để Lead đọc
+ * ngay trong tab Comments (bản ghi, không chặn duyệt; yêu cầu sửa thật vẫn ở `revision_requests`).
  */
-export const COMMENT_SYSTEM_KINDS = ['REOPEN_REASON'] as const;
+export const COMMENT_SYSTEM_KINDS = ['REOPEN_REASON', 'CHANGE_REQUEST'] as const;
 export type CommentSystemKind = (typeof COMMENT_SYSTEM_KINDS)[number];
 
 /** Loại comment suy ra từ dữ liệu, không lưu cột. */
