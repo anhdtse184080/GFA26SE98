@@ -302,10 +302,14 @@ export class DesignProductsService {
         elementId,
       };
     }
-    const result = await this.products.searchChoosableByCategory(
-      element.categoryId,
-      page,
-    );
+    // phong cách mong muốn của dự án lên đầu (không có thì giữ thứ tự rẻ trước)
+    const result = project.preferredStyleId
+      ? await this.products.searchChoosableByCategory(
+          element.categoryId,
+          page,
+          project.preferredStyleId,
+        )
+      : await this.products.searchChoosableByCategory(element.categoryId, page);
     const wallHeight = DesignVersion.sceneOf(
       element.designVersion?.sceneJson ?? null,
       element.floorId,

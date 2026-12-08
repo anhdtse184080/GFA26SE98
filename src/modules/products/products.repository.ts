@@ -70,14 +70,31 @@ export class ProductsRepository {
     });
   }
 
-  /** Sản phẩm chọn được (ACTIVE, supplier đang hợp tác) của một danh mục, rẻ trước; kèm supplier. */
+  /**
+   * Sản phẩm chọn được (ACTIVE, supplier đang hợp tác) của một danh mục, rẻ trước; kèm supplier.
+   * `preferStyleId`: sản phẩm có phong cách này lên đầu (phong cách mong muốn của dự án), không lọc bớt.
+   */
   async findChoosableByCategory(
     categoryId: string,
     page: PageRequest,
+    preferStyleId?: string | null,
   ): Promise<Paginated<Product>> {
-    const [items, total] = await this.choosable()
-      .andWhere('p.categoryId = :categoryId', { categoryId })
-      .orderBy('p.price', 'ASC')
+    const qb = this.choosable().andWhere('p.categoryId = :categoryId', {
+      categoryId,
+    });
+    if (preferStyleId) {
+      // alias đã select: TypeORM phân trang có JOIN mới map được sang truy vấn DISTINCT
+      qb.addSelect(
+        'CASE WHEN EXISTS (SELECT 1 FROM product_styles pf WHERE pf.product_id = p.id AND pf.style_id = :preferStyleId) THEN 0 ELSE 1 END',
+        'style_rank',
+      )
+        .setParameter('preferStyleId', preferStyleId)
+        .orderBy('style_rank', 'ASC')
+        .addOrderBy('p.price', 'ASC');
+    } else {
+      qb.orderBy('p.price', 'ASC');
+    }
+    const [items, total] = await qb
       .addOrderBy('p.id', 'ASC')
       .skip((page.page - 1) * page.limit)
       .take(page.limit)

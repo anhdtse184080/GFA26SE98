@@ -636,7 +636,7 @@ export class DesignsController {
   }
 
   /**
-   * Sản phẩm đang bán cùng danh mục với món (mọi supplier), rẻ trước, kèm kết quả so kích thước.
+   * Sản phẩm đang bán cùng danh mục với món (mọi supplier): đúng phong cách dự án trước, rồi rẻ trước; kèm kết quả so kích thước.
    * Customer: đợt LAYOUT_2D chưa PAID → 422 PREVIOUS_MILESTONE_UNPAID (đợt không có / CANCELLED → không chặn).
    */
   @Roles('CUSTOMER', 'DESIGNER', 'STAFF', 'ADMIN')

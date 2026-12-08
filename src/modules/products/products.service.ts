@@ -304,8 +304,11 @@ export class ProductsService {
   searchChoosableByCategory(
     categoryId: string,
     page: PageRequest,
+    preferStyleId?: string | null,
   ): Promise<Paginated<Product>> {
-    return this.products.findChoosableByCategory(categoryId, page);
+    return preferStyleId
+      ? this.products.findChoosableByCategory(categoryId, page, preferStyleId)
+      : this.products.findChoosableByCategory(categoryId, page);
   }
 
   /** Sản phẩm theo id, kể cả đã ngừng bán (hiển thị lại lựa chọn cũ); kèm supplier. */
