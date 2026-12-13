@@ -31,6 +31,7 @@ import {
 } from '../designs/entities/design-version.entity.js';
 import type { ProductUnit } from '../products/entities/product.entity.js';
 import type { Project } from '../projects/entities/project.entity.js';
+import { ProjectNotificationsService } from '../projects/project-notifications.service.js';
 import { ProjectsService } from '../projects/projects.service.js';
 import type { User } from '../users/entities/user.entity.js';
 import { UsersService } from '../users/users.service.js';
@@ -115,6 +116,7 @@ export class QuotationsService {
     @Inject(CLOCK) private readonly clock: Clock,
     @Inject(MAILER) private readonly mailer: Mailer,
     @Inject(QUOTATION_PDF_RENDERER) private readonly pdf: QuotationPdfRenderer,
+    private readonly notifications: ProjectNotificationsService,
   ) {}
 
   // ---------- Tạo (trong transaction duyệt Products) ----------
@@ -335,10 +337,37 @@ export class QuotationsService {
     return this.detailOf(await this.getOrThrow(id));
   }
 
+  /**
+   * Gia hạn báo giá SENT (kể cả đã hết hạn) để khách trả lời tiếp; dòng báo giá và tổng tiền giữ nguyên. Email khách.
+   * @throws NotFoundError `QUOTATION_NOT_FOUND`
+   * @throws ForbiddenError `NOT_PROJECT_STAFF`
+   * @throws BusinessRuleError `INVALID_QUOTATION_STATUS_TRANSITION` | `QUOTATION_VALID_UNTIL_PAST`
+   *   | `QUOTATION_VALID_UNTIL_NOT_LATER`
+   */
+  async extend(
+    id: string,
+    actor: AuthUser,
+    validUntil: string,
+  ): Promise<QuotationDetail> {
+    const { project } = await this.getManaged(id, actor);
+    this.assertNotPast(validUntil);
+    const extended = await this.uow.run(async () => {
+      const locked = await this.lockOrThrow(id);
+      locked.extendValidity(validUntil);
+      await this.quotations.saveState(locked);
+      return locked;
+    });
+    await this.notifications.notifyCustomer(project, {
+      headline: `Báo giá ${extended.quotationNo} đã được gia hạn đến ${validUntil}`,
+      next: 'Vui lòng đăng nhập hệ thống, mở dự án để chấp nhận hoặc yêu cầu đổi báo giá trước hạn này.',
+    });
+    return this.detailOf(await this.getOrThrow(id));
+  }
+
   // ---------- Customer của dự án ----------
 
   /**
-   * SENT → ACCEPTED, commit xong email Staff phụ trách.
+   * SENT → ACCEPTED, commit xong email Staff phụ trách và Lead.
    * @throws ForbiddenError `NOT_PROJECT_CUSTOMER`
    * @throws BusinessRuleError `INVALID_QUOTATION_STATUS_TRANSITION` | `QUOTATION_EXPIRED`
    */
@@ -363,12 +392,16 @@ export class QuotationsService {
     });
     const detail = await this.detailOf(await this.getOrThrow(id));
     await this.notifyStaff(project, detail.quotation, true, null);
+    await this.notifications.notifyLead(project, {
+      headline: `Khách hàng đã chấp nhận báo giá ${detail.quotation.quotationNo}`,
+      next: 'Vui lòng chuẩn bị ảnh render và nộp hồ sơ bàn giao (sau khi khách thanh toán đợt phối cảnh 3D).',
+    });
     return detail;
   }
 
   /**
    * Khách yêu cầu đổi: SENT → CHANGES_REQUESTED; bản RENDER_3D đã duyệt → REVISION_REQUESTED (ghi `revision_requests`
-   * với lý do); dự án QUOTING → PRODUCT_SELECTION. Cùng một transaction; commit xong email Staff phụ trách.
+   * với lý do); dự án QUOTING → PRODUCT_SELECTION. Cùng một transaction; commit xong email Staff phụ trách và Lead.
    * Giới hạn: số báo giá CHANGES_REQUESTED của vòng 3D hiện tại < `contracts.max_revisions_per_stage` (cùng giá trị
    * giới hạn sửa Major). Báo giá bị hủy khi khách mở lại bản 2D nằm ở vòng 3D cũ nên không tính.
    * @throws ForbiddenError `NOT_PROJECT_CUSTOMER`
@@ -402,6 +435,11 @@ export class QuotationsService {
     });
     const detail = await this.detailOf(await this.getOrThrow(id));
     await this.notifyStaff(project, detail.quotation, false, reason);
+    await this.notifications.notifyLead(project, {
+      headline: `Khách hàng yêu cầu đổi báo giá ${detail.quotation.quotationNo}`,
+      quote: reason,
+      next: 'Dự án đã quay về bước chọn sản phẩm. Vui lòng đổi mẫu theo góp ý rồi lưu bản mới để khách duyệt lại.',
+    });
     return detail;
   }
 

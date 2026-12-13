@@ -7,6 +7,7 @@ import { ProjectMember } from './entities/project-member.entity.js';
 import { Project } from './entities/project.entity.js';
 import { RoomAssignment } from './entities/room-assignment.entity.js';
 import { ProjectMembersRepository } from './project-members.repository.js';
+import { ProjectNotificationsService } from './project-notifications.service.js';
 import { ProjectTeamService } from './project-team.service.js';
 import { ProjectsController } from './projects.controller.js';
 import { ProjectsRepository } from './projects.repository.js';
@@ -24,9 +25,10 @@ import { ProjectsService } from './projects.service.js';
   providers: [
     ProjectsService,
     ProjectTeamService,
+    ProjectNotificationsService,
     ProjectsRepository,
     ProjectMembersRepository,
   ],
-  exports: [ProjectsService],
+  exports: [ProjectsService, ProjectNotificationsService],
 })
 export class ProjectsModule {}

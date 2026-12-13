@@ -190,6 +190,28 @@ export class Quotation {
     this.validUntil = validUntil;
   }
 
+  /**
+   * Gia hạn báo giá khách chưa trả lời (kể cả đã hết hạn): chỉ khi SENT, hạn mới phải sau hạn hiện tại.
+   * @throws BusinessRuleError `INVALID_QUOTATION_STATUS_TRANSITION` | `QUOTATION_VALID_UNTIL_NOT_LATER`
+   */
+  extendValidity(validUntil: string): void {
+    if (this.status !== 'SENT') {
+      throw new BusinessRuleError(
+        'INVALID_QUOTATION_STATUS_TRANSITION',
+        'Chỉ gia hạn được báo giá đã gửi và khách chưa trả lời',
+        { status: this.status },
+      );
+    }
+    if (this.validUntil && validUntil <= this.validUntil) {
+      throw new BusinessRuleError(
+        'QUOTATION_VALID_UNTIL_NOT_LATER',
+        'Hạn mới phải sau hạn hiện tại của báo giá',
+        { current: this.validUntil, validUntil },
+      );
+    }
+    this.validUntil = validUntil;
+  }
+
   /** DRAFT → SENT; chưa có hạn thì đặt `defaultValidUntil`. */
   send(defaultValidUntil: string): void {
     this.transitionTo('SENT');

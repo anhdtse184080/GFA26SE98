@@ -44,6 +44,7 @@ describe('UT_ProjectTeam', () => {
       expect.objectContaining({ id: project.id, designerId: designer.id }),
     );
     expect(h.uow.runs).toBe(1);
+    expect(h.mailer.sentTo(designer.email)).toHaveLength(1);
   });
 
   it('UT_ProjectTeam UTCID02 - Designer is_available = false → BusinessRuleError DESIGNER_NOT_AVAILABLE', async () => {

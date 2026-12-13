@@ -23,6 +23,7 @@ import type {
   ProductUnit,
 } from '../products/entities/product.entity.js';
 import type { Project } from '../projects/entities/project.entity.js';
+import { ProjectNotificationsService } from '../projects/project-notifications.service.js';
 import { ProjectsService } from '../projects/projects.service.js';
 import {
   DesignVersionsRepository,
@@ -137,6 +138,7 @@ export class DesignsService {
     @Inject(FILE_STORAGE) private readonly storage: FileStorage,
     @Inject(CLOCK) private readonly clock: Clock,
     private readonly comments: CommentsRepository,
+    private readonly notifications: ProjectNotificationsService,
   ) {}
 
   /**
@@ -280,7 +282,7 @@ export class DesignsService {
 
   /**
    * Khách yêu cầu sửa bản hiện tại → `revision_requests` OPEN, version → REVISION_REQUESTED, bỏ `review_deadline` của
-   * đợt giai đoạn (nếu có).
+   * đợt giai đoạn (nếu có). Commit xong email Lead.
    * Hết lượt Major vẫn ghi được (Designer còn sửa Minor được); chỉ chặn upload Major.
    * @throws ForbiddenError `NOT_PROJECT_CUSTOMER`
    * Bản RENDER_3D do hệ thống tạo mà Lead chưa lưu lần nào → chưa yêu cầu sửa được (comment vẫn viết được).
@@ -296,7 +298,7 @@ export class DesignsService {
       actor,
     );
     this.assertProjectCustomer(project, actor);
-    return this.uow.run(async () => {
+    const request = await this.uow.run(async () => {
       const stage = await this.versions.findByStageForUpdate(
         version.projectId,
         version.versionType,
@@ -325,6 +327,15 @@ export class DesignsService {
         } satisfies Partial<RevisionRequest>),
       );
     });
+    const isLayout = version.versionType === 'LAYOUT_2D';
+    await this.notifications.notifyLead(project, {
+      headline: `Khách hàng yêu cầu sửa ${isLayout ? 'mặt bằng 2D' : 'bản chọn sản phẩm 3D'}`,
+      quote: content,
+      next: isLayout
+        ? 'Vui lòng sửa theo góp ý rồi upload bản mặt bằng mới để khách duyệt lại.'
+        : 'Vui lòng đổi sản phẩm theo góp ý rồi lưu bản mới để khách duyệt lại.',
+    });
+    return request;
   }
 
   // ---------- Dùng cho module quotations (không kiểm tra quyền, chạy trong transaction của bên gọi) ----------

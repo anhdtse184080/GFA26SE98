@@ -22,6 +22,7 @@ describe('UT_PaymentWebhook', () => {
     // Code thật: CONTRACT_PENDING → IN_DESIGN (bước REQUIREMENT_ANALYSIS chưa dùng, xem TODO ở entity).
     expect(h.project.status).toBe('IN_DESIGN');
     expect(h.mailer.sentTo(h.staff.email)).toHaveLength(1);
+    expect(h.mailer.sentTo(h.lead.email)).toHaveLength(1);
   });
 
   it('UT_PaymentWebhook UTCID02 - chữ ký sai → BadRequestError INVALID_WEBHOOK_SIGNATURE; không đổi trạng thái', async () => {

@@ -18,6 +18,7 @@ import {
 } from '../../common/upload/single-file-upload.js';
 import { UnitOfWork } from '../../database/unit-of-work.js';
 import type { Project } from '../projects/entities/project.entity.js';
+import { ProjectNotificationsService } from '../projects/project-notifications.service.js';
 import { ProjectsService } from '../projects/projects.service.js';
 import {
   DesignVersionsRepository,
@@ -91,6 +92,7 @@ export class DesignConceptsService {
     private readonly uow: UnitOfWork,
     @Inject(CLOCK) private readonly clock: Clock,
     @Inject(FILE_STORAGE) private readonly storage: FileStorage,
+    private readonly notifications: ProjectNotificationsService,
   ) {}
 
   // ---------- Đọc ----------
@@ -262,8 +264,8 @@ export class DesignConceptsService {
   }
 
   /**
-   * Lead nộp concept: DRAFT → SUBMITTED (tối đa 5 concept SUBMITTED cùng lúc). Version không phải concept /
-   * không ở DRAFT → 422.
+   * Lead nộp concept: DRAFT → SUBMITTED (tối đa 5 concept SUBMITTED cùng lúc), commit xong email khách.
+   * Version không phải concept / không ở DRAFT → 422.
    * @throws BusinessRuleError `INVALID_DESIGN_VERSION_STATUS_TRANSITION` | `PROJECT_NOT_IN_DESIGN`
    *   | `STAGE_ALREADY_APPROVED` | `CONCEPT_LIMIT_REACHED`
    */
@@ -294,6 +296,10 @@ export class DesignConceptsService {
       target.submit(this.clock.now());
       await this.versions.saveSubmission(target);
     });
+    await this.notifications.notifyCustomer(project, {
+      headline: 'Có concept thiết kế mới chờ bạn chọn',
+      next: 'Vui lòng đăng nhập hệ thống, mở dự án để xem và chọn một concept.',
+    });
     return this.detailOf(await this.getConceptOrThrow(versionId));
   }
 
@@ -301,6 +307,7 @@ export class DesignConceptsService {
 
   /**
    * Khách chọn concept: SUBMITTED → APPROVED; concept khác giữ nguyên trạng thái (giao diện hiện "Không chọn").
+   * Commit xong email Lead.
    * Bên gọi đã kiểm tra khách hàng của dự án.
    * @throws BusinessRuleError `PROJECT_NOT_IN_DESIGN` | `STAGE_ALREADY_APPROVED` | `INVALID_DESIGN_VERSION_STATUS_TRANSITION`
    */
@@ -322,6 +329,10 @@ export class DesignConceptsService {
       }
       target.approve(this.clock.now());
       await this.versions.saveStatuses([target]);
+    });
+    await this.notifications.notifyLead(project, {
+      headline: 'Khách hàng đã chọn concept',
+      next: 'Bạn có thể upload bản mặt bằng 2D đầu tiên.',
     });
   }
 

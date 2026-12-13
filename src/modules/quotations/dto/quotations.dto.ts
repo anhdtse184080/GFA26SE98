@@ -26,6 +26,16 @@ export class UpdateQuotationDto {
   validUntil?: string | null;
 }
 
+export class ExtendQuotationDto {
+  /**
+   * Hạn hiệu lực mới `YYYY-MM-DD` (giờ Việt Nam), không trước hôm nay
+   * @example 2026-12-31
+   */
+  @IsString()
+  @Matches(DATE_PATTERN, { message: 'validUntil phải có dạng YYYY-MM-DD' })
+  validUntil: string;
+}
+
 export class QuotationRevisionRequestDto {
   /** @example Sofa phòng khách vượt ngân sách, đổi mẫu rẻ hơn */
   @Transform(trim)

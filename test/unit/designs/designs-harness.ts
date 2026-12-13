@@ -42,6 +42,7 @@ import {
   uuid,
 } from '../../helpers/index.js';
 import { createContractsHarness } from '../contracts/contracts-harness.js';
+import { ProjectNotificationsService } from '../../../src/modules/projects/project-notifications.service.js';
 
 /** CadFiles giả: trả bản vẽ được cấu hình theo nội dung file (`drawings`), file lạ → `null` (không phải DXF). */
 export class FakeCadFiles implements CadFiles {
@@ -401,6 +402,7 @@ export async function createDesignsHarness(
   // `options.cad`: đọc / ghi DXF thật (test dùng file mẫu trong test/fixtures)
   const cadFiles: CadFiles = options.cad ?? cad;
   const events = new EventEmitter2();
+  const notifications = new ProjectNotificationsService(c.users, c.mailer);
   const designs = new DesignsService(
     versions,
     revisions,
@@ -411,9 +413,10 @@ export async function createDesignsHarness(
     c.storage,
     c.clock,
     comments,
+    notifications,
   );
   const designComments = new DesignCommentsService(comments, versions, designs, products, c.uow);
-  const concepts = new DesignConceptsService(versions, designs, c.projects, c.uow, c.clock, c.storage);
+  const concepts = new DesignConceptsService(versions, designs, c.projects, c.uow, c.clock, c.storage, notifications);
   const rooms = new DesignRoomsService(
     drafts,
     versions,

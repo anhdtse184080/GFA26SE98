@@ -16,6 +16,7 @@ import {
   inMemoryUsersRepository,
   mockOf,
 } from '../../helpers/index.js';
+import { ProjectNotificationsService } from '../../../src/modules/projects/project-notifications.service.js';
 
 /**
  * ProjectsService + ProjectTeamService thật. UsersService thật trên UsersRepository trong bộ nhớ;
@@ -25,6 +26,7 @@ export function createProjectsHarness(
   options: { users?: User[]; projects?: Project[] } = {},
 ) {
   const clock = new FakeClock();
+  const mailer = new FakeMailer();
   const uow = fakeUnitOfWork();
   const config = fakeConfig();
   const { repo: usersRepo, store: userStore } = inMemoryUsersRepository(
@@ -35,7 +37,7 @@ export function createProjectsHarness(
     mockOf(OtpService),
     uow,
     clock,
-    new FakeMailer(),
+    mailer,
     config,
   );
 
@@ -79,8 +81,10 @@ export function createProjectsHarness(
     users,
     uow,
     clock,
+    new ProjectNotificationsService(users, mailer),
   );
   return {
+    mailer,
     projects,
     team,
     users,

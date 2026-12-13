@@ -30,6 +30,8 @@ import {
   ContractsService,
   type MilestoneContext,
 } from '../contracts/contracts.service.js';
+import type { MilestoneStageType } from '../contracts/entities/payment-milestone.entity.js';
+import { ProjectNotificationsService } from '../projects/project-notifications.service.js';
 import { UsersService } from '../users/users.service.js';
 import type {
   PaymentTransaction,
@@ -37,6 +39,14 @@ import type {
   PaymentTransactionType,
 } from './entities/payment-transaction.entity.js';
 import { PaymentsRepository } from './payments.repository.js';
+
+/** Việc Lead làm được ngay sau khi khách trả một đợt; đợt không có ở đây không email Lead. */
+const LEAD_NEXT_STEP: Partial<Record<MilestoneStageType, string>> = {
+  DEPOSIT:
+    'Dự án đã vào bước thiết kế. Vui lòng tạo concept và gửi cho khách chọn.',
+  LAYOUT_2D: 'Bạn có thể chọn sản phẩm cho từng món trong bản 3D.',
+  RENDER_3D: 'Khi khách đã chấp nhận báo giá, bạn có thể nộp hồ sơ bàn giao.',
+};
 
 /** Tham số trang lịch sử giao dịch. */
 export interface ListPaymentTransactionsInput extends PageRequest {
@@ -81,6 +91,7 @@ export class PaymentsService {
     @Inject(CLOCK) private readonly clock: Clock,
     @Inject(MAILER) private readonly mailer: Mailer,
     @Inject(PAYMENT_GATEWAY) private readonly gateway: PaymentGateway,
+    private readonly notifications: ProjectNotificationsService,
   ) {}
 
   /**
@@ -359,7 +370,10 @@ export class PaymentsService {
       await this.payments.saveStatus(transaction);
       return context;
     });
-    if (paid) await this.notifyStaff(paid);
+    if (paid) {
+      await this.notifyStaff(paid);
+      await this.notifyLead(paid);
+    }
   }
 
   /** Giao dịch PENDING với orderCode mới (thử lại khi trùng). */
@@ -409,6 +423,16 @@ export class PaymentsService {
         error instanceof Error ? error.stack : String(error),
       );
     }
+  }
+
+  /** Đợt mở bước tiếp theo của Lead (`LEAD_NEXT_STEP`); đợt cuối → dự án xong, không email Lead. */
+  private async notifyLead(context: MilestoneContext): Promise<void> {
+    const next = LEAD_NEXT_STEP[context.milestone.stageType];
+    if (!next) return;
+    await this.notifications.notifyLead(context.project, {
+      headline: `Khách hàng đã thanh toán đợt ${context.milestone.name}`,
+      next,
+    });
   }
 
   /** Lỗi gọi cổng (mạng, cổng trả lỗi) → 503; lỗi domain giữ nguyên. */

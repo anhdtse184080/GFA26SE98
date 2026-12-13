@@ -50,6 +50,36 @@ describe('UT_QuotationDecision', () => {
     const request = [...h.revisionStore.values()][0];
     expect(request).toMatchObject({ designVersionId: v.id, content: 'Giảm ngân sách sofa', status: 'OPEN' });
     expect(h.mailer.sentTo(h.staff.email)).toHaveLength(1);
+    const [leadMail] = h.mailer.sentTo(h.lead.email);
+    expect(leadMail.text).toContain('Giảm ngân sách sofa');
+  });
+
+  it('Gia hạn báo giá đã hết hạn → vẫn SENT, hạn mới, khách nhận email và chấp nhận được; tổng tiền giữ nguyên', async () => {
+    const { h, q } = await setup();
+    q.validUntil = '2026-11-30';
+    const total = q.totalAmount;
+
+    const extended = await h.quotations.extend(q.id, h.asStaff, '2026-12-01');
+
+    expect(extended.quotation).toMatchObject({ status: 'SENT', validUntil: '2026-12-01', totalAmount: total });
+    expect(h.mailer.sentTo(h.customer.email)).toHaveLength(1);
+    const accepted = await h.quotations.accept(q.id, h.asCustomer);
+    expect(accepted.quotation.status).toBe('ACCEPTED');
+  });
+
+  it('Gia hạn bị chặn: hạn mới đã qua → QUOTATION_VALID_UNTIL_PAST; báo giá DRAFT / đã trả lời → INVALID_QUOTATION_STATUS_TRANSITION', async () => {
+    const { h, v, q } = await setup();
+    const past = await caught(h.quotations.extend(q.id, h.asStaff, '2026-11-30'));
+    expect(past.code).toBe('QUOTATION_VALID_UNTIL_PAST');
+    const earlier = await caught(h.quotations.extend(q.id, h.asStaff, '2026-12-10'));
+    expect(earlier.code).toBe('QUOTATION_VALID_UNTIL_NOT_LATER');
+    expect(q.validUntil).toBe('2026-12-15');
+    for (const status of ['DRAFT', 'ACCEPTED', 'CHANGES_REQUESTED'] as const) {
+      const other = h.addQuotation(v, status);
+      const error = await caught(h.quotations.extend(other.id, h.asStaff, '2026-12-20'));
+      expect(error.code).toBe('INVALID_QUOTATION_STATUS_TRANSITION');
+    }
+    expect(h.mailer.sentTo(h.customer.email)).toHaveLength(0);
   });
 
   it('UT_QuotationDecision UTCID06 - còn lượt yêu cầu đổi (đã dùng limit − 1) → CHANGES_REQUESTED; detail trả changeRequestsUsed / changeRequestLimit', async () => {

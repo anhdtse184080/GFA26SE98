@@ -15,6 +15,7 @@ import {
   uuid,
 } from '../../helpers/index.js';
 import { createDesignsHarness } from '../designs/designs-harness.js';
+import { ProjectNotificationsService } from '../../../src/modules/projects/project-notifications.service.js';
 
 /**
  * QuotationsService + HandoverService thật trên harness designs (dự án, hợp đồng 4 đợt, version, sản phẩm trong bộ
@@ -95,6 +96,7 @@ export async function createQuotationsHarness(
     h.clock,
     h.mailer,
     pdf,
+    new ProjectNotificationsService(h.users, h.mailer),
   );
   const handover = new HandoverService(
     repo,

@@ -17,6 +17,7 @@ import type { Project } from './entities/project.entity.js';
 import type { RoomAssignment } from './entities/room-assignment.entity.js';
 import type { User } from '../users/entities/user.entity.js';
 import { ProjectMembersRepository } from './project-members.repository.js';
+import { ProjectNotificationsService } from './project-notifications.service.js';
 import { ProjectsService } from './projects.service.js';
 
 /** Số designer tối đa trả về khi Staff tìm người để thêm vào đội. */
@@ -89,6 +90,7 @@ export class ProjectTeamService {
     private readonly users: UsersService,
     private readonly uow: UnitOfWork,
     @Inject(CLOCK) private readonly clock: Clock,
+    private readonly notifications: ProjectNotificationsService,
   ) {}
 
   // ---------- Đọc ----------
@@ -437,6 +439,12 @@ export class ProjectTeamService {
       }
       return moved;
     });
+    if (leadId !== previousLead) {
+      await this.notifications.notifyLead(project, {
+        headline: 'Bạn được giao làm Lead designer',
+        next: 'Vui lòng đăng nhập hệ thống, mở dự án để xem thông tin và bước tiếp theo.',
+      });
+    }
     const fresh = await this.projects.getProjectOrThrow(project.id);
     return { team: await this.loadTeam(fresh), reassignedRooms };
   }

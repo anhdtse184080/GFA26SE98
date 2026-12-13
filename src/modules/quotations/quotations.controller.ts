@@ -23,6 +23,7 @@ import {
   type UploadedFileFields,
 } from '../../common/upload/multi-file-upload.js';
 import {
+  ExtendQuotationDto,
   HandoverRevisionRequestDto,
   QuotationFileQueryDto,
   QuotationRevisionRequestDto,
@@ -121,6 +122,22 @@ export class QuotationsController {
     @CurrentUser() actor: AuthUser,
   ): Promise<QuotationResponseDto> {
     return toResponse(await this.quotations.send(id, actor));
+  }
+
+  /**
+   * Staff phụ trách / Admin gia hạn báo giá đã gửi mà khách chưa trả lời, kể cả đã hết hạn; nội dung và giá giữ nguyên,
+   * email khách. 422 INVALID_QUOTATION_STATUS_TRANSITION (không ở SENT) | QUOTATION_VALID_UNTIL_PAST |
+   * QUOTATION_VALID_UNTIL_NOT_LATER (không sau hạn hiện tại).
+   */
+  @Roles('ADMIN', 'STAFF')
+  @Post('quotations/:id/extension')
+  @HttpCode(HttpStatus.OK)
+  async extend(
+    @Param('id', new ParseUUIDPipe()) id: string,
+    @Body() dto: ExtendQuotationDto,
+    @CurrentUser() actor: AuthUser,
+  ): Promise<QuotationResponseDto> {
+    return toResponse(await this.quotations.extend(id, actor, dto.validUntil));
   }
 
   /** Khách chấp nhận: SENT → ACCEPTED. Hết hạn → 422 QUOTATION_EXPIRED. */

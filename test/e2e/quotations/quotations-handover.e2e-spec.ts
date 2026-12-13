@@ -67,6 +67,19 @@ describe('Quotations & Handover API (FE-14, FE-15)', () => {
     expect(expired.body.code).toBe('QUOTATION_EXPIRED');
   });
 
+  it('Gia hạn báo giá hết hạn: Customer → 403; Staff → 200 và Customer chấp nhận được', async () => {
+    const { quotation } = await projectInQuoting(ctx);
+    await sendQuotation(ctx, quotation.id);
+    await ctx.db.query(`UPDATE quotations SET valid_until = '2020-01-01' WHERE id = $1`, [quotation.id]);
+    const customer = await as(ctx, 'CUSTOMER');
+    const body = { validUntil: new Date(Date.now() + 10 * 86_400_000).toISOString().slice(0, 10) };
+    await ctx.http().post(`/quotations/${quotation.id}/extension`).set(customer).send(body).expect(st(403));
+    const extended = await ctx.http().post(`/quotations/${quotation.id}/extension`).set(await as(ctx, 'STAFF')).send(body).expect(st(200));
+    expect(extended.body).toMatchObject({ status: 'SENT', validUntil: body.validUntil });
+    const accepted = await ctx.http().post(`/quotations/${quotation.id}/acceptance`).set(customer).expect(st(200));
+    expect(accepted.body.status).toBe('ACCEPTED');
+  });
+
   it('IT-FE14-04 - Customer chấp nhận báo giá SENT → 200 ACCEPTED; chấp nhận lại → 422 INVALID_QUOTATION_STATUS_TRANSITION', async () => {
     const { quotation } = await projectInQuoting(ctx);
     await sendQuotation(ctx, quotation.id);

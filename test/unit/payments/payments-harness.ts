@@ -12,6 +12,7 @@ import {
   uuid,
 } from '../../helpers/index.js';
 import { createContractsHarness } from '../contracts/contracts-harness.js';
+import { ProjectNotificationsService } from '../../../src/modules/projects/project-notifications.service.js';
 
 /**
  * PaymentsService thật trên ContractsService / ProjectsService thật (repo trong bộ nhớ) và FakePaymentGateway.
@@ -80,6 +81,7 @@ export async function createPaymentsHarness(
     c.clock,
     c.mailer,
     gateway,
+    new ProjectNotificationsService(c.users, c.mailer),
   );
 
   const milestone = (stage: PaymentMilestone['stageType']) =>

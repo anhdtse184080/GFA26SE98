@@ -38,7 +38,7 @@ describe('UT_Concepts', () => {
     expect(h.stageOf('CONCEPT')).toHaveLength(0);
   });
 
-  it('UT_Concepts UTCID03 - gửi concept → SUBMITTED (code thật không gửi thông báo cho khách)', async () => {
+  it('UT_Concepts UTCID03 - gửi concept → SUBMITTED; khách nhận email', async () => {
     const h = await createDesignsHarness();
     const draft = h.addVersion({ versionType: 'CONCEPT', status: 'DRAFT', submittedAt: null, sceneJson: null });
 
@@ -47,8 +47,7 @@ describe('UT_Concepts', () => {
     expect(detail.version.status).toBe('SUBMITTED');
     expect(detail.version.submittedAt).toEqual(h.clock.now());
     expect(h.versions.saveSubmission).toHaveBeenCalledWith(draft);
-    // Khác Excel: không có email / thông báo khi nộp concept.
-    expect(h.mailer.sentTo(h.customer.email)).toHaveLength(0);
+    expect(h.mailer.sentTo(h.customer.email)).toHaveLength(1);
   });
 
   it('UT_Concepts UTCID04 - đã có 5 concept chờ chọn, gửi thêm → BusinessRuleError CONCEPT_LIMIT_REACHED', async () => {
