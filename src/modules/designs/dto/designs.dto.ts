@@ -14,6 +14,7 @@ import {
   Max,
   MaxLength,
   Min,
+  MinLength,
   ValidateNested,
 } from 'class-validator';
 import { PaginationQueryDto } from '../../../common/pagination/pagination-query.dto.js';
@@ -275,6 +276,15 @@ export class ComparisonQueryDto {
   floorId?: string;
 }
 
+export const QUANTITY_FORMATS = ['json', 'csv'] as const;
+
+export class QuantitiesQueryDto {
+  /** `csv`: tải file CSV (UTF-8, mở bằng Excel); mặc định JSON */
+  @IsOptional()
+  @IsIn(QUANTITY_FORMATS)
+  format?: (typeof QUANTITY_FORMATS)[number];
+}
+
 export class DesignFileQueryDto {
   /** Tầng của file; bắt buộc khi version có nhiều tầng */
   @IsOptional()
@@ -358,6 +368,18 @@ export class SaveDesignEditDto {
   @IsOptional()
   @IsBoolean()
   chooseAllRemaining?: boolean;
+
+  /**
+   * Lý do bản này vượt hạn mức ngân sách (v24, gửi kèm cho khách). Bắt buộc khi tổng món đã chọn + phí thiết kế vượt
+   * `budget_max × (1 + dung sai)` (thiếu → 422 `OVER_BUDGET_REASON_REQUIRED`); vượt > 30% → 422 `OVER_BUDGET_LIMIT`.
+   * @example Khách yêu cầu đổi sofa sang da thật trong buổi trao đổi ngày 15/12
+   */
+  @IsOptional()
+  @Transform(trim)
+  @IsString()
+  @MinLength(10)
+  @MaxLength(1000)
+  overBudgetReason?: string;
 
   /**
    * Id các comment gốc OPEN đang hiện ở bản đang sửa (kể cả chuyển từ bản trước) đã xử lý trong lần lưu này

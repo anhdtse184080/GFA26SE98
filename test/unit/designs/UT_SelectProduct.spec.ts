@@ -22,6 +22,7 @@ const choose = (elementId: string, productId: string): SaveEditInput => ({
   chooseAllRemaining: false,
   addressedCommentIds: [],
   roomDraftIds: [],
+  overBudgetReason: null,
 });
 
 describe('UT_SelectProduct', () => {

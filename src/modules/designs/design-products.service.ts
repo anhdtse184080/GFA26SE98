@@ -29,6 +29,7 @@ import { ProjectsService } from '../projects/projects.service.js';
 import { CommentsRepository } from './comments.repository.js';
 import { DesignCommentsService } from './design-comments.service.js';
 import { DesignConceptsService } from './design-concepts.service.js';
+import { DesignQuantitiesService } from './design-quantities.service.js';
 import {
   DesignRoomUploadsService,
   type PreparedLayoutMerge,
@@ -102,6 +103,8 @@ export interface SaveEditInput {
   addressedCommentIds: string[];
   /** Nháp phòng READY của bản đang sửa, gộp vào version mới (thay đổi của Lead đè theo món). */
   roomDraftIds: string[];
+  /** v24: lý do bản vượt hạn mức ngân sách (bắt buộc khi vượt, gửi kèm cho khách). */
+  overBudgetReason: string | null;
 }
 
 /** Món của một version khi so sánh: dữ liệu so + bản ghi gốc để trả về API. */
@@ -152,6 +155,7 @@ export class DesignProductsService {
     private readonly projects: ProjectsService,
     private readonly products: ProductsService,
     private readonly contracts: ContractsService,
+    private readonly quantities: DesignQuantitiesService,
     private readonly uow: UnitOfWork,
     private readonly events: EventEmitter2,
     @Inject(CLOCK) private readonly clock: Clock,
@@ -574,6 +578,14 @@ export class DesignProductsService {
             { unchosen: plan.unchosen, skippedRoomIds: plan.skippedRoomIds },
           );
         }
+        // v24: bản gửi khách phải nằm trong hạn mức ngân sách, vượt ≤ 30% thì kèm lý do, > 30% thì chặn.
+        const overrun = plan
+          ? await this.quantities.checkSubmissionBudget(
+              project,
+              ProductSelection.totalOf(plan.items.map((i) => i.selection)),
+              input.overBudgetReason,
+            )
+          : null;
         const now = this.clock.now();
         parent.supersede();
         await this.versions.saveStatuses([parent]);
@@ -611,6 +623,14 @@ export class DesignProductsService {
           stageType,
         );
         await this.designs.resolvePendingRevisions(parent.id, saved.id, now);
+        if (overrun && input.overBudgetReason) {
+          await this.quantities.noteOverBudget(
+            saved.id,
+            actor.id,
+            input.overBudgetReason,
+            overrun,
+          );
+        }
         // Comment Member đánh dấu đã xử lý trong nháp được gộp: chỉ lấy comment gốc còn OPEN hiện ở bản cha
         // (id không còn hợp lệ thì bỏ qua), cùng danh sách Lead gửi (đã kiểm ở trên).
         const addressedFromDrafts =

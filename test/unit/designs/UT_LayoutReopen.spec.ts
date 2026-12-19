@@ -254,6 +254,7 @@ describe('UT_LayoutReopen', () => {
         chooseAllRemaining: false,
         addressedCommentIds: [],
         roomDraftIds: [],
+        overBudgetReason: null,
       });
 
     // Lần lưu đầu từ bản do hệ thống tạo: luôn MINOR (bỏ qua MAJOR gửi lên).

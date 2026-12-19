@@ -13,6 +13,7 @@ import { CommentsRepository } from '../../../src/modules/designs/comments.reposi
 import { DesignCommentsService } from '../../../src/modules/designs/design-comments.service.js';
 import { DesignConceptsService } from '../../../src/modules/designs/design-concepts.service.js';
 import { DesignLayoutReopenService } from '../../../src/modules/designs/design-layout-reopen.service.js';
+import { DesignQuantitiesService } from '../../../src/modules/designs/design-quantities.service.js';
 import { DesignProductsService } from '../../../src/modules/designs/design-products.service.js';
 import { DesignRoomUploadsService } from '../../../src/modules/designs/design-room-uploads.service.js';
 import { DesignRoomsService } from '../../../src/modules/designs/design-rooms.service.js';
@@ -65,7 +66,12 @@ export class FakeCadFiles implements CadFiles {
       data: Buffer.concat([base, Buffer.from(`\n# ${changes.length} changes`)]),
       addedHandles: changes.flatMap((c, index) =>
         c.op === 'ADD'
-          ? [{ index, handle: c.keepHandle && c.handle ? c.handle : `N${index}` }]
+          ? [
+              {
+                index,
+                handle: c.keepHandle && c.handle ? c.handle : `N${index}`,
+              },
+            ]
           : [],
       ),
       skipped: [],
@@ -129,12 +135,19 @@ export function drawing(blocks: CadBlock[]): CadDrawing {
  * CatalogService là mock; CadFiles giả.
  */
 export async function createDesignsHarness(
-  options: { projectStatus?: ProjectStatus; floors?: number; cad?: CadFiles } = {},
+  options: {
+    projectStatus?: ProjectStatus;
+    floors?: number;
+    cad?: CadFiles;
+  } = {},
 ) {
   const c = createContractsHarness({
     projectStatus: options.projectStatus ?? 'IN_DESIGN',
   });
-  const contract = await c.addContract({ status: 'ACTIVE', esignStatus: 'AWAITING_CUSTOMER' });
+  const contract = await c.addContract({
+    status: 'ACTIVE',
+    esignStatus: 'AWAITING_CUSTOMER',
+  });
   contract.esignStatus = 'SIGNED';
   contract.milestones!.find((m) => m.stageType === 'DEPOSIT')!.status = 'PAID';
   const milestone = (stage: string) =>
@@ -187,12 +200,19 @@ export async function createDesignsHarness(
       .filter((v) => v.projectId === projectId && v.versionType === type)
       .sort((a, b) => a.versionNo - b.versionNo);
   const withSelectionProduct = (e: DesignElement) => {
-    if (e.selection) e.selection.product = productStore.get(e.selection.productId);
+    if (e.selection)
+      e.selection.product = productStore.get(e.selection.productId);
     return e;
   };
-  versions.findById.mockImplementation((id) => Promise.resolve(versionStore.get(id) ?? null));
-  versions.findByStage.mockImplementation((p, t) => Promise.resolve(stageOf(p, t)));
-  versions.findByStageForUpdate.mockImplementation((p, t) => Promise.resolve(stageOf(p, t)));
+  versions.findById.mockImplementation((id) =>
+    Promise.resolve(versionStore.get(id) ?? null),
+  );
+  versions.findByStage.mockImplementation((p, t) =>
+    Promise.resolve(stageOf(p, t)),
+  );
+  versions.findByStageForUpdate.mockImplementation((p, t) =>
+    Promise.resolve(stageOf(p, t)),
+  );
   versions.findElements.mockImplementation((vid) =>
     Promise.resolve(
       [...elementStore.values()]
@@ -229,10 +249,15 @@ export async function createDesignsHarness(
       ),
     ),
   );
-  versions.findAssetById.mockImplementation((id) => Promise.resolve(assetStore.get(id) ?? null));
+  versions.findAssetById.mockImplementation((id) =>
+    Promise.resolve(assetStore.get(id) ?? null),
+  );
   versions.insertAssets.mockImplementation((assets) => {
     for (const a of assets) {
-      assetStore.set(a.id, build(DesignAsset, { ...a, createdAt: c.clock.now() }));
+      assetStore.set(
+        a.id,
+        build(DesignAsset, { ...a, createdAt: c.clock.now() }),
+      );
     }
     return Promise.resolve();
   });
@@ -273,7 +298,12 @@ export async function createDesignsHarness(
       const id = randomUUID();
       assetStore.set(
         id,
-        build(DesignAsset, { ...a, id, designVersionId: version.id, createdAt: c.clock.now() }),
+        build(DesignAsset, {
+          ...a,
+          id,
+          designVersionId: version.id,
+          createdAt: c.clock.now(),
+        }),
       );
     }
     return Promise.resolve(version);
@@ -285,7 +315,15 @@ export async function createDesignsHarness(
   // ---------- comments ----------
   const commentStore = new Map<string, Comment>();
   const comments = mockOf(CommentsRepository);
-  const inScope = (cm: Comment, scope: { projectId: string; versionType: string; designVersionId: string; versionNo: number }) => {
+  const inScope = (
+    cm: Comment,
+    scope: {
+      projectId: string;
+      versionType: string;
+      designVersionId: string;
+      versionNo: number;
+    },
+  ) => {
     const v = versionStore.get(cm.designVersionId)!;
     return (
       cm.parentCommentId === null &&
@@ -307,19 +345,31 @@ export async function createDesignsHarness(
     return Promise.resolve(cm ? withVersion(cm) : null);
   });
   comments.findByIds.mockImplementation((ids) =>
-    Promise.resolve(ids.flatMap((id) => (commentStore.has(id) ? [withVersion(commentStore.get(id)!)] : []))),
+    Promise.resolve(
+      ids.flatMap((id) =>
+        commentStore.has(id) ? [withVersion(commentStore.get(id)!)] : [],
+      ),
+    ),
   );
   comments.findRootsInScope.mockImplementation((scope) =>
-    Promise.resolve([...commentStore.values()].filter((cm) => inScope(cm, scope)).map(withVersion)),
+    Promise.resolve(
+      [...commentStore.values()]
+        .filter((cm) => inScope(cm, scope))
+        .map(withVersion),
+    ),
   );
   comments.countOpenRootsInScope.mockImplementation((scope) =>
     Promise.resolve(
-      [...commentStore.values()].filter((cm) => inScope(cm, scope) && cm.status === 'OPEN').length,
+      [...commentStore.values()].filter(
+        (cm) => inScope(cm, scope) && cm.status === 'OPEN',
+      ).length,
     ),
   );
   comments.findReplies.mockImplementation((ids) =>
     Promise.resolve(
-      [...commentStore.values()].filter((cm) => cm.parentCommentId !== null && ids.includes(cm.parentCommentId)),
+      [...commentStore.values()].filter(
+        (cm) => cm.parentCommentId !== null && ids.includes(cm.parentCommentId),
+      ),
     ),
   );
   comments.save.mockImplementation((cm) => {
@@ -344,12 +394,19 @@ export async function createDesignsHarness(
   });
   revisions.saveAll.mockResolvedValue();
   revisions.findPendingByVersion.mockImplementation((vid) =>
-    Promise.resolve([...revisionStore.values()].filter((r) => r.designVersionId === vid && r.isPending())),
+    Promise.resolve(
+      [...revisionStore.values()].filter(
+        (r) => r.designVersionId === vid && r.isPending(),
+      ),
+    ),
   );
   revisions.findOpenByVersionSince.mockImplementation((vid, since) =>
     Promise.resolve(
       [...revisionStore.values()].filter(
-        (r) => r.designVersionId === vid && r.status === 'OPEN' && r.createdAt >= since,
+        (r) =>
+          r.designVersionId === vid &&
+          r.status === 'OPEN' &&
+          r.createdAt >= since,
       ),
     ),
   );
@@ -358,16 +415,22 @@ export async function createDesignsHarness(
   const draftStore = new Map<string, RoomEditDraft>();
   const drafts = mockOf(RoomEditDraftsRepository);
   drafts.findByVersion.mockImplementation((vid) =>
-    Promise.resolve([...draftStore.values()].filter((d) => d.designVersionId === vid)),
+    Promise.resolve(
+      [...draftStore.values()].filter((d) => d.designVersionId === vid),
+    ),
   );
   drafts.findByVersionAndRoom.mockImplementation((vid, roomId) =>
     Promise.resolve(
-      [...draftStore.values()].find((d) => d.designVersionId === vid && d.roomId === roomId) ?? null,
+      [...draftStore.values()].find(
+        (d) => d.designVersionId === vid && d.roomId === roomId,
+      ) ?? null,
     ),
   );
   drafts.existsBySourceFileKey.mockResolvedValue(false);
   drafts.findByIds.mockImplementation((ids) =>
-    Promise.resolve(ids.flatMap((id) => (draftStore.has(id) ? [draftStore.get(id)!] : []))),
+    Promise.resolve(
+      ids.flatMap((id) => (draftStore.has(id) ? [draftStore.get(id)!] : [])),
+    ),
   );
   drafts.save.mockImplementation((d) => {
     d.id ??= randomUUID();
@@ -383,19 +446,31 @@ export async function createDesignsHarness(
   // ---------- sản phẩm / danh mục ----------
   const products = mockOf(ProductsService);
   products.findCategoryIdsByBlockCodes.mockResolvedValue(new Map());
-  products.findChoosable.mockImplementation((filter: { ids?: readonly string[] }) =>
-    Promise.resolve(
-      [...productStore.values()].filter(
-        (p) => (!filter.ids || filter.ids.includes(p.id)) && p.status === 'ACTIVE',
-      ),
-    ) as never,
+  products.findChoosable.mockImplementation(
+    (filter: { ids?: readonly string[] }) =>
+      Promise.resolve(
+        [...productStore.values()].filter(
+          (p) =>
+            (!filter.ids || filter.ids.includes(p.id)) && p.status === 'ACTIVE',
+        ),
+      ) as never,
   );
   const catalog = mockOf(CatalogService);
   catalog.findActiveCategoryIdsByCodes.mockResolvedValue(new Map());
   // Danh mục đang hoạt động (enum cho tool search_products của trợ lý AI).
   catalog.listActiveCategories.mockResolvedValue([
-    build(ProductCategory, { id: uuid(), code: 'SOFA', name: 'Sofa', isActive: true }),
-    build(ProductCategory, { id: uuid(), code: 'BED', name: 'Giường', isActive: true }),
+    build(ProductCategory, {
+      id: uuid(),
+      code: 'SOFA',
+      name: 'Sofa',
+      isActive: true,
+    }),
+    build(ProductCategory, {
+      id: uuid(),
+      code: 'BED',
+      name: 'Giường',
+      isActive: true,
+    }),
   ]);
 
   const cad = new FakeCadFiles();
@@ -415,8 +490,22 @@ export async function createDesignsHarness(
     comments,
     notifications,
   );
-  const designComments = new DesignCommentsService(comments, versions, designs, products, c.uow);
-  const concepts = new DesignConceptsService(versions, designs, c.projects, c.uow, c.clock, c.storage, notifications);
+  const designComments = new DesignCommentsService(
+    comments,
+    versions,
+    designs,
+    products,
+    c.uow,
+  );
+  const concepts = new DesignConceptsService(
+    versions,
+    designs,
+    c.projects,
+    c.uow,
+    c.clock,
+    c.storage,
+    notifications,
+  );
   const rooms = new DesignRoomsService(
     drafts,
     versions,
@@ -455,6 +544,12 @@ export async function createDesignsHarness(
     c.storage,
     cadFiles,
   );
+  const designQuantities = new DesignQuantitiesService(
+    designs,
+    products,
+    c.contracts,
+    comments,
+  );
   const designProducts = new DesignProductsService(
     versions,
     comments,
@@ -466,6 +561,7 @@ export async function createDesignsHarness(
     c.projects,
     products,
     c.contracts,
+    designQuantities,
     c.uow,
     events,
     c.clock,
@@ -479,7 +575,9 @@ export async function createDesignsHarness(
   quotations.findLatestByProjectForUpdate.mockImplementation((projectId) =>
     Promise.resolve(
       [...quotationStore.values()]
-        .filter((q) => versionStore.get(q.designVersionId)?.projectId === projectId)
+        .filter(
+          (q) => versionStore.get(q.designVersionId)?.projectId === projectId,
+        )
         .sort((a, b) => b.revisionNo - a.revisionNo)[0] ?? null,
     ),
   );
@@ -487,8 +585,15 @@ export async function createDesignsHarness(
     quotationStates.set(q.id, q.status);
     return Promise.resolve();
   });
-  const addQuotation = (version: DesignVersion, status: Quotation['status'], revisionNo = 1) => {
-    const q = makeQuotation(status, { designVersionId: version.id, revisionNo });
+  const addQuotation = (
+    version: DesignVersion,
+    status: Quotation['status'],
+    revisionNo = 1,
+  ) => {
+    const q = makeQuotation(status, {
+      designVersionId: version.id,
+      revisionNo,
+    });
     quotationStore.set(q.id, q);
     quotationStates.set(q.id, status);
     return q;
@@ -519,14 +624,25 @@ export async function createDesignsHarness(
       v.sceneJson = {
         floors: floors.map((f) => ({
           floorId: f.id,
-          scene: { ...drawing([]).scene, rooms: [{ ...drawing([]).scene.rooms[0], roomId: roomIdByFloor.get(f.id) }] },
+          scene: {
+            ...drawing([]).scene,
+            rooms: [
+              {
+                ...drawing([]).scene.rooms[0],
+                roomId: roomIdByFloor.get(f.id),
+              },
+            ],
+          },
         })),
       } as never;
     }
     versionStore.set(v.id, v);
     return v;
   };
-  const addElement = (version: DesignVersion, overrides: Partial<DesignElement> = {}) => {
+  const addElement = (
+    version: DesignVersion,
+    overrides: Partial<DesignElement> = {},
+  ) => {
     const e = build(DesignElement, {
       id: uuid(),
       designVersionId: version.id,
@@ -551,7 +667,11 @@ export async function createDesignsHarness(
     elementStore.set(e.id, e);
     return e;
   };
-  const addDrawingAsset = (version: DesignVersion, floor = floors[0], content = 'BASE-DXF') => {
+  const addDrawingAsset = (
+    version: DesignVersion,
+    floor = floors[0],
+    content = 'BASE-DXF',
+  ) => {
     const key = `projects/${c.project.id}/design-versions/${uuid()}.dxf`;
     void c.storage.save(key, Buffer.from(content), 'application/dxf');
     const a = build(DesignAsset, {
@@ -594,7 +714,10 @@ export async function createDesignsHarness(
     productStore.set(p.id, p);
     return p;
   };
-  const addComment = (version: DesignVersion, overrides: Partial<Comment> = {}) => {
+  const addComment = (
+    version: DesignVersion,
+    overrides: Partial<Comment> = {},
+  ) => {
     const cm = build(Comment, {
       id: uuid(),
       designVersionId: version.id,

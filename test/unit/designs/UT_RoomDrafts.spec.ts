@@ -68,6 +68,7 @@ const merge = (overrides: Partial<SaveEditInput> = {}): SaveEditInput => ({
   chooseAllRemaining: false,
   addressedCommentIds: [],
   roomDraftIds: [],
+  overBudgetReason: null,
   ...overrides,
 });
 

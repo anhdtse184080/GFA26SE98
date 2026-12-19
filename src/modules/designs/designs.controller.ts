@@ -38,6 +38,7 @@ import {
 } from './design-concepts.service.js';
 import { DesignLayoutReopenService } from './design-layout-reopen.service.js';
 import { DesignProductsService } from './design-products.service.js';
+import { DesignQuantitiesService } from './design-quantities.service.js';
 import { DesignRoomUploadsService } from './design-room-uploads.service.js';
 import { DesignRoomsService } from './design-rooms.service.js';
 import {
@@ -56,6 +57,7 @@ import {
   ElementModelQueryDto,
   ListDesignVersionsQueryDto,
   ProductOptionsQueryDto,
+  QuantitiesQueryDto,
   ReopenLayoutDto,
   RoomDraftUploadDto,
   SaveDesignEditDto,
@@ -75,6 +77,7 @@ import {
   SavedEditResponseDto,
   DesignVersionListResponseDto,
   ProductOptionPageResponseDto,
+  VersionQuantitiesResponseDto,
   RevisionRequestResponseDto,
   RoomDraftListResponseDto,
   RoomDraftResponseDto,
@@ -160,6 +163,7 @@ export class DesignsController {
     private readonly designRoomUploads: DesignRoomUploadsService,
     private readonly designConcepts: DesignConceptsService,
     private readonly designLayoutReopen: DesignLayoutReopenService,
+    private readonly designQuantities: DesignQuantitiesService,
   ) {}
 
   /**
@@ -438,6 +442,8 @@ export class DesignsController {
    * thay đổi đến từ `roomDraftIds` vẫn gộp. Một món vừa trong nháp đang gộp vừa được Lead sửa → 409 ROOM_DRAFT_CONFLICT.
    * `chooseAllRemaining` bỏ qua món trong phòng đang giao cho Member, trả các phòng đó ở `skippedRoomIds`.
    * Bản RENDER_3D (mỗi lần lưu là gửi khách duyệt) khi khách chưa trả đợt mặt bằng → 422 PREVIOUS_MILESTONE_UNPAID.
+   * v24: tổng món đã chọn + phí thiết kế vượt hạn mức ngân sách → cần `overBudgetReason` (thiếu → 422
+   * OVER_BUDGET_REASON_REQUIRED, `details { total, limit, overBy, overPercent }`), vượt > 30% → 422 OVER_BUDGET_LIMIT.
    */
   @Roles('DESIGNER')
   @Post('design-versions/:id/edits')
@@ -460,6 +466,7 @@ export class DesignsController {
         chooseAllRemaining: dto.chooseAllRemaining ?? false,
         addressedCommentIds: dto.addressedCommentIds ?? [],
         roomDraftIds: dto.roomDraftIds ?? [],
+        overBudgetReason: dto.overBudgetReason ?? null,
       }),
     );
   }
@@ -632,6 +639,32 @@ export class DesignsController {
   ): Promise<VersionComparisonResponseDto> {
     return VersionComparisonResponseDto.from(
       await this.designProducts.compare(id, query.with, actor, query.floorId),
+    );
+  }
+
+  /**
+   * v24: bảng khối lượng & dự toán của bản Layout / Products (người xem được version): theo tầng → phòng (diện tích sàn,
+   * chu vi, diện tích tường trừ cửa, số cửa) → từng món (kích thước, số lượng, sản phẩm, giá chốt; món chưa chọn ước tính
+   * theo giá trung vị danh mục), so với hạn mức ngân sách. `?format=csv`: tải file CSV.
+   */
+  @Roles('CUSTOMER', 'DESIGNER', 'STAFF', 'ADMIN')
+  @Get('design-versions/:id/quantities')
+  @ApiProduces('application/json', 'text/csv')
+  async quantities(
+    @Param('id', new ParseUUIDPipe()) id: string,
+    @Query() query: QuantitiesQueryDto,
+    @CurrentUser() actor: AuthUser,
+  ): Promise<VersionQuantitiesResponseDto | StreamableFile> {
+    if (query.format === 'csv') {
+      const file = await this.designQuantities.downloadCsv(id, actor);
+      return new StreamableFile(file.data, {
+        type: file.contentType,
+        length: file.data.length,
+        disposition: `attachment; filename="${file.fileName}"`,
+      });
+    }
+    return VersionQuantitiesResponseDto.from(
+      await this.designQuantities.getQuantities(id, actor),
     );
   }
 

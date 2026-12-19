@@ -7,6 +7,11 @@ import type {
 } from '../design-comments.service.js';
 import type { RoomDraftList } from '../design-rooms.service.js';
 import type {
+  BudgetSummary,
+  FloorQuantities,
+  VersionQuantities,
+} from '../design-quantities.service.js';
+import type {
   SavedEdit,
   ComparedElement,
   ProductOption,
@@ -1017,6 +1022,48 @@ export class ConceptResponseDto {
       submittedAt: v.submittedAt,
       approvedAt: v.approvedAt,
       images: d.images.map((a) => ConceptImageResponseDto.from(a)),
+    });
+  }
+}
+
+/** v24: bảng khối lượng & dự toán của bản vẽ (`GET /design-versions/:id/quantities`). Tiền là chuỗi VND 2 chữ số. */
+export class VersionQuantitiesResponseDto {
+  version: {
+    id: string;
+    label: string;
+    versionNo: number;
+    versionType: DesignVersionType;
+  };
+  project: { id: string; code: string };
+  /** Chiều cao giả định của cửa đi / cửa sổ (mét) khi trừ diện tích tường */
+  assumptions: { doorHeight: number; windowHeight: number };
+  /** `state`: WITHIN (< 90% hạn mức) | NEAR (≥ 90%) | OVER (vượt hạn mức) */
+  budget: BudgetSummary;
+  /** Theo nhóm dự toán: đã chọn + ước tính, chưa gồm phí thiết kế */
+  costBreakdown: Record<string, string>;
+  totals: {
+    floorArea: number;
+    wallArea: number;
+    itemCount: number;
+    chosenCount: number;
+  };
+  /** Tầng → phòng → món; `priceSource`: SELECTED (giá chốt) | ESTIMATE (giá trung vị danh mục) | NONE */
+  floors: FloorQuantities[];
+
+  static from(q: VersionQuantities): VersionQuantitiesResponseDto {
+    return Object.assign(new VersionQuantitiesResponseDto(), {
+      version: {
+        id: q.version.id,
+        label: q.label,
+        versionNo: q.version.versionNo,
+        versionType: q.version.versionType,
+      },
+      project: { id: q.project.id, code: q.project.code },
+      assumptions: q.assumptions,
+      budget: q.budget,
+      costBreakdown: q.costBreakdown,
+      totals: q.totals,
+      floors: q.floors,
     });
   }
 }

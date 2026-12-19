@@ -39,8 +39,14 @@ const COMMENT_STATUS_TRANSITIONS: Readonly<
  * cầu sửa: không chặn duyệt).
  * `CHANGE_REQUEST`: lý do khách yêu cầu sửa bản thiết kế / đổi báo giá, ghi RESOLVED trên version được trả về để Lead đọc
  * ngay trong tab Comments (bản ghi, không chặn duyệt; yêu cầu sửa thật vẫn ở `revision_requests`).
+ * `OVER_BUDGET_REASON` (v24): Lead gửi bản RENDER_3D vượt hạn mức ngân sách (≤ 30%) kèm lý do; ghi RESOLVED trên bản đó
+ * để khách đọc (bản ghi, không chặn duyệt).
  */
-export const COMMENT_SYSTEM_KINDS = ['REOPEN_REASON', 'CHANGE_REQUEST'] as const;
+export const COMMENT_SYSTEM_KINDS = [
+  'REOPEN_REASON',
+  'CHANGE_REQUEST',
+  'OVER_BUDGET_REASON',
+] as const;
 export type CommentSystemKind = (typeof COMMENT_SYSTEM_KINDS)[number];
 
 /** Loại comment suy ra từ dữ liệu, không lưu cột. */

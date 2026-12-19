@@ -8,6 +8,7 @@ import type { PaymentMilestone } from '../../../src/modules/contracts/entities/p
 import { CommentsRepository } from '../../../src/modules/designs/comments.repository.js';
 import { DesignCommentsService } from '../../../src/modules/designs/design-comments.service.js';
 import { DesignConceptsService } from '../../../src/modules/designs/design-concepts.service.js';
+import { DesignQuantitiesService } from '../../../src/modules/designs/design-quantities.service.js';
 import { DesignProductsService } from '../../../src/modules/designs/design-products.service.js';
 import { DesignRoomUploadsService } from '../../../src/modules/designs/design-room-uploads.service.js';
 import { DesignRoomsService } from '../../../src/modules/designs/design-rooms.service.js';
@@ -34,7 +35,10 @@ async function setup() {
   const c = createContractsHarness({ projectStatus: 'PRODUCT_SELECTION' });
   vi.useFakeTimers({ toFake: ['Date'] });
   vi.setSystemTime(c.clock.now());
-  const contract = await c.addContract({ status: 'ACTIVE', esignStatus: 'AWAITING_CUSTOMER' });
+  const contract = await c.addContract({
+    status: 'ACTIVE',
+    esignStatus: 'AWAITING_CUSTOMER',
+  });
   contract.esignStatus = 'SIGNED';
   const ms = (stage: PaymentMilestone['stageType']) =>
     contract.milestones!.find((m) => m.stageType === stage)!;
@@ -42,8 +46,8 @@ async function setup() {
 
   c.repo.findPendingPastReviewDeadline.mockImplementation((now) =>
     Promise.resolve(
-      contract.milestones!
-        .filter(
+      contract
+        .milestones!.filter(
           (m) =>
             m.status === 'PENDING' &&
             m.stageType !== 'DEPOSIT' &&
@@ -55,13 +59,19 @@ async function setup() {
   );
   c.repo.findInvoicedPastDueDate.mockImplementation((today) =>
     Promise.resolve(
-      contract.milestones!
-        .filter((m) => m.status === 'INVOICED' && m.dueDate !== null && m.dueDate < today)
+      contract
+        .milestones!.filter(
+          (m) =>
+            m.status === 'INVOICED' && m.dueDate !== null && m.dueDate < today,
+        )
         .map((m) => Object.assign(m, { contract })),
     ),
   );
-  const byId = (id: string) => contract.milestones!.find((m) => m.id === id) ?? null;
-  c.repo.findMilestoneByIdForUpdate.mockImplementation((id) => Promise.resolve(byId(id)));
+  const byId = (id: string) =>
+    contract.milestones!.find((m) => m.id === id) ?? null;
+  c.repo.findMilestoneByIdForUpdate.mockImplementation((id) =>
+    Promise.resolve(byId(id)),
+  );
   c.repo.findMilestoneByStageForUpdate.mockImplementation((_cid, stage) =>
     Promise.resolve(ms(stage)),
   );
@@ -74,7 +84,9 @@ async function setup() {
     submittedAt: c.clock.now(),
   });
   const versions = mockOf(DesignVersionsRepository);
-  versions.findByStageForUpdate.mockImplementation(() => Promise.resolve([version]));
+  versions.findByStageForUpdate.mockImplementation(() =>
+    Promise.resolve([version]),
+  );
   versions.findElements.mockResolvedValue([]);
   const comments = mockOf(CommentsRepository);
   comments.countOpenRootsInScope.mockResolvedValue(0);
@@ -89,6 +101,7 @@ async function setup() {
     c.projects,
     mockOf(ProductsService),
     c.contracts,
+    mockOf(DesignQuantitiesService),
     c.uow,
     new EventEmitter2(),
     c.clock,
@@ -103,7 +116,9 @@ async function setup() {
         .map((k) => k.id),
     ),
   );
-  callsRepo.findByIdForUpdate.mockImplementation((id) => Promise.resolve(calls.get(id) ?? null));
+  callsRepo.findByIdForUpdate.mockImplementation((id) =>
+    Promise.resolve(calls.get(id) ?? null),
+  );
   callsRepo.save.mockImplementation((k) => Promise.resolve(k));
   const chat = mockOf(ChatService);
   chat.appendSystemMessage.mockResolvedValue({ id: uuid() } as never);
@@ -170,7 +185,9 @@ describe('UT_Scheduler', () => {
 
     await scheduler.autoApproveStages();
 
-    expect(c.repo.findPendingPastReviewDeadline).toHaveBeenCalledWith(c.clock.now());
+    expect(c.repo.findPendingPastReviewDeadline).toHaveBeenCalledWith(
+      c.clock.now(),
+    );
     expect(version.status).toBe('SUBMITTED');
     expect(render.status).toBe('PENDING');
     expect(render.autoApproved).toBe(false);
@@ -220,7 +237,10 @@ describe('UT_Scheduler', () => {
     expect(old.endedAt).toEqual(c.clock.now());
     expect(fresh.status).toBe('RINGING');
     expect(chat.appendSystemMessage).toHaveBeenCalledWith(
-      expect.objectContaining({ videoCallId: old.id, content: 'Cuộc gọi video nhỡ' }),
+      expect.objectContaining({
+        videoCallId: old.id,
+        content: 'Cuộc gọi video nhỡ',
+      }),
     );
   });
 });

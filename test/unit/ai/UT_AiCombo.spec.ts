@@ -179,6 +179,7 @@ describe('UT_AiCombo', () => {
       chooseAllRemaining: false,
       addressedCommentIds: [],
       roomDraftIds: [],
+      overBudgetReason: null,
     });
     const chosen = Object.fromEntries(saved.elements.map((e) => [e.dxfHandle, e.selection?.productId]));
     for (const s of accepted.selections) {

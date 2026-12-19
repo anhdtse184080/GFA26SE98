@@ -12,6 +12,7 @@ import { DesignCommentsService } from './design-comments.service.js';
 import { DesignConceptsService } from './design-concepts.service.js';
 import { DesignLayoutReopenService } from './design-layout-reopen.service.js';
 import { DesignProductsService } from './design-products.service.js';
+import { DesignQuantitiesService } from './design-quantities.service.js';
 import { DesignRoomUploadsService } from './design-room-uploads.service.js';
 import { DesignRoomsService } from './design-rooms.service.js';
 import { DesignUploadsService } from './design-uploads.service.js';
@@ -62,6 +63,7 @@ import { RoomEditDraftsRepository } from './room-edit-drafts.repository.js';
     DesignConceptsService,
     DesignLayoutReopenService,
     DesignProductsService,
+    DesignQuantitiesService,
     DesignUploadsService,
     DesignRoomsService,
     DesignRoomUploadsService,

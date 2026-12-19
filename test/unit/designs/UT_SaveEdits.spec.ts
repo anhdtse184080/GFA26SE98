@@ -29,6 +29,7 @@ const edit = (overrides: Partial<SaveEditInput> = {}): SaveEditInput => ({
   chooseAllRemaining: false,
   addressedCommentIds: [],
   roomDraftIds: [],
+  overBudgetReason: null,
   ...overrides,
 });
 
