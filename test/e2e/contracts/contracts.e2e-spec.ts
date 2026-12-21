@@ -32,6 +32,9 @@ describe('Contracts API (FE-05)', () => {
       .send(body as object)
       .expect(st(status));
 
+  const customerName = async () =>
+    (await ctx.http().get('/users/me').set(await as(ctx, 'CUSTOMER')).expect(st(200))).body.fullName as string;
+
   /** Hợp đồng DRAFT đã có file PDF và đã gửi ký (chờ khách ký). */
   async function awaitingSignature() {
     const project = await surveyedProject(ctx);
@@ -152,7 +155,7 @@ describe('Contracts API (FE-05)', () => {
       .http()
       .post(`/contracts/${contract.id}/signatures`)
       .set(customer)
-      .send({ otp: otp === '000000' ? '111111' : '000000' })
+      .send({ otp: otp === '000000' ? '111111' : '000000', signerName: await customerName(), agreed: true })
       .expect(st(422));
     expect(res.body.code).toBe('OTP_INVALID');
     const c = await ctx.http().get(`/projects/${project.id}/contract`).set(customer).expect(st(200));
@@ -167,6 +170,34 @@ describe('Contracts API (FE-05)', () => {
     expect(c.body).toMatchObject({ status: 'ACTIVE', esignStatus: 'SIGNED' });
     expect(c.body.milestones[0]).toMatchObject({ stageType: 'DEPOSIT', status: 'INVOICED' });
     expect(c.body.signature.documentHash).toBe(c.body.unsignedFile.hash);
+    expect(c.body.signedFile.hash).toMatch(/^[0-9a-f]{64}$/);
+  });
+
+  it('IT-FE05-13 - ký khi chưa xác nhận đồng ý → 400; gõ sai họ tên → 422 SIGNER_NAME_MISMATCH', async () => {
+    const { contract } = await awaitingSignature();
+    const customer = await as(ctx, 'CUSTOMER');
+    const sign = (body: object) => ctx.http().post(`/contracts/${contract.id}/signatures`).set(customer).send(body);
+    await sign({ otp: '123456', signerName: await customerName() }).expect(st(400));
+    await sign({ otp: '123456', signerName: await customerName(), agreed: false }).expect(st(400));
+    const res = await sign({ otp: '123456', signerName: 'Người Khác', agreed: true }).expect(st(422));
+    expect(res.body.code).toBe('SIGNER_NAME_MISMATCH');
+  });
+
+  it('IT-FE05-14 - sau khi ký, Staff thay file / sửa điều khoản / rút yêu cầu ký → 422', async () => {
+    const project = await surveyedProject(ctx);
+    const contract = await createContract(ctx, project.id);
+    await signContract(ctx, contract.id);
+    const staff = await as(ctx, 'STAFF');
+    const upload = await ctx
+      .http()
+      .put(`/contracts/${contract.id}/file`)
+      .set(staff)
+      .attach('file', PDF, { filename: 'hop-dong.pdf', contentType: 'application/pdf' })
+      .expect(st(422));
+    expect(upload.body.code).toBe('CONTRACT_NOT_EDITABLE');
+    const edit = await ctx.http().patch(`/contracts/${contract.id}`).set(staff).send({ reviewWindowDays: 9 }).expect(st(422));
+    expect(edit.body.code).toBe('CONTRACT_NOT_EDITABLE');
+    await ctx.http().delete(`/contracts/${contract.id}/signing-request`).set(staff).expect(st(422));
   });
 
   it('IT-FE05-12 - ký lại hợp đồng đã ký → bị chặn (409 CONTRACT_ALREADY_SIGNED / 422 CONTRACT_NOT_AWAITING_SIGNATURE)', async () => {
@@ -177,7 +208,7 @@ describe('Contracts API (FE-05)', () => {
       .http()
       .post(`/contracts/${contract.id}/signatures`)
       .set(await as(ctx, 'CUSTOMER'))
-      .send({ otp: '123456' });
+      .send({ otp: '123456', signerName: await customerName(), agreed: true });
     expect([409, 422]).toContain(res.status);
     expect(['CONTRACT_ALREADY_SIGNED', 'CONTRACT_NOT_AWAITING_SIGNATURE']).toContain(res.body.code);
   });

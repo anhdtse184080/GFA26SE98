@@ -128,7 +128,8 @@ export class ContractsController {
 
   /**
    * Staff phụ trách upload PDF hợp đồng chưa ký (multipart field `file`, ≤ 20 MB), lưu SHA-256.
-   * Hỏng / mã hóa / quá lớn → 422 INVALID_PDF_FILE; đã gửi ký → 422 CONTRACT_NOT_EDITABLE.
+   * PDF phải có dấu chỗ ký của khách `##KY_BEN_A##` (đặt sẵn trong file Word mẫu; bản scan không đọc được).
+   * Hỏng / mã hóa / quá lớn → 422 INVALID_PDF_FILE; không có chỗ ký → 422 CONTRACT_SIGNATURE_SLOT_MISSING; đã gửi ký → 422 CONTRACT_NOT_EDITABLE.
    */
   @Roles('STAFF')
   @Put('contracts/:id/file')
@@ -147,7 +148,10 @@ export class ContractsController {
     );
   }
 
-  /** PDF hợp đồng: bản đã ký nếu có, chưa có thì bản chưa ký. Chưa có file → 404 CONTRACT_FILE_NOT_FOUND. */
+  /**
+   * PDF hợp đồng: bản đã ký nếu có, chưa có thì bản chưa ký. Chưa có file → 404 CONTRACT_FILE_NOT_FOUND.
+   * File đã ký trong kho không khớp SHA-256 lưu lúc ký → 422 CONTRACT_FILE_TAMPERED (không trả file).
+   */
   @Roles('ADMIN', 'STAFF', 'CUSTOMER', 'DESIGNER')
   @Get('contracts/:id/file')
   @ApiProduces('application/pdf')
@@ -165,7 +169,7 @@ export class ContractsController {
 
   /**
    * Staff phụ trách gửi ký: NOT_SENT → AWAITING_CUSTOMER, email báo customer.
-   * Chưa có file → 422 CONTRACT_FILE_MISSING; tổng các đợt ≠ phí thiết kế → 422 MILESTONE_TOTAL_MISMATCH.
+   * Chưa có file → 422 CONTRACT_FILE_MISSING; file không có chỗ ký → 422 CONTRACT_SIGNATURE_SLOT_MISSING; tổng các đợt ≠ phí thiết kế → 422 MILESTONE_TOTAL_MISMATCH.
    */
   @Roles('STAFF')
   @Post('contracts/:id/signing-request')
@@ -208,9 +212,10 @@ export class ContractsController {
   }
 
   /**
-   * Customer ký bằng OTP: hệ thống sinh PDF đã ký (thêm trang chứng nhận), esignStatus → SIGNED và hợp đồng tự
+   * Customer ký: xác nhận đồng ý (`agreed`), gõ đúng họ tên tài khoản, OTP. Hệ thống sinh PDF đã ký (khung chữ ký tại
+   * chỗ ký, trang chứng nhận), esignStatus → SIGNED và hợp đồng tự
    * kích hoạt (DRAFT → ACTIVE, đợt DEPOSIT → INVOICED, email yêu cầu thanh toán cọc). Không có bước Staff kích hoạt.
-   * OTP sai → 422 OTP_INVALID; file chưa ký bị thay → 422 CONTRACT_FILE_TAMPERED.
+   * Họ tên không khớp → 422 SIGNER_NAME_MISMATCH (không mất lượt OTP); OTP sai → 422 OTP_INVALID; file chưa ký bị thay → 422 CONTRACT_FILE_TAMPERED.
    */
   @Roles('CUSTOMER')
   @Post('contracts/:id/signatures')
@@ -221,10 +226,12 @@ export class ContractsController {
     @Ip() ipAddress: string | undefined,
     @Headers('user-agent') userAgent: string | undefined,
   ): Promise<ContractResponseDto> {
-    const contract = await this.signing.sign(id, actor, dto.otp, {
-      ipAddress: ipAddress ?? null,
-      userAgent: userAgent ?? null,
-    });
+    const contract = await this.signing.sign(
+      id,
+      actor,
+      { otp: dto.otp, signerName: dto.signerName },
+      { ipAddress: ipAddress ?? null, userAgent: userAgent ?? null },
+    );
     return ContractResponseDto.from(contract);
   }
 }

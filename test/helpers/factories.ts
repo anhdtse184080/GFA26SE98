@@ -243,6 +243,7 @@ export function makeContract(
     unsignedFileHash: null,
     signedFileKey: signed ? `contracts/${id}/signed.pdf` : null,
     signedFileName: signed ? 'signed.pdf' : null,
+    signedFileHash: null,
     signedDate: signed ? '2026-12-01' : null,
     status,
     note: null,

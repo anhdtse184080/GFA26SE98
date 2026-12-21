@@ -6,7 +6,10 @@ import {
   ConflictError,
   NotFoundError,
 } from '../../common/errors/index.js';
-import { contractSignedEmail } from '../../common/mail-templates/contract-signed.template.js';
+import {
+  contractSignedCustomerEmail,
+  contractSignedEmail,
+} from '../../common/mail-templates/contract-signed.template.js';
 import { contractSigningOtpEmail } from '../../common/mail-templates/contract-signing-otp.template.js';
 import { contractSigningRequestEmail } from '../../common/mail-templates/contract-signing-request.template.js';
 import type { MailContent } from '../../common/mail-templates/mail-layout.js';
@@ -30,6 +33,12 @@ import { ContractsService } from './contracts.service.js';
 import type { Contract } from './entities/contract.entity.js';
 import type { PaymentMilestone } from './entities/payment-milestone.entity.js';
 
+/** Customer nhập khi ký (đã tick đồng ý, kiểm ở DTO). */
+export interface SignContractInput {
+  otp: string;
+  signerName: string;
+}
+
 /** IP, user agent của request ký (bằng chứng ở `contract_signatures`). */
 export interface SigningClient {
   ipAddress: string | null;
@@ -45,8 +54,8 @@ const MAX_USER_AGENT_LENGTH = 500;
  * Ký hợp đồng trong hệ thống, ký xong tự kích hoạt (DB_CONTEXT §4.3, §6 quy tắc 4; ARCHITECTURE §5):
  * - Đại diện công ty ký sẵn trên PDF ngoài hệ thống; trong hệ thống **chỉ customer ký**.
  * - Staff phụ trách gửi ký (cần file chưa ký + tổng các đợt = phí thiết kế), rút lại khi customer chưa ký.
- * - Customer của dự án nhận OTP `CONTRACT_SIGNING` (gắn id hợp đồng) rồi ký; hệ thống đối chiếu SHA-256 file
- *   chưa ký, sinh PDF đã ký (thêm trang chứng nhận), ghi `contract_signatures`.
+ * - Customer của dự án nhận OTP `CONTRACT_SIGNING` (gắn id hợp đồng), gõ đúng họ tên rồi ký; hệ thống đối chiếu SHA-256 file
+ *   chưa ký, sinh PDF đã ký (khung chữ ký tại chỗ ký, trang chứng nhận) kèm SHA-256, ghi `contract_signatures`.
  * - Ký xong hợp đồng tự kích hoạt trong cùng transaction: DRAFT → ACTIVE, đợt DEPOSIT → INVOICED
  *   (không có bước Staff kích hoạt). Khách trả cọc (module payments) → dự án sang IN_DESIGN.
  */
@@ -72,10 +81,15 @@ export class ContractSigningService {
    * @throws NotFoundError `CONTRACT_NOT_FOUND`
    * @throws ForbiddenError `NOT_PROJECT_STAFF`
    * @throws BusinessRuleError `CONTRACT_FILE_MISSING` | `MILESTONE_TOTAL_MISMATCH` | `INVALID_MILESTONES`
-   *   | `CONTRACT_NOT_DRAFT` | `INVALID_ESIGN_STATUS_TRANSITION`
+   *   | `CONTRACT_NOT_DRAFT` | `INVALID_ESIGN_STATUS_TRANSITION` | `CONTRACT_SIGNATURE_SLOT_MISSING`
    */
   async requestSigning(id: string, actor: AuthUser): Promise<Contract> {
-    await this.contractsService.getManagedContract(id, actor);
+    const managed = await this.contractsService.getManagedContract(id, actor);
+    if (managed.isEditable() && managed.unsignedFileKey) {
+      // File upload trước v25 chưa được kiểm chỗ ký; đọc file ngoài transaction.
+      const file = await this.storage.read(managed.unsignedFileKey);
+      if (file) await this.contractsService.assertHasSignatureSlot(file);
+    }
     const contract = await this.uow.run(async () => {
       const current = await this.lockContract(id);
       if (!current.unsignedFileKey || !current.unsignedFileHash) {
@@ -152,11 +166,11 @@ export class ContractSigningService {
   }
 
   /**
-   * Customer ký bằng OTP. Thứ tự (ARCHITECTURE §5): kiểm OTP + SHA-256 file chưa ký → sinh PDF đã ký và upload
+   * Customer ký bằng họ tên + OTP. Thứ tự (ARCHITECTURE §5): kiểm họ tên → OTP + SHA-256 file chưa ký → sinh PDF đã ký và upload
    * → transaction ghi chữ ký + file đã ký + kích hoạt hợp đồng (DRAFT → ACTIVE, đợt `ON_CONTRACT_ACTIVE` → INVOICED)
-   * → commit xong email báo Staff phụ trách và yêu cầu customer thanh toán đợt cọc.
+   * → commit xong email báo Staff phụ trách, xác nhận với customer (kèm SHA-256 file đã ký) và yêu cầu customer thanh toán đợt cọc.
    * @throws NotFoundError `CONTRACT_NOT_FOUND`
-   * @throws BusinessRuleError `CONTRACT_NOT_AWAITING_SIGNATURE` | `OTP_INVALID` | `OTP_EXPIRED` | `CONTRACT_FILE_TAMPERED`
+   * @throws BusinessRuleError `CONTRACT_NOT_AWAITING_SIGNATURE` | `SIGNER_NAME_MISMATCH` | `OTP_INVALID` | `OTP_EXPIRED` | `CONTRACT_FILE_TAMPERED`
    *   | `MILESTONE_TOTAL_MISMATCH` | `INVALID_MILESTONES`
    * @throws TooManyRequestsError `OTP_TOO_MANY_ATTEMPTS`
    * @throws ConflictError `CONTRACT_ALREADY_SIGNED`
@@ -164,7 +178,7 @@ export class ContractSigningService {
   async sign(
     id: string,
     actor: AuthUser,
-    otp: string,
+    input: SignContractInput,
     client: SigningClient,
   ): Promise<Contract> {
     const contract = await this.getContractForCustomer(id, actor);
@@ -174,8 +188,24 @@ export class ContractSigningService {
     );
     const customer = await this.getSignerOrThrow(actor.id);
 
+    // Họ tên kiểm trước OTP: gõ sai tên không làm mất mã OTP.
+    if (
+      this.normalizeName(input.signerName) !==
+      this.normalizeName(customer.fullName)
+    ) {
+      throw new BusinessRuleError(
+        'SIGNER_NAME_MISMATCH',
+        'Họ tên không khớp với họ tên tài khoản của bạn',
+      );
+    }
+
     // 1. Ngoài transaction: OTP (tăng attempt_count không bị rollback), rồi đối chiếu hash file chưa ký.
-    await this.otp.verify(customer.id, 'CONTRACT_SIGNING', otp, contract.id);
+    await this.otp.verify(
+      customer.id,
+      'CONTRACT_SIGNING',
+      input.otp,
+      contract.id,
+    );
     const unsigned = contract.unsignedFileKey
       ? await this.storage.read(contract.unsignedFileKey)
       : null;
@@ -197,15 +227,14 @@ export class ContractSigningService {
     // 2. Ngoài transaction: sinh PDF đã ký và upload.
     const now = this.clock.now();
     const ipAddress = client.ipAddress?.slice(0, MAX_IP_LENGTH) ?? null;
-    const signedPdf = await this.pdf.appendSignaturePage(unsigned, {
+    const signedPdf = await this.pdf.renderSignedContract(unsigned, {
       contractNo: contract.contractNo,
       projectCode: project.code,
-      documentHash,
       signerName: customer.fullName,
       signerEmail: customer.email,
       signedAt: now,
-      ipAddress,
     });
+    const signedHash = createHash('sha256').update(signedPdf).digest('hex');
     const key = `contracts/${id}/signed-${now.getTime()}.pdf`;
     await this.storage.save(key, signedPdf, 'application/pdf');
 
@@ -224,6 +253,7 @@ export class ContractSigningService {
         current.markSigned({
           key,
           name: `${current.contractNo}-signed.pdf`,
+          hash: signedHash,
           signedDate: this.toVnDate(now),
           now,
         });
@@ -252,7 +282,7 @@ export class ContractSigningService {
       throw error;
     }
 
-    // 4. Commit xong: báo Staff phụ trách, yêu cầu customer thanh toán đợt vừa phát hành.
+    // 4. Commit xong: báo Staff phụ trách, xác nhận với customer, yêu cầu customer thanh toán đợt vừa phát hành.
     const staff = await this.users.findById(project.staffId);
     if (staff) {
       await this.sendQuietly(
@@ -265,6 +295,15 @@ export class ContractSigningService {
         }),
       );
     }
+    await this.sendQuietly(
+      customer,
+      contractSignedCustomerEmail({
+        fullName: customer.fullName,
+        contractNo: contract.contractNo,
+        projectTitle: project.title,
+        signedFileHash: signedHash,
+      }),
+    );
     for (const milestone of invoiced) {
       await this.contractsService.notifyMilestoneInvoiced(project, {
         milestone,
@@ -338,6 +377,15 @@ export class ContractSigningService {
       throw new NotFoundError('USER_NOT_FOUND', 'Không tìm thấy tài khoản');
     }
     return user;
+  }
+
+  /** So họ tên: không phân biệt hoa thường, khoảng trắng thừa, kiểu gõ dấu tổ hợp / dựng sẵn. */
+  private normalizeName(name: string): string {
+    return name
+      .normalize('NFC')
+      .trim()
+      .replace(/\s+/g, ' ')
+      .toLocaleLowerCase('vi');
   }
 
   /** `YYYY-MM-DD` theo giờ Việt Nam. */

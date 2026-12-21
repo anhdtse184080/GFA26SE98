@@ -315,7 +315,7 @@ export async function signContract(ctx: E2eContext, contractId: string) {
     .http()
     .post(`/contracts/${contractId}/signatures`)
     .set(customer)
-    .send({ otp })
+    .send({ otp, signerName: (await ctx.http().get('/users/me').set(customer).expect(st(200))).body.fullName, agreed: true })
     .expect(st(201));
   return res.body as ContractRef & { status: string };
 }

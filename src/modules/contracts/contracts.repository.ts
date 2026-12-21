@@ -157,6 +157,7 @@ export class ContractsRepository {
         esignCompletedAt: contract.esignCompletedAt,
         signedFileKey: contract.signedFileKey,
         signedFileName: contract.signedFileName,
+        signedFileHash: contract.signedFileHash,
         signedDate: contract.signedDate,
       },
     );

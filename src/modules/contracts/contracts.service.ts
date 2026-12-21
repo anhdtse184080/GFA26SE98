@@ -22,6 +22,7 @@ import { CLOCK, type Clock } from '../../common/ports/clock.js';
 import {
   CONTRACT_PDF_RENDERER,
   type ContractPdfRenderer,
+  CUSTOMER_SIGNATURE_MARKER,
 } from '../../common/ports/contract-pdf-renderer.js';
 import {
   FILE_STORAGE,
@@ -189,7 +190,9 @@ export class ContractsService {
 
   /**
    * File đã ký nếu có, chưa có thì file chưa ký.
+   * File đã ký được đối chiếu với `signed_file_hash` trước khi trả (hợp đồng ký trước v25 không có hash → bỏ qua).
    * @throws NotFoundError `CONTRACT_NOT_FOUND` | `CONTRACT_FILE_NOT_FOUND`
+   * @throws BusinessRuleError `CONTRACT_FILE_TAMPERED`
    */
   async downloadFile(id: string, actor: AuthUser): Promise<ContractFile> {
     const contract = await this.getViewableContract(id, actor);
@@ -200,6 +203,21 @@ export class ContractsService {
       throw new NotFoundError(
         'CONTRACT_FILE_NOT_FOUND',
         'Hợp đồng chưa có file',
+        { contractId: id },
+      );
+    }
+    if (
+      signed &&
+      contract.signedFileHash &&
+      createHash('sha256').update(data).digest('hex') !==
+        contract.signedFileHash
+    ) {
+      this.logger.error(
+        `File đã ký của hợp đồng ${id} không khớp SHA-256 lưu lúc ký`,
+      );
+      throw new BusinessRuleError(
+        'CONTRACT_FILE_TAMPERED',
+        'File hợp đồng đã ký trong hệ thống không còn nguyên bản, vui lòng liên hệ quản trị viên',
         { contractId: id },
       );
     }
@@ -302,7 +320,7 @@ export class ContractsService {
    * Thay PDF chưa ký: kiểm tra định dạng (magic bytes + pdf-lib), lưu SHA-256; chỉ khi DRAFT và chưa gửi ký.
    * @throws NotFoundError `CONTRACT_NOT_FOUND`
    * @throws ForbiddenError `NOT_PROJECT_STAFF`
-   * @throws BusinessRuleError `CONTRACT_NOT_EDITABLE` | `INVALID_PDF_FILE`
+   * @throws BusinessRuleError `CONTRACT_NOT_EDITABLE` | `INVALID_PDF_FILE` | `CONTRACT_SIGNATURE_SLOT_MISSING`
    */
   async uploadUnsignedFile(
     id: string,
@@ -312,6 +330,7 @@ export class ContractsService {
     const current = await this.getManagedContract(id, actor);
     current.assertEditable();
     if (!(await this.isValidPdf(file.buffer))) throw invalidPdfFile();
+    await this.assertHasSignatureSlot(file.buffer);
 
     const key = `contracts/${id}/unsigned-${this.clock.now().getTime()}.pdf`;
     const upload = {
@@ -343,6 +362,20 @@ export class ContractsService {
   }
 
   // ---------- Dùng chung với ContractSigningService ----------
+
+  /**
+   * PDF phải có chỗ ký của khách, nếu không thì ký xong ô ký vẫn trống.
+   * @throws BusinessRuleError `CONTRACT_SIGNATURE_SLOT_MISSING`
+   */
+  async assertHasSignatureSlot(pdf: Buffer): Promise<void> {
+    if ((await this.pdf.countSignatureSlots(pdf)) > 0) return;
+    throw new BusinessRuleError(
+      'CONTRACT_SIGNATURE_SLOT_MISSING',
+      `Không tìm thấy chỗ ký của khách (${CUSTOMER_SIGNATURE_MARKER}) trong file PDF. ` +
+        'Hãy soạn từ file Word mẫu rồi xuất PDF, không dùng bản scan',
+      { marker: CUSTOMER_SIGNATURE_MARKER },
+    );
+  }
 
   /** Người không xem được dự án / Customer khi chưa gửi ký → 404 (không lộ hợp đồng tồn tại). */
   async getViewableContract(id: string, actor: AuthUser): Promise<Contract> {

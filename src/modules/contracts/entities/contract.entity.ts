@@ -137,6 +137,15 @@ export class Contract {
   @Column({ name: 'file_name', type: 'varchar', length: 255, nullable: true })
   signedFileName: string | null;
 
+  /** SHA-256 (hex) của PDF đã ký, đối chiếu mỗi lần tải; null = ký trước v25. */
+  @Column({
+    name: 'signed_file_hash',
+    type: 'varchar',
+    length: 64,
+    nullable: true,
+  })
+  signedFileHash: string | null;
+
   /** Ngày customer ký (giờ Việt Nam), `YYYY-MM-DD`. */
   @Column({ name: 'signed_date', type: 'date', nullable: true })
   signedDate: string | null;
@@ -245,6 +254,7 @@ export class Contract {
   markSigned(file: {
     key: string;
     name: string;
+    hash: string;
     signedDate: string;
     now: Date;
   }): void {
@@ -252,6 +262,7 @@ export class Contract {
     this.transitionEsign('SIGNED');
     this.signedFileKey = file.key;
     this.signedFileName = file.name;
+    this.signedFileHash = file.hash;
     this.signedDate = file.signedDate;
     this.esignCompletedAt = file.now;
   }

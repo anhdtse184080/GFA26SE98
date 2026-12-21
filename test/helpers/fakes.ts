@@ -428,19 +428,24 @@ export const FAKE_PDF = Buffer.from('%PDF-1.4\n% fake\n%%EOF');
 
 export class FakeContractPdfRenderer implements ContractPdfRenderer {
   readable = true;
+  signatureSlots = 1;
   readonly signedWith: SignatureCertificateData[] = [];
 
   isReadablePdf(): Promise<boolean> {
     return Promise.resolve(this.readable);
   }
 
-  appendSignaturePage(
+  countSignatureSlots(): Promise<number> {
+    return Promise.resolve(this.signatureSlots);
+  }
+
+  renderSignedContract(
     pdf: Buffer,
     data: SignatureCertificateData,
   ): Promise<Buffer> {
     this.signedWith.push(data);
     return Promise.resolve(
-      Buffer.concat([pdf, Buffer.from(`\n%SIGNED ${data.documentHash}`)]),
+      Buffer.concat([pdf, Buffer.from(`\n%SIGNED ${data.contractNo}`)]),
     );
   }
 }

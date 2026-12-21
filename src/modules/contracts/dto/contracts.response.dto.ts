@@ -59,6 +59,11 @@ export class UnsignedContractFileInfoDto extends ContractFileInfoDto {
   hash: string;
 }
 
+export class SignedContractFileInfoDto extends ContractFileInfoDto {
+  /** SHA-256 (hex); null = hợp đồng ký trước khi hệ thống lưu hash file đã ký */
+  hash: string | null;
+}
+
 /** Bằng chứng customer ký (không có chữ ký công ty: công ty ký sẵn trên PDF). */
 export class ContractSignatureResponseDto {
   signerId: string;
@@ -101,7 +106,7 @@ export class ContractResponseDto {
   /** PDF chưa ký Staff upload; null = chưa upload */
   unsignedFile: UnsignedContractFileInfoDto | null;
   /** PDF đã ký do hệ thống sinh; null = chưa ký xong */
-  signedFile: ContractFileInfoDto | null;
+  signedFile: SignedContractFileInfoDto | null;
   /** `YYYY-MM-DD` (giờ Việt Nam) */
   signedDate: string | null;
   createdById: string;
@@ -141,7 +146,7 @@ export class ContractResponseDto {
             }
           : null,
       signedFile: contract.signedFileName
-        ? { fileName: contract.signedFileName }
+        ? { fileName: contract.signedFileName, hash: contract.signedFileHash }
         : null,
       signedDate: contract.signedDate,
       createdById: contract.createdById,

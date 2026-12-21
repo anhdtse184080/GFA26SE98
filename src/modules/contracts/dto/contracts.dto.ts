@@ -2,6 +2,7 @@ import { Transform, Type } from 'class-transformer';
 import {
   ArrayMaxSize,
   ArrayMinSize,
+  Equals,
   IsArray,
   IsIn,
   IsInt,
@@ -149,4 +150,18 @@ export class SignContractDto {
   @IsString()
   @Matches(/^\d{6}$/, { message: 'otp phải gồm 6 chữ số' })
   otp: string;
+
+  /**
+   * Họ tên customer tự gõ, phải trùng họ tên tài khoản (không phân biệt hoa thường, khoảng trắng thừa)
+   * @example Nguyễn Minh An
+   */
+  @Transform(trim)
+  @IsString()
+  @IsNotEmpty()
+  @MaxLength(150)
+  signerName: string;
+
+  /** Customer xác nhận đã đọc và đồng ý với hợp đồng, bắt buộc `true` */
+  @Equals(true, { message: 'Cần xác nhận đã đọc và đồng ý với hợp đồng' })
+  agreed: true;
 }

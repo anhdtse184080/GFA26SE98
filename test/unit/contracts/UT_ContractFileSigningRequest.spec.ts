@@ -87,4 +87,28 @@ describe('UT_ContractFileSigningRequest', () => {
     expect(error.code).toBe('CONTRACT_NOT_DRAFT');
     expect(contract.esignStatus).toBe('SIGNED');
   });
+
+  it('UT_ContractFileSigningRequest UTCID08 - PDF không có chỗ ký của khách → upload / gửi ký bị từ chối CONTRACT_SIGNATURE_SLOT_MISSING', async () => {
+    const h = pending();
+    h.pdf.signatureSlots = 0;
+    const contract = await h.addContract();
+    const before = contract.unsignedFileKey;
+
+    const upload = await caught(h.contracts.uploadUnsignedFile(contract.id, h.asStaff, pdfFile()));
+    expect(upload).toBeInstanceOf(BusinessRuleError);
+    expect(upload.code).toBe('CONTRACT_SIGNATURE_SLOT_MISSING');
+    expect(contract.unsignedFileKey).toBe(before);
+
+    const send = await caught(h.signing.requestSigning(contract.id, h.asStaff));
+    expect(send.code).toBe('CONTRACT_SIGNATURE_SLOT_MISSING');
+    expect(contract.esignStatus).toBe('NOT_SENT');
+  });
+
+  it('UT_ContractFileSigningRequest UTCID09 - thay PDF sau khi customer đã ký → BusinessRuleError CONTRACT_NOT_EDITABLE', async () => {
+    const h = createContractsHarness({ projectStatus: 'IN_DESIGN' });
+    const contract = await h.addContract({ status: 'ACTIVE', esignStatus: 'SIGNED' });
+    const error = await caught(h.contracts.uploadUnsignedFile(contract.id, h.asStaff, pdfFile()));
+    expect(error.code).toBe('CONTRACT_NOT_EDITABLE');
+    expect(h.repo.saveUnsignedFile).not.toHaveBeenCalled();
+  });
 });
