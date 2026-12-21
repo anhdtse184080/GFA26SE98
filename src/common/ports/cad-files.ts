@@ -49,9 +49,17 @@ export interface CadRailing {
   closed: boolean;
 }
 
+/** Vùng sàn thấp hơn sàn nhà. */
+export interface CadSunkenFloor {
+  /** Viền ngoài, mét. */
+  outline: PlanPoint[];
+  /** Thấp hơn sàn nhà bao nhiêu, mét. */
+  depth: number;
+}
+
 /**
  * Phần bản vẽ không phải vật thể: lưu vào `design_versions.scene_json`.
- * `railings` / `railingHeight` / `slabs` / `stairs` chỉ có khi file có layer tương ứng (version cũ không có).
+ * `railings` / `railingHeight` / `slabs` / `stairs` / `sunken` chỉ có khi file có layer tương ứng (version cũ không có).
  */
 export interface CadScene {
   /** Mét trên một đơn vị bản vẽ (theo `$INSUNITS`). */
@@ -73,6 +81,8 @@ export interface CadScene {
   slabs?: PlanPoint[][];
   /** Viền ngoài cầu thang (polyline kín ở layer STAIR), mét; không chắn khi tìm phòng. */
   stairs?: PlanPoint[][];
+  /** Sàn hạ cốt (polyline kín ở layer SUNKEN / GENKAN / THEM), ví dụ thềm thay giày sau cửa chính. */
+  sunken?: CadSunkenFloor[];
   warnings: string[];
 }
 

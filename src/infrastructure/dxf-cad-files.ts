@@ -9,6 +9,7 @@ import type {
   CadOpening,
   CadRailing,
   CadRoom,
+  CadSunkenFloor,
   CadWall,
   PlanPoint,
 } from '../common/ports/cad-files.js';
@@ -24,6 +25,7 @@ const DxfParser =
  * - nội thất (FURNITURE, NOI THAT…), đèn (LIGHTING, DEN…), đồ treo tường (WALL-ITEM, DO TREO…): block INSERT
  * - cửa (DOOR, CUA), cửa sổ (WINDOW, CUASO): block INSERT, gắn vào tường gần nhất
  * - lan can (RAILING, LAN CAN, PARAPET…): polyline / LINE, chắn như tường mỏng khi tìm phòng (ban công thành phòng)
+ * - sàn hạ cốt (SUNKEN, GENKAN, THEM, HA COT…): polyline kín, ví dụ thềm thay giày; số cuối tên layer là độ hạ (mm)
  * - sàn (SLAB, SAN NEN…), cầu thang (STAIR, CAU THANG…): polyline kín, chỉ để hiển thị (sàn giới hạn vùng ban công)
  * Ghi: `applyLayoutChanges` sửa trực tiếp văn bản DXF theo handle (dxf-parser không có writer).
  * Chưa làm: snap đồ treo tường vào mặt tường, nhận version gốc của file.
@@ -128,12 +130,23 @@ const DOOR_RE = /DOOR|CUA|CỬA/i;
 const RAILING_RE = /RAIL|LAN.?CAN|BALUSTR|PARAPET/i;
 const SLAB_RE = /^SLAB|^SAN$|SAN.?NEN|FLOOR.?PLATE/i;
 const STAIR_RE = /STAIR|CAU.?THANG/i;
+// Sàn hạ cốt: thử trước mọi nhóm khác. "HA COT" phải đứng đầu từ, tránh khớp nhầm "NHA COT".
+const SUNKEN_RE =
+  /SUNKEN|GENKAN|(^|[^A-Z])H[AẠ].?(COT|CỐT|NEN|NỀN)|(^|[^A-Z])TH[EỀ]M($|[^A-Z])/i;
+/** Độ hạ cốt khi tên layer không ghi số, mét. */
+const SUNKEN_DEPTH = 0.12;
 const NOT_FURNITURE_RE =
   /DOOR|WIN|CUA|CỬA|DIM|TEXT|ANNO|TITLE|GRID|AXIS|HATCH|WALL|TUONG|TƯỜNG|LIGHT|LAMP|LTG|ĐÈN|RAIL|LAN.?CAN|BALUSTR|PARAPET|^SLAB|^SAN$|SAN.?NEN|FLOOR.?PLATE|STAIR|CAU.?THANG/i;
 /** Mét. */
 const RAILING_HEIGHT = 1.1;
 /** Bề dày lan can khi tìm phòng, mét (mỏng hơn tường). */
 const RAILING_THICKNESS = 0.05;
+
+/** Độ hạ cốt ghi ở cuối tên layer, milimét (`SUNKEN-150`); không ghi hoặc ngoài 30–450 mm thì lấy mặc định. */
+function sunkenDepth(layer: string): number {
+  const mm = Number(/(\d{2,3})\s*(MM)?$/i.exec(layer)?.[1]);
+  return mm >= 30 && mm <= 450 ? mm / 1000 : SUNKEN_DEPTH;
+}
 
 function toDrawing(dxf: ParsedDxf, wallHeight: number): CadDrawing {
   const unitCode = dxf.header?.$INSUNITS;
@@ -144,7 +157,10 @@ function toDrawing(dxf: ParsedDxf, wallHeight: number): CadDrawing {
 
   const entities = dxf.entities;
   const layerOf = (e: DxfEntity) => (e.layer ?? '').toUpperCase();
-  const allLayers = [...new Set(entities.map(layerOf))];
+  const layerNames = [...new Set(entities.map(layerOf))];
+  // sàn hạ cốt tách ra trước: tên layer có thể chứa cả SLAB / SAN / WALL
+  const sunkenLayers = layerNames.filter((n) => SUNKEN_RE.test(n));
+  const allLayers = layerNames.filter((n) => !SUNKEN_RE.test(n));
 
   // ----- Lan can, sàn, cầu thang (không là tường / đồ) -----
   const railingLayers = allLayers.filter((n) => RAILING_RE.test(n));
@@ -172,6 +188,12 @@ function toDrawing(dxf: ParsedDxf, wallHeight: number): CadDrawing {
   const slabs = closedLoops(slabLayers);
   // chỉ viền ngoài: bỏ vòng nằm trong vòng khác (bậc, chiếu nghỉ vẽ kín bên trong)
   const stairs = outermostLoops(closedLoops(stairLayers));
+  const sunken: CadSunkenFloor[] = sunkenLayers.flatMap((layer) =>
+    outermostLoops(closedLoops([layer])).map((outline) => ({
+      outline,
+      depth: sunkenDepth(layer),
+    })),
+  );
 
   // ----- Tường -----
   const structural = new Set([...railingLayers, ...slabLayers, ...stairLayers]);
@@ -201,7 +223,9 @@ function toDrawing(dxf: ParsedDxf, wallHeight: number): CadDrawing {
   const inserts = entities.filter(
     (e) => e.type === 'INSERT' && e.name && !e.name.startsWith('*'),
   );
-  const insertLayers = [...new Set(inserts.map(layerOf))];
+  const insertLayers = [...new Set(inserts.map(layerOf))].filter(
+    (n) => !SUNKEN_RE.test(n),
+  );
   const doorSet = insertLayers.filter(
     (n) => !WINDOW_RE.test(n) && DOOR_RE.test(n),
   );
@@ -348,6 +372,7 @@ function toDrawing(dxf: ParsedDxf, wallHeight: number): CadDrawing {
       ...(railings.length ? { railings, railingHeight: RAILING_HEIGHT } : {}),
       ...(slabs.length ? { slabs } : {}),
       ...(stairs.length ? { stairs } : {}),
+      ...(sunken.length ? { sunken } : {}),
       warnings,
     },
     blocks,

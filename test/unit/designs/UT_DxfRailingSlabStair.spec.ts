@@ -107,6 +107,26 @@ describe('UT_DxfRailingSlabStair', () => {
     expect(scene.slabs).toBeUndefined();
   });
 
+  it('UT_DxfRailingSlabStair UTCID05 - sàn hạ cốt (thềm thay giày): đọc viền và độ hạ, không thành tường / phòng / sàn; "NHA COT" không phải sàn hạ cốt', () => {
+    const step = rect(0.2, 3.8, 1.4, 4.8);
+    const plain = read(dxf(...HOUSE));
+    for (const [layer, depth] of [
+      ['SUNKEN', 0.12],
+      ['GENKAN-150', 0.15],
+      ['THEM', 0.12],
+      ['SAN HA COT 100MM', 0.1],
+      ['SLAB-SUNKEN-9', 0.12],
+    ] as const) {
+      const { scene } = read(dxf(...HOUSE, poly(layer, step, true)));
+      expect(scene.sunken).toEqual([{ outline: step, depth }]);
+      expect(scene.rooms).toEqual(plain.scene.rooms);
+      expect(scene.walls).toEqual(plain.scene.walls);
+      expect(scene.slabs).toBeUndefined();
+    }
+    expect(plain.scene.sunken).toBeUndefined();
+    expect(read(dxf(...HOUSE, poly('NHA COT', step, true))).scene.sunken).toBeUndefined();
+  });
+
   it.each(Object.keys(BASELINE))(
     'UT_DxfRailingSlabStair UTCID05 - hồi quy, file không có lan can / sàn (%s): phòng, tường, cửa, roomIndex y như trước; chỉ thêm stairs khi có layer STAIR',
     (name) => {
