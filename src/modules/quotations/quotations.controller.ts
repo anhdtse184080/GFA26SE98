@@ -165,7 +165,7 @@ export class QuotationsController {
     @CurrentUser() actor: AuthUser,
   ): Promise<QuotationResponseDto> {
     return toResponse(
-      await this.quotations.requestChanges(id, dto.reason, actor),
+      await this.quotations.requestChanges(id, dto.reason, actor, dto.items),
     );
   }
 

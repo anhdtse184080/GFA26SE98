@@ -1,10 +1,14 @@
-import { Transform } from 'class-transformer';
+import { Transform, Type } from 'class-transformer';
 import {
+  ArrayMaxSize,
+  IsArray,
   IsIn,
   IsNotEmpty,
   IsOptional,
   IsString,
+  IsUUID,
   MaxLength,
+  ValidateNested,
 } from 'class-validator';
 import { IsDateOnly } from '../../../common/validation/date-only.js';
 import { trim } from '../../../common/validation/transforms.js';
@@ -34,6 +38,25 @@ export class ExtendQuotationDto {
   validUntil: string;
 }
 
+/** Một món khách muốn đổi: thành comment ghim vào món đó ở bản Lead sửa tiếp. */
+export class QuotationChangeItemDto {
+  /** Dòng báo giá (mỗi dòng ứng với một món trên bản vẽ) */
+  @IsUUID()
+  quotationItemId: string;
+
+  /** Sản phẩm khách muốn đổi sang: đang bán, cùng danh mục với món; bỏ trống = chỉ báo muốn đổi */
+  @IsOptional()
+  @IsUUID()
+  proposedProductId?: string;
+
+  /** @example Muốn bàn ăn gỗ tối màu hơn */
+  @IsOptional()
+  @Transform(trim)
+  @IsString()
+  @MaxLength(500)
+  note?: string;
+}
+
 export class QuotationRevisionRequestDto {
   /** @example Sofa phòng khách vượt ngân sách, đổi mẫu rẻ hơn */
   @Transform(trim)
@@ -41,6 +64,14 @@ export class QuotationRevisionRequestDto {
   @IsNotEmpty()
   @MaxLength(2000)
   reason: string;
+
+  /** Các món muốn đổi (tối đa 100, mỗi dòng báo giá một lần); Lead thấy thành ghim trên 2D/3D */
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(100)
+  @ValidateNested({ each: true })
+  @Type(() => QuotationChangeItemDto)
+  items?: QuotationChangeItemDto[];
 }
 
 export const QUOTATION_FILE_FORMATS = ['csv', 'pdf'] as const;

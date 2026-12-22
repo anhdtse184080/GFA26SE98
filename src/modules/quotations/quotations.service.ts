@@ -3,6 +3,7 @@ import { OnEvent } from '@nestjs/event-emitter';
 import { Decimal } from 'decimal.js';
 import type { AuthUser } from '../../common/auth/auth-user.js';
 import {
+  BadRequestError,
   BusinessRuleError,
   ForbiddenError,
   NotFoundError,
@@ -24,6 +25,10 @@ import {
 import { UnitOfWork } from '../../database/unit-of-work.js';
 import type { CostCategory } from '../catalog/entities/product-category.entity.js';
 import { ContractsService } from '../contracts/contracts.service.js';
+import {
+  type ChangeRequestPin,
+  DesignCommentsService,
+} from '../designs/design-comments.service.js';
 import { DesignsService } from '../designs/designs.service.js';
 import {
   RENDER_APPROVED_EVENT,
@@ -35,7 +40,10 @@ import { ProjectNotificationsService } from '../projects/project-notifications.s
 import { ProjectsService } from '../projects/projects.service.js';
 import type { User } from '../users/entities/user.entity.js';
 import { UsersService } from '../users/users.service.js';
-import type { QuotationFileFormat } from './dto/quotations.dto.js';
+import type {
+  QuotationChangeItemDto,
+  QuotationFileFormat,
+} from './dto/quotations.dto.js';
 import { QuotationItem } from './entities/quotation-item.entity.js';
 import {
   COST_BREAKDOWN_KEYS,
@@ -117,6 +125,7 @@ export class QuotationsService {
     @Inject(MAILER) private readonly mailer: Mailer,
     @Inject(QUOTATION_PDF_RENDERER) private readonly pdf: QuotationPdfRenderer,
     private readonly notifications: ProjectNotificationsService,
+    private readonly designComments: DesignCommentsService,
   ) {}
 
   // ---------- Tạo (trong transaction duyệt Products) ----------
@@ -405,15 +414,20 @@ export class QuotationsService {
    * Giới hạn: số báo giá CHANGES_REQUESTED của vòng 3D hiện tại < `contracts.max_revisions_per_stage` (cùng giá trị
    * giới hạn sửa Major). Báo giá bị hủy khi khách mở lại bản 2D nằm ở vòng 3D cũ nên không tính.
    * @throws ForbiddenError `NOT_PROJECT_CUSTOMER`
+   * `items`: các món khách muốn đổi (kèm mẫu đề xuất / ghi chú), thành comment ghim vào món ở bản Lead sửa tiếp.
+   * @throws BadRequestError `DUPLICATE_QUOTATION_ITEMS`
    * @throws BusinessRuleError `QUOTATION_CHANGE_LIMIT_REACHED` (`details`: `{ limit, used }`)
-   *   | `INVALID_QUOTATION_STATUS_TRANSITION` | `INVALID_PROJECT_STATUS_TRANSITION`
+   *   | `INVALID_QUOTATION_STATUS_TRANSITION` | `INVALID_PROJECT_STATUS_TRANSITION` | `QUOTATION_ITEM_NOT_FOUND`
+   *   | `INVALID_PROPOSED_PRODUCT`
    */
   async requestChanges(
     id: string,
     reason: string,
     actor: AuthUser,
+    items: readonly QuotationChangeItemDto[] = [],
   ): Promise<QuotationDetail> {
     const { project } = await this.getForCustomer(id, actor);
+    const pins = await this.changePinsOf(id, items);
     await this.uow.run(async () => {
       const locked = await this.lockOrThrow(id);
       const { used, limit } = await this.changeRequestUsage(project.id);
@@ -426,10 +440,16 @@ export class QuotationsService {
       }
       locked.requestChanges();
       await this.quotations.saveState(locked);
-      await this.designs.reopenApprovedRender(
+      const reopened = await this.designs.reopenApprovedRender(
         locked.designVersionId,
         reason,
         actor.id,
+      );
+      await this.designComments.pinChangeRequestItems(
+        locked.designVersionId,
+        reopened,
+        actor.id,
+        pins,
       );
       await this.projects.reopenProductSelection(project.id);
     });
@@ -438,9 +458,50 @@ export class QuotationsService {
     await this.notifications.notifyLead(project, {
       headline: `Khách hàng yêu cầu đổi báo giá ${detail.quotation.quotationNo}`,
       quote: reason,
-      next: 'Dự án đã quay về bước chọn sản phẩm. Vui lòng đổi mẫu theo góp ý rồi lưu bản mới để khách duyệt lại.',
+      next:
+        (pins.length
+          ? `Khách đã ghim ${pins.length} món cần đổi trên bản vẽ (tab Comments). `
+          : '') +
+        'Dự án đã quay về bước chọn sản phẩm. Vui lòng đổi mẫu theo góp ý rồi lưu bản mới để khách duyệt lại.',
     });
     return detail;
+  }
+
+  /**
+   * Dòng báo giá khách chọn → lựa chọn sản phẩm của món (để ghim). Kiểm trước khi đổi trạng thái.
+   * @throws BadRequestError `DUPLICATE_QUOTATION_ITEMS`
+   * @throws BusinessRuleError `QUOTATION_ITEM_NOT_FOUND`
+   */
+  private async changePinsOf(
+    quotationId: string,
+    items: readonly QuotationChangeItemDto[],
+  ): Promise<ChangeRequestPin[]> {
+    if (!items.length) return [];
+    const ids = items.map((i) => i.quotationItemId);
+    const duplicates = ids.filter((x, i) => ids.indexOf(x) !== i);
+    if (duplicates.length) {
+      throw new BadRequestError(
+        'DUPLICATE_QUOTATION_ITEMS',
+        'Mỗi dòng báo giá chỉ gửi một lần',
+        { quotationItemIds: [...new Set(duplicates)] },
+      );
+    }
+    const lines = new Map(
+      (await this.quotations.findItems(quotationId)).map((l) => [l.id, l]),
+    );
+    const missing = ids.filter((x) => !lines.has(x));
+    if (missing.length) {
+      throw new BusinessRuleError(
+        'QUOTATION_ITEM_NOT_FOUND',
+        'Dòng báo giá không thuộc báo giá này',
+        { quotationItemIds: missing },
+      );
+    }
+    return items.map((i) => ({
+      productSelectionId: lines.get(i.quotationItemId)!.productSelectionId,
+      proposedProductId: i.proposedProductId ?? null,
+      note: i.note?.trim() || null,
+    }));
   }
 
   // ---------- Private ----------

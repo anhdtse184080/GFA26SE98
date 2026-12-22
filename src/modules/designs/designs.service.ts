@@ -407,13 +407,14 @@ export class DesignsService {
    *   Nháp phòng còn nằm ở các bản SUPERSEDED không chuyển sang (như khi khách duyệt bản cũ).
    * @throws NotFoundError `DESIGN_VERSION_NOT_FOUND`
    * @throws BusinessRuleError `INVALID_DESIGN_VERSION_STATUS_TRANSITION`
+   * Trả về bản Lead sửa tiếp (chính bản đã duyệt hoặc bản chép).
    * @throws ConflictError `DESIGN_VERSION_CONFLICT`
    */
   async reopenApprovedRender(
     versionId: string,
     reason: string,
     actorId: string,
-  ): Promise<void> {
+  ): Promise<DesignVersion> {
     const version = await this.getVersionOrThrow(versionId);
     const stage = await this.versions.findByStageForUpdate(
       version.projectId,
@@ -447,6 +448,7 @@ export class DesignsService {
       } satisfies Partial<RevisionRequest>),
     );
     await this.noteChangeRequest(reopened.id, actorId, reason);
+    return reopened;
   }
 
   /**

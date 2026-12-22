@@ -73,6 +73,11 @@ import { RoomEditDraftsRepository } from './room-edit-drafts.repository.js';
     RoomEditDraftsRepository,
     QuotationsRepository,
   ],
-  exports: [DesignsService, DesignConceptsService, DesignProductsService],
+  exports: [
+    DesignsService,
+    DesignConceptsService,
+    DesignProductsService,
+    DesignCommentsService,
+  ],
 })
 export class DesignsModule {}

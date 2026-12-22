@@ -97,6 +97,7 @@ export async function createQuotationsHarness(
     h.mailer,
     pdf,
     new ProjectNotificationsService(h.users, h.mailer),
+    h.designComments,
   );
   const handover = new HandoverService(
     repo,

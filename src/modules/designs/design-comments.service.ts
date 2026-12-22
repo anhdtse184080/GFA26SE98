@@ -30,6 +30,17 @@ export interface VersionComments {
   labels: Map<string, string>;
 }
 
+/** Món khách muốn đổi khi yêu cầu đổi báo giá (`QuotationsService.requestChanges`). */
+export interface ChangeRequestPin {
+  /** Lựa chọn sản phẩm của món ở bản đã duyệt (dòng báo giá trỏ tới). */
+  productSelectionId: string;
+  proposedProductId: string | null;
+  note: string | null;
+}
+
+/** Nội dung ghim khi khách không ghi chú cho món. */
+export const CHANGE_REQUEST_PIN_DEFAULT = 'Please change this item.';
+
 export interface CreateCommentInput {
   content: string;
   /** Comment ghim: bắt buộc khi version có nhiều tầng. Comment theo món: phải trùng tầng của món (bỏ trống = tầng của món). */
@@ -189,6 +200,71 @@ export class DesignCommentsService {
     }
     const saved = await this.comments.save(comment);
     return this.threadOf(saved.id, version);
+  }
+
+  /**
+   * Khách yêu cầu đổi báo giá kèm các món cụ thể: mỗi món thành một comment gốc OPEN của khách, ghim vào món đó ở bản
+   * Lead sửa tiếp (`target`, có thể là bản chép từ `sourceVersionId`: tìm món theo `(floor_id, dxf_handle)`; không tìm
+   * được thì ghim điểm tại vị trí món). Có `proposedProductId` → đề xuất đổi mẫu như comment thường (đang bán, cùng danh
+   * mục). Lead thấy trong tab Comments ("Waiting for me") và số ghim trên 2D/3D, đánh dấu đã xử lý khi lưu bản mới.
+   * Ghi thẳng qua repository (version đang khóa comment khi chờ duyệt); chạy trong transaction của bên gọi.
+   * @throws BusinessRuleError `QUOTATION_ITEM_NOT_FOUND` | `INVALID_PROPOSED_PRODUCT`
+   */
+  async pinChangeRequestItems(
+    sourceVersionId: string,
+    target: DesignVersion,
+    authorId: string,
+    pins: readonly ChangeRequestPin[],
+  ): Promise<void> {
+    if (!pins.length) return;
+    const elementOf = new Map(
+      (await this.versions.findSelectionsWithProducts(sourceVersionId)).map(
+        (s) => [s.id, s.designElementId],
+      ),
+    );
+    const sourceElements = new Map(
+      (await this.versions.findElements(sourceVersionId)).map((e) => [e.id, e]),
+    );
+    const targetByKey =
+      target.id === sourceVersionId
+        ? null
+        : await this.elementsByKey(target.id);
+    for (const pin of pins) {
+      const source = sourceElements.get(
+        elementOf.get(pin.productSelectionId) ?? '',
+      );
+      if (!source) {
+        throw new BusinessRuleError(
+          'QUOTATION_ITEM_NOT_FOUND',
+          'Món của dòng báo giá không còn trên bản thiết kế',
+          { productSelectionId: pin.productSelectionId },
+        );
+      }
+      const key = DesignElement.keyOf(source);
+      const element = targetByKey
+        ? key
+          ? (targetByKey.get(key) ?? null)
+          : null
+        : source;
+      await this.comments.save(
+        Object.assign(new Comment(), {
+          designVersionId: target.id,
+          designElementId: element?.id ?? null,
+          floorId: (element ?? source).floorId,
+          parentCommentId: null,
+          authorId,
+          content: pin.note?.trim() || CHANGE_REQUEST_PIN_DEFAULT,
+          pinPosition: this.pinOfElement(element ?? source),
+          status: 'OPEN',
+          addressedInVersionId: null,
+          proposedProductId:
+            pin.proposedProductId && element
+              ? await this.choosableProposal(pin.proposedProductId, element)
+              : null,
+          systemKind: null,
+        } satisfies Partial<Comment>),
+      );
+    }
   }
 
   /**
