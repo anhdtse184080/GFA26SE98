@@ -1,6 +1,7 @@
 import { applyDecorators } from '@nestjs/common';
 import { Transform } from 'class-transformer';
 import {
+  IsByteLength,
   IsEmail,
   IsNotEmpty,
   IsOptional,
@@ -21,13 +22,17 @@ const PASSWORD_PATTERN = /^(?=.*\p{L})(?=.*\d).+$/u;
 
 /**
  * Quy tắc mật khẩu dùng chung cho đăng ký và đặt lại mật khẩu.
- * bcrypt chỉ dùng 72 byte đầu nên giới hạn độ dài.
+ * bcrypt chỉ dùng 72 byte đầu nên giới hạn theo byte UTF-8, không theo ký tự: chữ có dấu chiếm 2–3 byte, nên
+ * 41 ký tự tiếng Việt đã quá 72 byte và hai mật khẩu chỉ khác phần đuôi sẽ bị coi là một (BUG-21).
  */
 function IsNewPassword(field: string): PropertyDecorator {
   return applyDecorators(
     IsString(),
     MinLength(8, { message: `${field} phải có ít nhất 8 ký tự` }),
     MaxLength(72),
+    IsByteLength(0, 72, {
+      message: `${field} tối đa 72 byte (chữ có dấu tính 2–3 byte)`,
+    }),
     Matches(PASSWORD_PATTERN, { message: `${field} phải có cả chữ và số` }),
   );
 }

@@ -80,6 +80,31 @@ describe('Quotations & Handover API (FE-14, FE-15)', () => {
     expect(accepted.body.status).toBe('ACCEPTED');
   });
 
+  it('IT-FE14-10 - hạn hiệu lực là ngày không có thật (30/02, tháng 13, 31/04) → 400 VALIDATION_ERROR field validUntil; ngày thật → 200', async () => {
+    const { quotation } = await projectInQuoting(ctx);
+    const staff = await as(ctx, 'STAFF');
+    const year = ctx.fakes.clock.now().getFullYear() + 1;
+    const expectInvalidDate = (res: { body: { code: string; details: { fields: { field: string }[] } } }) => {
+      expect(res.body.code).toBe('VALIDATION_ERROR');
+      expect(res.body.details.fields.map((f) => f.field)).toContain('validUntil');
+    };
+    for (const validUntil of [`${year}-02-30`, `${year}-13-01`]) {
+      expectInvalidDate(
+        await ctx.http().patch(`/quotations/${quotation.id}`).set(staff).send({ validUntil }).expect(st(400)),
+      );
+    }
+    await ctx.http().patch(`/quotations/${quotation.id}`).set(staff).send({ validUntil: `${year}-02-28` }).expect(st(200));
+    await sendQuotation(ctx, quotation.id);
+    expectInvalidDate(
+      await ctx
+        .http()
+        .post(`/quotations/${quotation.id}/extension`)
+        .set(staff)
+        .send({ validUntil: `${year}-04-31` })
+        .expect(st(400)),
+    );
+  });
+
   it('IT-FE14-04 - Customer chấp nhận báo giá SENT → 200 ACCEPTED; chấp nhận lại → 422 INVALID_QUOTATION_STATUS_TRANSITION', async () => {
     const { quotation } = await projectInQuoting(ctx);
     await sendQuotation(ctx, quotation.id);

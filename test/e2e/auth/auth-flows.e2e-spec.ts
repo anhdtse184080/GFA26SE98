@@ -21,6 +21,24 @@ describe('Auth & Users API (FE-01)', () => {
       .post('/auth/register')
       .send({ email, password: PASSWORD, fullName: 'Khách Kiểm Thử' });
 
+  it('IT-FE01-20 - mật khẩu tiếng Việt quá 72 byte → 400 (bcrypt chỉ dùng 72 byte đầu); đúng 72 byte → 201', async () => {
+    // 'ă' chiếm 2 byte UTF-8: 38 × 2 + 4 = 80 byte dù chỉ 42 ký tự (dưới giới hạn 72 ký tự cũ).
+    const tooLong = `${'ă'.repeat(38)}AAA1`;
+    const res = await ctx
+      .http()
+      .post('/auth/register')
+      .send({ email: 'long-pass@e2e.test', password: tooLong, fullName: 'Khách Mật Khẩu Dài' })
+      .expect(st(400));
+    expect(res.body.code).toBe('VALIDATION_ERROR');
+    expect(res.body.details.fields.map((f: { field: string }) => f.field)).toContain('password');
+    // Biên: 34 × 2 + 4 = 72 byte → hợp lệ.
+    await ctx
+      .http()
+      .post('/auth/register')
+      .send({ email: 'edge-pass@e2e.test', password: `${'ă'.repeat(34)}Ab12`, fullName: 'Khách Biên' })
+      .expect(st(201));
+  });
+
   it('IT-FE01-07 - xác thực email bằng OTP đúng → 200, tài khoản ACTIVE, đăng nhập được', async () => {
     const email = 'verify-ok@e2e.test';
     await register(email).expect(st(201));

@@ -16,6 +16,7 @@ import {
 } from 'class-validator';
 import { ROLE_CODES, type RoleCode } from '../../../common/auth/role-code.js';
 import { PaginationQueryDto } from '../../../common/pagination/pagination-query.dto.js';
+import { IsDateOnly } from '../../../common/validation/date-only.js';
 import { IsOptionalNotNull } from '../../../common/validation/optional.js';
 import {
   normalizeEmail,
@@ -124,9 +125,7 @@ export class CreateSupplierProfileDto {
    * @example 2026-01-15
    */
   @IsOptional()
-  @Matches(/^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/, {
-    message: 'partnerSince phải có dạng YYYY-MM-DD',
-  })
+  @IsDateOnly('partnerSince')
   partnerSince?: string;
 }
 
@@ -265,9 +264,7 @@ export class AdminUpdateSupplierProfileDto extends UpdateMeSupplierProfileDto {
 
   /** @example 2026-01-15 */
   @IsOptional()
-  @Matches(/^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/, {
-    message: 'partnerSince phải có dạng YYYY-MM-DD',
-  })
+  @IsDateOnly('partnerSince')
   partnerSince?: string | null;
 }
 

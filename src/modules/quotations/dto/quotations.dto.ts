@@ -4,16 +4,14 @@ import {
   IsNotEmpty,
   IsOptional,
   IsString,
-  Matches,
   MaxLength,
 } from 'class-validator';
+import { IsDateOnly } from '../../../common/validation/date-only.js';
 import { trim } from '../../../common/validation/transforms.js';
 import {
   HANDOVER_ASSET_TYPES,
   type HandoverAssetType,
 } from '../../designs/entities/design-asset.entity.js';
-
-const DATE_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
 
 export class UpdateQuotationDto {
   /**
@@ -22,7 +20,7 @@ export class UpdateQuotationDto {
    */
   @IsOptional()
   @IsString()
-  @Matches(DATE_PATTERN, { message: 'validUntil phải có dạng YYYY-MM-DD' })
+  @IsDateOnly('validUntil')
   validUntil?: string | null;
 }
 
@@ -32,7 +30,7 @@ export class ExtendQuotationDto {
    * @example 2026-12-31
    */
   @IsString()
-  @Matches(DATE_PATTERN, { message: 'validUntil phải có dạng YYYY-MM-DD' })
+  @IsDateOnly('validUntil')
   validUntil: string;
 }
 

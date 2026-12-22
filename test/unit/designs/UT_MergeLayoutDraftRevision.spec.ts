@@ -80,6 +80,7 @@ async function setup() {
       chooseAllRemaining: false,
       addressedCommentIds: [],
       roomDraftIds: [draft.id],
+      overBudgetReason: null,
     });
   const limit = async () => (await h.designs.listVersions(h.project.id, h.asLead, 'LAYOUT_2D')).revisionLimit;
   return { h, v2, draft, merge, limit };

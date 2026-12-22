@@ -9,6 +9,7 @@
 | `npx vitest run test/unit/users` | Chạy một module / một file |
 | `docker compose -f docker-compose.test.yml up -d` | Bật DB e2e (ParadeDB `0.27.1-pg17` = PostgreSQL 17 + pgvector + pg_search, cổng **5433**, dữ liệu tmpfs) |
 | `npm run test:e2e` | E2E (`test/e2e/**/*.e2e-spec.ts`) trên app Nest thật + DB test |
+| `npm run test:e2e:retry` | E2E từng file; file nào bị văng tiến trình (Windows, mã 0xC0000409, "Worker exited unexpectedly") thì chạy lại, tối đa 5 lần. Test fail thật báo lỗi ngay |
 | `docker compose -f docker-compose.test.yml down` | Tắt DB e2e |
 
 E2E: global setup chạy migration (đọc thẳng từ `src/database/postgres/migrations`, không cần build). Mỗi file e2e gọi `createE2eApp()`: truncate mọi bảng, seed tối thiểu (5 role, mỗi role 1 tài khoản ACTIVE, phong cách, danh mục), dựng `AppModule` với các port ngoài thay bằng fake. Các file chạy tuần tự. Đổi host / cổng DB bằng `E2E_POSTGRES_HOST`, `E2E_POSTGRES_PORT`.
